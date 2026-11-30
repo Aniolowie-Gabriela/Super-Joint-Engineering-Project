@@ -22,3 +22,10 @@ PaintIcon(coveredIcon, 0x303030);
 if (GameWindow.SceneMatches(frame, coveredIcon, target))
     throw new Exception("A covered treasury marker remained visible.");
 Console.WriteLine("OK: moving map, covered treasury.");
+
+await DateChecks.RunAsync();
+await BridgeChecks.RunAsync();
+await BackendChecks.RunAsync();
+LessonChecks.Run();
+NavigationChecks.Run();
+await DictationChecks.RunAsync();

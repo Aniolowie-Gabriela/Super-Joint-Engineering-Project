@@ -8,3 +8,7 @@ __pycache__/
 /tools/atlas2/obj/
 /tests/atlas2-scene/bin/
 /tests/atlas2-scene/obj/
+/tests/atlas2-form/bin/
+/tests/atlas2-form/obj/
+/sources/eu4/advisor/capture/bin/
+/sources/eu4/advisor/capture/obj/

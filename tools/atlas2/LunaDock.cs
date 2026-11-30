@@ -1,0 +1,1036 @@
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using UiTimer = System.Windows.Forms.Timer;
+
+namespace Atlas2;
+
+internal enum LunaDockMode { Ready, Recording, Transcribing, Draft, Waiting, Answer, Lesson, Error }
+
+internal enum LunaDockAction
+{
+    Record, Stop, Send, Cancel, Collapse, OpenText, EditText, Next, Show, TakeOver, Resume, Retry, VoiceSettings, Write, FollowUp,
+    ChooseSave
+}
+
+internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
+    LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null);
+
+internal sealed class LunaDock : Form
+{
+    private const int NoActivate = 0x08000000;
+    private const int ToolWindow = 0x80;
+    private const int MouseActivate = 0x21;
+    private const int DoNotActivate = 3;
+    private const uint ForegroundEvent = 3;
+    private const int EntranceMilliseconds = 145;
+    private readonly LunaDockView view = new() { Dock = DockStyle.Fill };
+    private readonly UiTimer timer = new() { Interval = 16 };
+    private readonly ForegroundChanged foregroundChanged;
+    private nint gameWindow, watchedWindow, focusHook;
+    private nint editingWindow;
+    private uint editingProcess;
+    private LunaDockEditMode editingMode;
+    private LunaDockEditor? editor;
+    private DockTextSelection? requestedSelection;
+    private uint watchedSince;
+    private bool focusLost;
+    private Rectangle gameBounds;
+    private Rectangle? pointerTarget;
+    private long enteredAt;
+    private bool animate, slide;
+
+    public LunaDock()
+    {
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        Text = AccessibleName = "Luna w grze";
+        Controls.Add(view);
+        foregroundChanged = (_, _, window, _, _, _, when) => OnGameFocusChanged(window, when);
+        view.ActionRequested += RequestAction;
+        view.DraftWordRequested += selection =>
+        {
+            requestedSelection = selection;
+            try { RequestAction(LunaDockAction.EditText); }
+            finally { requestedSelection = null; }
+        };
+        timer.Tick += (_, _) => Advance();
+    }
+
+    public event Action<LunaDockAction>? ActionRequested;
+    public event Action<nint>? GameFocusLost;
+    public event Action<LunaDockEditResult>? EditCompleted;
+    public bool IsEditing => editingWindow != 0;
+    public bool IsEditorForeground => IsEditing && editor is { IsHandleCreated: true } && GetForegroundWindow() == editor.Handle;
+
+    private void RequestAction(LunaDockAction action)
+    {
+        if (gameWindow != 0 && GetForegroundWindow() == gameWindow)
+            ActionRequested?.Invoke(action);
+        else
+            HideImmediately();
+    }
+
+    public bool BeginEdit(LunaDockEditMode mode, string text)
+    {
+        nint window = gameWindow;
+        if (IsEditing || window == 0 || GetForegroundWindow() != window ||
+            GetWindowThreadProcessId(window, out uint process) == 0) return false;
+
+        if (editor is null)
+        {
+            editor = new LunaDockEditor();
+            editor.ActionRequested += reason => CompleteEdit(reason);
+        }
+        bool hasDraftText = view.State.Mode == LunaDockMode.Draft;
+        editor.Configure(hasDraftText ? Bounds : EditorBounds(), view.DisplayDpi, mode, text,
+            hasDraftText && view.State.Text == text ? requestedSelection : null);
+        if (GetForegroundWindow() != window) return false;
+
+        editingWindow = window;
+        editingProcess = process;
+        editingMode = mode;
+        timer.Stop();
+        Hide();
+        editor.Show();
+        if (!IsEditorForeground && IsEditing && GetForegroundWindow() == window) editor.Activate();
+        if (!IsEditorForeground)
+        {
+            editingWindow = 0;
+            editor.Hide();
+            if (GetForegroundWindow() == window) UpdateGame(window, gameBounds);
+            return false;
+        }
+        editor.FocusInput();
+        return true;
+    }
+
+    private Rectangle EditorBounds()
+    {
+        Rectangle viewport = Rectangle.Intersect(gameBounds, Screen.FromRectangle(gameBounds).Bounds);
+        int margin = view.ScalePixels(16);
+        int width = Math.Min(view.ScalePixels(464), viewport.Width - 2 * margin);
+        int height = Math.Min(view.ScalePixels(128), viewport.Height - 2 * margin);
+        int top = Bounds.Top < viewport.Top + viewport.Height / 2 ? viewport.Top + margin : viewport.Bottom - margin - height;
+        return new Rectangle(viewport.Left + (viewport.Width - width) / 2, top, width, height);
+    }
+
+    private void CompleteEdit(LunaDockEditReason reason, bool revealDock = true)
+    {
+        if (editingWindow == 0 || editor is null) return;
+        nint window = editingWindow;
+        bool wasEditingInForeground = IsEditorForeground;
+        if (!wasEditingInForeground) reason = LunaDockEditReason.Preserve;
+        editingWindow = 0;
+        string text = editor.EditorText;
+        GetWindowThreadProcessId(window, out uint process);
+        bool sameGame = process != 0 && process == editingProcess;
+        if (reason != LunaDockEditReason.Preserve && wasEditingInForeground && sameGame &&
+            GetForegroundWindow() == editor.Handle)
+            SetForegroundWindow(window);
+
+        editor.Hide();
+        bool gameInForeground = sameGame && GetForegroundWindow() == window;
+        EditCompleted?.Invoke(new LunaDockEditResult(editingMode, reason, text, window, gameInForeground));
+        if (revealDock && gameInForeground && GetForegroundWindow() == window) UpdateGame(window, gameBounds);
+    }
+
+    public void WatchGameFocus(nint window)
+    {
+        _ = Handle;
+        watchedWindow = window;
+        watchedSince = unchecked((uint)Environment.TickCount);
+        focusLost = false;
+    }
+
+    private void OnGameFocusChanged(nint window, uint when)
+    {
+        nint tracked = watchedWindow;
+        // WinEvent delivery is queued. Its timestamp uses the same wrapping system clock as TickCount.
+        if (tracked == 0 || unchecked((int)(when - watchedSince)) < 0) return;
+        if (editor is { IsHandleCreated: true } && window == editor.Handle) return;
+        if (window == tracked)
+        {
+            focusLost = false;
+        }
+        else if (!focusLost)
+        {
+            focusLost = true;
+            GameFocusLost?.Invoke(tracked);
+            if (gameWindow == tracked && GetForegroundWindow() != tracked) HideImmediately();
+        }
+    }
+
+    public void UpdateGame(nint window, Rectangle clientBounds)
+    {
+        if (IsEditorForeground) return;
+        if (window == 0 || GetForegroundWindow() != window)
+        {
+            HideImmediately();
+            return;
+        }
+
+        if (window != watchedWindow) WatchGameFocus(window);
+        bool moved = window != gameWindow || clientBounds != gameBounds;
+        gameWindow = window;
+        gameBounds = clientBounds;
+        var rectangle = new MonitorRect(clientBounds);
+        nint monitor = MonitorFromRect(in rectangle, 2);
+        uint dpi = GetDpiForMonitor(monitor, 0, out uint monitorDpi, out _) == 0 ? monitorDpi : GetDpiForWindow(window);
+        moved |= view.SetDpi(dpi == 0 ? 96 : (int)dpi);
+        if (!Visible)
+        {
+            animate = UiAnimationEnabled();
+            slide = animate;
+            enteredAt = Environment.TickCount64;
+            if (!Place()) return;
+            Show();
+            if (GetForegroundWindow() != window) HideImmediately();
+            else if (animate) timer.Start();
+        }
+        else if (moved)
+        {
+            Place();
+        }
+    }
+
+    public void SetState(LunaDockState state)
+    {
+        LunaDockState previous = view.State;
+        if (!view.SetState(state) || !Visible) return;
+        bool transition = state.Mode != previous.Mode ||
+            state.Mode is LunaDockMode.Answer or LunaDockMode.Lesson && state.Text != previous.Text;
+        if (transition)
+        {
+            animate = UiAnimationEnabled();
+            slide = animate && (state.Mode == LunaDockMode.Ready || previous.Mode == LunaDockMode.Ready);
+            if (animate)
+            {
+                enteredAt = Environment.TickCount64;
+                timer.Start();
+            }
+        }
+        Place();
+    }
+
+    public void SetLevel(float level)
+    {
+        view.SetLevel(level, animate);
+        if (Visible && view.NeedsMeterRefresh) timer.Start();
+    }
+
+    public void AvoidTarget(Rectangle? screenTarget)
+    {
+        if (screenTarget == pointerTarget) return;
+        pointerTarget = screenTarget;
+        if (Visible) Place();
+    }
+
+    public void HideImmediately()
+    {
+        CompleteEdit(LunaDockEditReason.Preserve, revealDock: false);
+        gameWindow = 0;
+        timer.Stop();
+        Hide();
+        view.ClearLevel();
+    }
+
+    private bool Place()
+    {
+        Rectangle viewport = Rectangle.Intersect(gameBounds, Screen.FromRectangle(gameBounds).Bounds);
+        int margin = view.ScalePixels(16);
+        Size size = view.MeasureDock(new Size(viewport.Width - margin * 2, viewport.Height - margin * 2));
+        if (size.IsEmpty)
+        {
+            HideImmediately();
+            return false;
+        }
+
+        double elapsed = animate ? (Environment.TickCount64 - enteredAt) / (double)EntranceMilliseconds : 1;
+        double remaining = 1 - Math.Clamp(elapsed, 0, 1);
+        double distance = remaining * remaining * remaining;
+        int width = size.Width - (slide ? (int)Math.Round(Math.Min(view.ScalePixels(18), size.Width / 16) * distance) : 0);
+        int shiftY = slide ? (int)Math.Round(view.ScalePixels(6) * distance) : 0;
+        var bounds = new Rectangle(viewport.X + (viewport.Width - width) / 2,
+            viewport.Bottom - size.Height - margin + shiftY, width, size.Height);
+        if (pointerTarget is { } target && bounds.IntersectsWith(target))
+        {
+            var top = new Rectangle(bounds.X, viewport.Top + margin - shiftY,
+                bounds.Width, bounds.Height);
+            if (!top.IntersectsWith(target)) bounds = top;
+        }
+        double opacity = 1 - .15 * distance;
+        if (Opacity != opacity) Opacity = opacity;
+        if (Bounds != bounds) Bounds = bounds;
+        return true;
+    }
+
+    internal static bool UiAnimationEnabled() => SystemParametersInfo(0x1042, 0, out bool enabled, 0) && enabled;
+
+    private void Advance()
+    {
+        if (gameWindow == 0 || GetForegroundWindow() != gameWindow)
+        {
+            HideImmediately();
+            return;
+        }
+        if (animate && (Opacity < 1 || Environment.TickCount64 - enteredAt < EntranceMilliseconds)) Place();
+        view.AdvanceMeter();
+        if (Opacity >= 1 && !view.NeedsMeterRefresh) timer.Stop();
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams parameters = base.CreateParams;
+            parameters.ExStyle |= NoActivate | ToolWindow;
+            return parameters;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        focusHook = SetWinEventHook(ForegroundEvent, ForegroundEvent, 0, foregroundChanged, 0, 0, 0);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (focusHook != 0)
+        {
+            UnhookWinEvent(focusHook);
+            focusHook = 0;
+        }
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == MouseActivate)
+        {
+            message.Result = DoNotActivate;
+            return;
+        }
+        base.WndProc(ref message);
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (view is null || ClientSize.Width < 2 || ClientSize.Height < 2) return;
+        using GraphicsPath shape = LunaDockView.Capsule(ClientRectangle, view.CornerRadius);
+        Region = new Region(shape);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            editingWindow = 0;
+            editor?.Dispose();
+            timer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private delegate void ForegroundChanged(nint hook, uint eventType, nint window, int item, int child, uint thread, uint time);
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct MonitorRect(Rectangle bounds)
+    {
+        public readonly int Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom;
+    }
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32.dll")] private static extern nint MonitorFromRect(in MonitorRect bounds, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
+    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint dll,
+        ForegroundChanged callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
+    [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint action, uint param, out bool value, uint flags);
+}
+
+internal sealed class LunaDockView : Control
+{
+    private const TextFormatFlags MetadataFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+        TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
+    private static readonly Color DockTop = Color.FromArgb(37, 37, 40);
+    private static readonly Color DockBottom = Color.FromArgb(25, 25, 28);
+    private static readonly Color Border = Color.FromArgb(79, 75, 70);
+    private static readonly Color Ink = Color.FromArgb(248, 247, 244);
+    private static readonly Color Muted = Color.FromArgb(198, 195, 189);
+    private static readonly Color Gold = Color.FromArgb(224, 179, 101);
+    private readonly ToolTip tips = new() { InitialDelay = 350, ReshowDelay = 150, ShowAlways = true };
+    private readonly Bitmap measureCanvas = new(1, 1);
+    private readonly float[] voiceHistory = new float[24];
+    private readonly DockButton lead, auxiliary, primary, extra;
+    private readonly LunaDockTextBox draftText = new(passive: true) { Visible = false };
+    private int dpi = 96;
+    private Font body = new("Segoe UI", 15, FontStyle.Regular, GraphicsUnit.Pixel);
+    private Font button = new("Segoe UI Semibold", 14, FontStyle.Regular, GraphicsUnit.Pixel);
+    private Font headline = new("Segoe UI Semibold", 20, FontStyle.Regular, GraphicsUnit.Pixel);
+    private Rectangle meter;
+    private int latestSample;
+    private float requestedLevel, displayLevel;
+
+    internal LunaDockView()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw, true);
+        BackColor = DockBottom;
+        lead = AddButton();
+        auxiliary = AddButton();
+        primary = AddButton();
+        extra = AddButton();
+        draftText.Font = body;
+        draftText.EditWord += selection => DraftWordRequested?.Invoke(selection);
+        Controls.Add(draftText);
+        ConfigureButtons();
+    }
+
+    internal event Action<LunaDockAction>? ActionRequested;
+    internal event Action<DockTextSelection>? DraftWordRequested;
+    internal LunaDockState State { get; private set; } = new(LunaDockMode.Ready);
+    internal int DisplayDpi => dpi;
+    internal bool NeedsMeterRefresh => State.Mode == LunaDockMode.Recording && Math.Abs(requestedLevel - displayLevel) >= .003f;
+    internal int CornerRadius => ScalePixels(State.Mode == LunaDockMode.Ready ? 25 : 24);
+    private int RowHeight => ScalePixels(38);
+    private int TextInset => ScalePixels(19);
+    private int ChromeHeight => RowHeight + ScalePixels(9) + ScalePixels(4) + ScalePixels(11);
+    private Font HeadlineFont => State.Mode == LunaDockMode.Lesson ? button : headline;
+    private int HeadlineHeight => string.IsNullOrWhiteSpace(State.Headline) ? 0 : HeadlineFont.Height + ScalePixels(3);
+    private int SourceHeight => string.IsNullOrWhiteSpace(State.Source) ? 0 : button.Height + ScalePixels(4);
+    internal int ScalePixels(int pixels) => (int)Math.Round(pixels * dpi / 96.0);
+
+    internal bool SetDpi(int value)
+    {
+        if (dpi == value) return false;
+        dpi = value;
+        Font previousBody = body;
+        button.Dispose();
+        headline.Dispose();
+        draftText.Font = body = new Font("Segoe UI", ScalePixels(15), FontStyle.Regular, GraphicsUnit.Pixel);
+        previousBody.Dispose();
+        button = new Font("Segoe UI Semibold", ScalePixels(14), FontStyle.Regular, GraphicsUnit.Pixel);
+        headline = new Font("Segoe UI Semibold", ScalePixels(20), FontStyle.Regular, GraphicsUnit.Pixel);
+        PerformLayout();
+        Invalidate(true);
+        return true;
+    }
+
+    internal bool SetState(LunaDockState state)
+    {
+        if (State == state) return false;
+        LunaDockState previous = State;
+        State = state;
+        AccessibleName = string.Join(Environment.NewLine, new[] { state.Headline, BodyText, state.Source }
+            .Where(text => !string.IsNullOrWhiteSpace(text)));
+        draftText.Visible = state.Mode == LunaDockMode.Draft && !string.IsNullOrWhiteSpace(state.Text);
+        if (state.Mode == LunaDockMode.Draft && (previous.Mode != LunaDockMode.Draft || previous.Text != state.Text))
+            draftText.Text = state.Text;
+        if (previous.Mode == LunaDockMode.Recording && state.Mode != LunaDockMode.Recording) ClearLevel();
+        if (previous.Mode != state.Mode || previous.CanUseVoice != state.CanUseVoice ||
+            previous.Primary != state.Primary || previous.Secondary != state.Secondary)
+            ConfigureButtons();
+        Invalidate(true);
+        return true;
+    }
+
+    internal void SetLevel(float level, bool smoothly)
+    {
+        if (State.Mode != LunaDockMode.Recording) return;
+        voiceHistory[latestSample] = displayLevel;
+        latestSample = (latestSample + 1) % voiceHistory.Length;
+        requestedLevel = float.IsFinite(level) ? Math.Clamp(level, 0, 1) : 0;
+        if (!smoothly) displayLevel = requestedLevel;
+        if (!meter.IsEmpty) Invalidate(meter);
+    }
+
+    internal void ClearLevel()
+    {
+        Array.Clear(voiceHistory);
+        requestedLevel = displayLevel = 0;
+        if (!meter.IsEmpty) Invalidate(meter);
+    }
+
+    internal void AdvanceMeter()
+    {
+        if (State.Mode != LunaDockMode.Recording) return;
+        float change = requestedLevel - displayLevel;
+        displayLevel = Math.Abs(change) < .01f ? requestedLevel : displayLevel + change * (change > 0 ? .52f : .27f);
+        if (!meter.IsEmpty) Invalidate(meter);
+    }
+
+    internal Size MeasureDock(Size maximum)
+    {
+        int reserved = ChromeHeight + HeadlineHeight + SourceHeight;
+        bool canOmitBody = State.Mode == LunaDockMode.Answer && (HeadlineHeight > 0 || SourceHeight > 0);
+        int minimumHeight = State.Mode == LunaDockMode.Ready ? ScalePixels(50) : reserved + (canOmitBody ? 0 : body.Height);
+        if (maximum.Width < ScalePixels(155) || maximum.Height < minimumHeight) return Size.Empty;
+        int width = Math.Min(maximum.Width, ScalePixels(State.Mode switch
+        {
+            LunaDockMode.Ready => State.CanUseVoice ? 246 : 322,
+            LunaDockMode.Transcribing or LunaDockMode.Waiting => 352,
+            _ => 464
+        }));
+        if (State.Mode == LunaDockMode.Ready) return new Size(width, ScalePixels(50));
+
+        using Graphics graphics = Graphics.FromImage(measureCanvas);
+        using StringFormat format = TranscriptFormat();
+        int maxLines = Math.Clamp((maximum.Height - reserved) / body.Height, 0, 3);
+        if (maxLines == 0) return new Size(width, reserved);
+        graphics.MeasureString(BodyText, body, new SizeF(width - 2 * TextInset, maxLines * body.Height),
+            format, out _, out int lines);
+        return new Size(width, reserved + Math.Clamp(lines, 1, maxLines) * body.Height);
+    }
+
+    private string BodyText => string.IsNullOrWhiteSpace(State.Text) ? State.Mode switch
+    {
+        LunaDockMode.Ready => State.CanUseVoice ? "Zapytaj Lunę" : "Napisz do Luny",
+        LunaDockMode.Recording => "Słucham…",
+        LunaDockMode.Transcribing => "Spisuję pytanie…",
+        LunaDockMode.Draft => "Sprawdź pytanie przed wysłaniem.",
+        LunaDockMode.Waiting => "Luna przygotowuje odpowiedź…",
+        LunaDockMode.Error => "Nie udało się dokończyć. Spróbuj ponownie.",
+        _ => ""
+    } : State.Text;
+
+    private DockButton AddButton()
+    {
+        var control = new DockButton(this);
+        control.Click += (_, _) => ActionRequested?.Invoke(control.Action);
+        Controls.Add(control);
+        return control;
+    }
+
+    private void ConfigureButtons()
+    {
+        SuspendLayout();
+        (LunaDockAction? Left, LunaDockAction? Auxiliary, LunaDockAction? Primary) actions = State.Mode switch
+        {
+            LunaDockMode.Ready when State.CanUseVoice => (null, LunaDockAction.Write, LunaDockAction.Record),
+            LunaDockMode.Ready => (null, LunaDockAction.VoiceSettings, LunaDockAction.Write),
+            LunaDockMode.Recording => (LunaDockAction.Cancel, LunaDockAction.Stop, LunaDockAction.Send),
+            LunaDockMode.Transcribing or LunaDockMode.Waiting => (LunaDockAction.Cancel, null, null),
+            LunaDockMode.Draft => (LunaDockAction.Cancel, LunaDockAction.EditText, LunaDockAction.Send),
+            LunaDockMode.Answer when State.Primary == LunaDockAction.FollowUp =>
+                (LunaDockAction.Collapse, LunaDockAction.OpenText, LunaDockAction.FollowUp),
+            LunaDockMode.Lesson when State.Primary == LunaDockAction.Collapse => (null, State.Secondary, State.Primary),
+            _ => (LunaDockAction.Collapse, State.Secondary, State.Primary)
+        };
+        Configure(lead, actions.Left, null, emphasized: false);
+        Configure(auxiliary, actions.Auxiliary, ButtonLabel(actions.Auxiliary), emphasized: false);
+        Configure(extra, State.Mode == LunaDockMode.Answer && State.Primary == LunaDockAction.FollowUp &&
+            State.Secondary == LunaDockAction.Resume ? LunaDockAction.Resume : null, null, emphasized: false);
+        Configure(primary, actions.Primary, State.Mode switch
+        {
+            LunaDockMode.Ready when State.CanUseVoice => "Zapytaj Lunę",
+            LunaDockMode.Ready => "Napisz do Luny",
+            LunaDockMode.Lesson when actions.Primary == LunaDockAction.Collapse => "Zakończ",
+            _ => ButtonLabel(actions.Primary)
+        }, emphasized: true);
+        ResumeLayout(false);
+        PerformLayout();
+    }
+
+    private string? ButtonLabel(LunaDockAction? action) => action switch
+    {
+        LunaDockAction.Write when State.Mode == LunaDockMode.Ready && State.CanUseVoice => "Napisz",
+        LunaDockAction.VoiceSettings when State.Mode == LunaDockMode.Ready => "Włącz głos",
+        LunaDockAction.OpenText when State.Mode is LunaDockMode.Answer or LunaDockMode.Lesson => "Pełna odpowiedź",
+        _ => null
+    };
+
+    private void Configure(DockButton control, LunaDockAction? action, string? name, bool emphasized)
+    {
+        control.HasAction = action.HasValue;
+        control.Visible = action.HasValue;
+        if (action is not { } actual) return;
+        control.Action = actual;
+        control.Emphasized = emphasized;
+        control.AccessibleName = name ?? ActionName(actual);
+        string help = actual switch
+        {
+            LunaDockAction.Record => State.CanUseVoice ? "Nagraj pytanie" : "Włącz głos",
+            LunaDockAction.FollowUp => State.CanUseVoice ? "Nagraj kolejne pytanie" : "Napisz kolejne pytanie",
+            LunaDockAction.Send when State.Mode == LunaDockMode.Recording => "Zakończ nagranie i wyślij pytanie",
+            LunaDockAction.OpenText when State.Mode is LunaDockMode.Answer or LunaDockMode.Lesson => "Tekst odpowiedzi i źródło",
+            _ => control.AccessibleName
+        };
+        control.AccessibleDescription = help;
+        control.ClearPress();
+        tips.SetToolTip(control, help);
+        control.Invalidate();
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (lead is null || auxiliary is null || primary is null || extra is null || Width < ScalePixels(120) || Height < ScalePixels(42)) return;
+        int side = ScalePixels(10);
+        int height = RowHeight;
+        int gap = ScalePixels(5);
+        int y = State.Mode == LunaDockMode.Ready ? (Height - height) / 2 : Height - height - ScalePixels(9);
+        if (State.Mode == LunaDockMode.Ready)
+        {
+            int available = Width - 2 * side - gap;
+            int promptWidth = Math.Min(primary.IdealWidth, available - height);
+            int secondaryWidth = Math.Min(auxiliary.IdealWidth, available - promptWidth);
+            primary.SetBounds(side, y, promptWidth, height);
+            auxiliary.SetBounds(Width - side - secondaryWidth, y, secondaryWidth, height);
+            meter = Rectangle.Empty;
+            return;
+        }
+
+        if (State.Mode == LunaDockMode.Draft)
+        {
+            Rectangle area = BodyArea(y);
+            draftText.SetBounds(area.X, area.Y, area.Width, Math.Max(1, area.Height));
+        }
+
+        if (State.Mode == LunaDockMode.Answer && State.Primary == LunaDockAction.FollowUp)
+        {
+            int count = extra.HasAction ? 4 : 3;
+            int available = Width - 2 * side - (count - 1) * gap;
+            int minimum = Math.Min(height, available / (count + (extra.HasAction ? 2 : 1)));
+            int remaining = available - count * minimum;
+            int followWidth = Math.Min(primary.IdealWidth, minimum + remaining);
+            remaining -= followWidth - minimum;
+            int fullWidth = Math.Min(auxiliary.IdealWidth, minimum + remaining);
+            remaining -= fullWidth - minimum;
+            int right = Width - side;
+            lead.SetBounds(side, y, minimum, height);
+            primary.SetBounds(lead.Right + gap, y, followWidth, height);
+            auxiliary.SetBounds(right - fullWidth, y, fullWidth, height);
+            if (extra.HasAction)
+            {
+                int pauseWidth = Math.Min(extra.IdealWidth, minimum + remaining);
+                extra.SetBounds(auxiliary.Left - gap - pauseWidth, y, pauseWidth, height);
+            }
+            return;
+        }
+
+        lead.SetBounds(side, y, height, height);
+        int start = lead.HasAction ? lead.Right + gap : side;
+        int room = Math.Max(height, Width - 2 * side - (lead.HasAction ? height + gap : 0));
+        int primaryWidth = primary.HasAction ? Math.Min(room - (auxiliary.HasAction ? height + gap : 0), primary.IdealWidth) : 0;
+        int end = Width - side;
+        if (primary.HasAction)
+        {
+            primary.SetBounds(end - primaryWidth, y, primaryWidth, height);
+            end -= primaryWidth + gap;
+        }
+        if (auxiliary.HasAction)
+        {
+            int auxiliaryWidth = Math.Min(auxiliary.IdealWidth, end - start);
+            auxiliary.SetBounds(end - auxiliaryWidth, y, auxiliaryWidth, height);
+            end -= auxiliaryWidth + gap;
+        }
+        meter = Rectangle.FromLTRB(start, y, Math.Max(start, end), y + height);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (Width < 2 || Height < 2) return;
+        Graphics graphics = e.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using GraphicsPath silhouette = Capsule(new Rectangle(0, 0, Width - 1, Height - 1), CornerRadius);
+        using var fill = new LinearGradientBrush(ClientRectangle, DockTop, DockBottom, LinearGradientMode.Vertical);
+        using var frame = new Pen(Border);
+        graphics.FillPath(fill, silhouette);
+        graphics.DrawPath(frame, silhouette);
+
+        if (State.Mode == LunaDockMode.Ready) return;
+        Rectangle area = BodyArea(lead.Top);
+        if (HeadlineHeight > 0)
+            DrawHeadline(graphics, State.Headline!);
+        if (SourceHeight > 0)
+            DrawMetadata(graphics, State.Source!, button, Muted, area.Bottom + ScalePixels(2), SourceHeight);
+        if (!draftText.Visible && area.Width > 0 && area.Height >= body.Height && area.IntersectsWith(e.ClipRectangle))
+        {
+            using var color = new SolidBrush(Ink);
+            using StringFormat format = TranscriptFormat();
+            string text = State.Mode == LunaDockMode.Recording ? LatestLines(graphics, area.Size, format) : BodyText;
+            graphics.DrawString(text, body, color, area, format);
+        }
+        if (State.Mode == LunaDockMode.Recording && meter.IntersectsWith(e.ClipRectangle)) PaintMeter(graphics);
+    }
+
+    private Rectangle BodyArea(int rowTop) => Rectangle.FromLTRB(TextInset, ScalePixels(11) + HeadlineHeight,
+        Width - TextInset, rowTop - ScalePixels(4) - SourceHeight);
+
+    private void DrawHeadline(Graphics graphics, string value)
+    {
+        Font font = HeadlineFont;
+        var bounds = new Rectangle(TextInset, ScalePixels(11), Width - 2 * TextInset, HeadlineHeight);
+        int measured = Measure(value);
+        if (State.Mode == LunaDockMode.Answer && measured > bounds.Width) font = button;
+        const string separator = " · ";
+        int split = State.Mode == LunaDockMode.Lesson ? value.LastIndexOf(separator, StringComparison.Ordinal) : -1;
+        if (split < 0 || measured <= bounds.Width)
+        {
+            TextRenderer.DrawText(graphics, value, font, bounds, Gold, MetadataFlags);
+            return;
+        }
+
+        // Keep the supplied step count intact even if the chapter name has to be shortened.
+        string count = value[(split + separator.Length)..];
+        int countWidth = Math.Min(bounds.Width, Measure(count));
+        var countBounds = new Rectangle(bounds.Right - countWidth, bounds.Top, countWidth, bounds.Height);
+        var nameBounds = Rectangle.FromLTRB(bounds.Left, bounds.Top, countBounds.Left - ScalePixels(6), bounds.Bottom);
+        if (nameBounds.Width > 0) TextRenderer.DrawText(graphics, value[..split], font, nameBounds, Gold, MetadataFlags);
+        TextRenderer.DrawText(graphics, count, font, countBounds, Gold, MetadataFlags | TextFormatFlags.Right);
+
+        int Measure(string text) => TextRenderer.MeasureText(graphics, text, font, new Size(int.MaxValue, int.MaxValue),
+            MetadataFlags & ~TextFormatFlags.EndEllipsis).Width;
+    }
+
+    private void DrawMetadata(Graphics graphics, string value, Font font, Color color, int y, int height)
+    {
+        var bounds = new Rectangle(TextInset, y, Width - 2 * TextInset, height);
+        TextRenderer.DrawText(graphics, value, font, bounds, color, MetadataFlags);
+    }
+
+    private static StringFormat TranscriptFormat() => new()
+    {
+        Trimming = StringTrimming.EllipsisWord,
+        FormatFlags = StringFormatFlags.LineLimit
+    };
+
+    private string LatestLines(Graphics graphics, Size bounds, StringFormat format)
+    {
+        string text = BodyText;
+        graphics.MeasureString(text, body, bounds, format, out int fitted, out _);
+        if (fitted == text.Length) return text;
+
+        // The visible end follows the speaker once the transcript exceeds three lines.
+        int first = Math.Max(0, text.Length - 300);
+        int last = text.Length;
+        while (first < last)
+        {
+            int middle = first + (last - first) / 2;
+            string suffix = "… " + text[middle..].TrimStart();
+            graphics.MeasureString(suffix, body, bounds, format, out fitted, out _);
+            if (fitted < suffix.Length) first = middle + 1;
+            else last = middle;
+        }
+
+        if (first > 0 && first < text.Length && !char.IsWhiteSpace(text[first - 1]))
+        {
+            int nextSpace = text.IndexOf(' ', first);
+            if (nextSpace >= 0 && nextSpace < text.Length - 1) first = nextSpace + 1;
+            else if (char.IsLowSurrogate(text[first])) first++;
+        }
+        return "… " + text[first..].TrimStart();
+    }
+
+    private void PaintMeter(Graphics graphics)
+    {
+        float step = Math.Min(ScalePixels(9), meter.Width / (float)(voiceHistory.Length + 1));
+        float center = meter.Top + meter.Height / 2f;
+        float left = meter.Left + (meter.Width - step * (voiceHistory.Length - 1)) / 2f;
+        float thickness = Math.Clamp(step / 2f, 1, ScalePixels(2));
+        using var pen = new Pen(Muted, thickness)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round
+        };
+        for (int index = 0; index < voiceHistory.Length; index++)
+        {
+            float x = left + step * index;
+            float sample = index == voiceHistory.Length - 1 ? displayLevel :
+                voiceHistory[(latestSample + 1 + index) % voiceHistory.Length];
+            float half = ScalePixels(1) + ScalePixels(13) * MathF.Sqrt(sample);
+            pen.Color = sample > .025f ? Gold : Muted;
+            graphics.DrawLine(pen, x, center - half, x, center + half);
+        }
+    }
+
+    internal static GraphicsPath Capsule(Rectangle area, int radius)
+    {
+        var path = new GraphicsPath();
+        int diameter = Math.Min(Math.Min(area.Width, area.Height), 2 * radius);
+        if (diameter < 2)
+        {
+            path.AddRectangle(area);
+            return path;
+        }
+        path.AddArc(area.Left, area.Top, diameter, diameter, 180, 90);
+        path.AddArc(area.Right - diameter, area.Top, diameter, diameter, 270, 90);
+        path.AddArc(area.Right - diameter, area.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(area.Left, area.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private static string ActionName(LunaDockAction action) => action switch
+    {
+        LunaDockAction.Record => "Nagraj pytanie",
+        LunaDockAction.Stop => "Zatrzymaj i sprawdź pytanie",
+        LunaDockAction.Send => "Wyślij pytanie",
+        LunaDockAction.Cancel => "Anuluj pytanie",
+        LunaDockAction.Collapse => "Zwiń pasek Luny",
+        LunaDockAction.OpenText => "Otwórz rozmowę",
+        LunaDockAction.EditText => "Popraw pytanie",
+        LunaDockAction.Next => "Pokaż następny krok",
+        LunaDockAction.Show => "Pokaż w grze",
+        LunaDockAction.TakeOver => "Teraz ja",
+        LunaDockAction.Resume => "Wróć do lekcji",
+        LunaDockAction.Retry => "Spróbuj ponownie",
+        LunaDockAction.VoiceSettings => "Ustawienia głosu",
+        LunaDockAction.Write => "Napisz do Luny",
+        LunaDockAction.FollowUp => "Dopytaj",
+        LunaDockAction.ChooseSave => "Wybierz zapis",
+        _ => action.ToString()
+    };
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            tips.Dispose();
+            measureCanvas.Dispose();
+            button.Dispose();
+            headline.Dispose();
+            body.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private sealed class DockButton : Control
+    {
+        private readonly LunaDockView dock;
+        private bool hover, pressed;
+
+        internal DockButton(LunaDockView dock)
+        {
+            this.dock = dock;
+            SetStyle(ControlStyles.Selectable | ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.SupportsTransparentBackColor, true);
+            AccessibleRole = AccessibleRole.PushButton;
+            TabStop = false;
+            Cursor = Cursors.Hand;
+            BackColor = Color.Transparent;
+        }
+
+        internal LunaDockAction Action { get; set; }
+        internal bool Emphasized { get; set; }
+        internal bool HasAction { get; set; }
+
+        internal int IdealWidth => ShowsText
+            ? LabelWidth(AccessibleName ?? "") + dock.ScalePixels(ShowsIconAlongsideText ? 42 : 23)
+            : dock.ScalePixels(38);
+
+        private bool ShowsText => Action is LunaDockAction.Next or LunaDockAction.Show or LunaDockAction.TakeOver or
+            LunaDockAction.Resume or LunaDockAction.Retry or LunaDockAction.VoiceSettings or LunaDockAction.Write or LunaDockAction.FollowUp or
+            LunaDockAction.ChooseSave ||
+            dock.State.Mode == LunaDockMode.Ready && Action == LunaDockAction.Record ||
+            Action == LunaDockAction.OpenText && dock.State.Mode != LunaDockMode.Ready ||
+            Emphasized && Action == LunaDockAction.Collapse && dock.State.Mode == LunaDockMode.Lesson;
+
+        private bool ShowsIconAlongsideText => Action is LunaDockAction.Write or LunaDockAction.FollowUp ||
+            dock.State.Mode == LunaDockMode.Ready && Action is LunaDockAction.Record or LunaDockAction.VoiceSettings;
+
+        internal void ClearPress() => pressed = false;
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            bool invoke = pressed && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location);
+            pressed = false;
+            Invalidate();
+            base.OnMouseUp(e);
+            if (invoke) OnClick(EventArgs.Empty);
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            pressed = false;
+            Invalidate();
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x21)
+            {
+                message.Result = 3;
+                return;
+            }
+            base.WndProc(ref message);
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance() => new DockButtonAccessibility(this);
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (Width < 2 || Height < 2) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool ready = Emphasized && dock.State.Mode == LunaDockMode.Ready;
+            bool send = Action == LunaDockAction.Send;
+            bool stop = Action == LunaDockAction.Stop;
+            bool light = send || Emphasized && ShowsText && (!ready || !dock.State.CanUseVoice);
+            Color canvas = light ? (pressed ? Muted : Ink) : stop ? Color.FromArgb(65, 62, 63) :
+                pressed ? Color.FromArgb(84, 77, 69) : Color.FromArgb(59, 56, 55);
+
+            if (hover || pressed || light || stop)
+            {
+                using var fill = new SolidBrush(canvas);
+                using GraphicsPath surround = Capsule(new Rectangle(0, 0, Width - 1, Height - 1), dock.ScalePixels(19));
+                g.FillPath(fill, surround);
+            }
+
+            Color ink = light ? DockBottom : Action == LunaDockAction.OpenText && !Emphasized ? Muted : Ink;
+            Color iconInk = ready && !light ? Gold : ink;
+            if (ShowsText)
+            {
+                var unadorned = Rectangle.Inflate(ClientRectangle, -dock.ScalePixels(5), 0);
+                var withIcon = Rectangle.FromLTRB(dock.ScalePixels(31), 0, Width - dock.ScalePixels(7), Height);
+                (string text, bool icon) = FitLabel(unadorned.Width, withIcon.Width);
+                if (text.Length > 0)
+                {
+                    if (icon) DrawIcon(g, dock.ScalePixels(17), Height / 2f, iconInk);
+                    DrawText(g, icon ? withIcon : unadorned, ink, text,
+                        icon ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter);
+                }
+                else
+                    DrawIcon(g, Width / 2f, Height / 2f, iconInk);
+            }
+            else
+            {
+                DrawIcon(g, Width / 2f, Height / 2f, ink);
+            }
+        }
+
+        private (string Text, bool Icon) FitLabel(int full, int withIcon)
+        {
+            string text = AccessibleName ?? "";
+            int width = LabelWidth(text);
+            if (ShowsIconAlongsideText && width <= withIcon) return (text, true);
+            if (width <= full) return (text, false);
+
+            text = Action switch
+            {
+                LunaDockAction.Next => "Dalej",
+                LunaDockAction.Show => "Pokaż",
+                LunaDockAction.Resume => "Wróć",
+                LunaDockAction.Retry => "Ponów",
+                LunaDockAction.VoiceSettings => "Głos",
+                LunaDockAction.Write => "Napisz",
+                LunaDockAction.OpenText => "Odpowiedź",
+                LunaDockAction.ChooseSave => "Wybierz",
+                LunaDockAction.Record => "Luna",
+                _ => ""
+            };
+            width = LabelWidth(text);
+            if (ShowsIconAlongsideText && width <= withIcon) return (text, true);
+            return width <= full ? (text, false) : ("", false);
+        }
+
+        private int LabelWidth(string text) => TextRenderer.MeasureText(text, dock.button, Size.Empty,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+
+        private void DrawText(Graphics g, Rectangle area, Color color, string text, TextFormatFlags alignment)
+        {
+            if (area.Width <= 0) return;
+            TextRenderer.DrawText(g, text, dock.button, area, color, alignment | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        }
+
+        private void DrawIcon(Graphics graphics, float x, float y, Color color)
+        {
+            var state = graphics.Save();
+            graphics.TranslateTransform(x, y);
+            graphics.ScaleTransform(dock.dpi / 96f, dock.dpi / 96f);
+            using var pen = new Pen(color, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            switch (Action)
+            {
+                case LunaDockAction.Record:
+                case LunaDockAction.VoiceSettings when dock.State.Mode == LunaDockMode.Ready:
+                case LunaDockAction.FollowUp when dock.State.CanUseVoice:
+                    using (GraphicsPath mic = Capsule(new Rectangle(-3, -9, 6, 12), 3)) graphics.DrawPath(pen, mic);
+                    graphics.DrawArc(pen, -6, -5, 12, 12, 0, 180);
+                    graphics.DrawLine(pen, 0, 7, 0, 10);
+                    graphics.DrawLine(pen, -3, 10, 3, 10);
+                    break;
+                case LunaDockAction.Cancel:
+                case LunaDockAction.Collapse:
+                    graphics.DrawLine(pen, -5, -5, 5, 5);
+                    graphics.DrawLine(pen, -5, 5, 5, -5);
+                    break;
+                case LunaDockAction.Stop:
+                    using (var fill = new SolidBrush(color)) graphics.FillRectangle(fill, -5, -5, 10, 10);
+                    break;
+                case LunaDockAction.Send:
+                    graphics.DrawLines(pen, new[] { new Point(-5, -1), new Point(0, -6), new Point(5, -1) });
+                    graphics.DrawLine(pen, 0, -6, 0, 6);
+                    break;
+                case LunaDockAction.OpenText:
+                case LunaDockAction.ChooseSave:
+                    graphics.DrawPolygon(pen, new[] { new Point(-6, -8), new Point(2, -8), new Point(6, -4),
+                        new Point(6, 8), new Point(-6, 8) });
+                    graphics.DrawLines(pen, new[] { new Point(2, -8), new Point(2, -4), new Point(6, -4) });
+                    graphics.DrawLine(pen, -3, 0, 3, 0);
+                    graphics.DrawLine(pen, -3, 4, 2, 4);
+                    break;
+                case LunaDockAction.Write:
+                case LunaDockAction.FollowUp:
+                    graphics.DrawRectangle(pen, -8, -5, 16, 10);
+                    graphics.DrawLine(pen, -4, 1, 4, 1);
+                    graphics.DrawLine(pen, -4, -2, -3, -2);
+                    graphics.DrawLine(pen, 0, -2, 1, -2);
+                    graphics.DrawLine(pen, 4, -2, 5, -2);
+                    break;
+                case LunaDockAction.EditText:
+                    graphics.DrawPolygon(pen, new[] { new Point(-7, 7), new Point(-6, 2), new Point(4, -8),
+                        new Point(8, -4), new Point(-2, 6) });
+                    graphics.DrawLine(pen, 2, -5, 5, -2);
+                    break;
+                case LunaDockAction.TakeOver:
+                    graphics.DrawLine(pen, -3, -6, -3, 6);
+                    graphics.DrawLine(pen, 3, -6, 3, 6);
+                    break;
+                case LunaDockAction.Resume:
+                    graphics.DrawPolygon(pen, new[] { new Point(-4, -6), new Point(5, 0), new Point(-4, 6) });
+                    break;
+                case LunaDockAction.Retry:
+                    graphics.DrawArc(pen, -6, -6, 12, 12, 25, 295);
+                    graphics.DrawLines(pen, new[] { new Point(1, -5), new Point(6, -5), new Point(6, -9) });
+                    break;
+                default:
+                    graphics.DrawLine(pen, -6, 0, 6, 0);
+                    graphics.DrawLines(pen, new[] { new Point(2, -4), new Point(6, 0), new Point(2, 4) });
+                    break;
+            }
+            graphics.Restore(state);
+        }
+
+        private sealed class DockButtonAccessibility(DockButton owner) : ControlAccessibleObject(owner)
+        {
+            public override string DefaultAction => "Uruchom";
+            public override void DoDefaultAction()
+            {
+                if (!owner.Visible || !owner.IsHandleCreated) return;
+                LunaDockAction requested = owner.Action;
+                owner.BeginInvoke(() =>
+                {
+                    if (owner.Visible && owner.Action == requested) owner.OnClick(EventArgs.Empty);
+                });
+            }
+        }
+    }
+}

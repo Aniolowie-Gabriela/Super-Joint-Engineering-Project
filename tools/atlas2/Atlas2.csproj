@@ -11,6 +11,16 @@
     <RootNamespace>Atlas2</RootNamespace>
     <Product>Atlas EU4</Product>
     <Version>2.0.0-preview.2</Version>
-    <Description>Pierwszy wieczór z Polską</Description>
+    <Description>Luna, doradczyni kampanii w Europa Universalis IV</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../sources/eu4/advisor/capture/CaptureCommand.cs;../../sources/eu4/advisor/capture/WindowCapture.cs"
+             Link="Capture/%(Filename)%(Extension)" />
+    <Content Include="../../sources/eu4/advisor/*.py" Exclude="../../sources/eu4/advisor/test_*.py"
+             Link="sources/eu4/advisor/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="../../sources/eu4/mechanics/ask.py;../../sources/eu4/mechanics/build_index.py;../../sources/eu4/mechanics/interpret.py;../../sources/eu4/mechanics/mcp_server.py;../../sources/eu4/mechanics/paged_reader.py;../../sources/eu4/mechanics/search.py;../../sources/eu4/mechanics/semantic.py;../../sources/eu4/mechanics/rules.json"
+             Link="sources/eu4/mechanics/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
 </Project>

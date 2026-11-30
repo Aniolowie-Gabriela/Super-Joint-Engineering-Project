@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using UiTimer = System.Windows.Forms.Timer;
 
@@ -8,6 +9,7 @@ internal sealed class Overlay : IDisposable
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SceneCheckInterval = TimeSpan.FromMilliseconds(550);
+    private static readonly TimeSpan LessonSceneCheckInterval = TimeSpan.FromMilliseconds(1500);
     private readonly BorderWindow window = new();
     private readonly UiTimer timer = new() { Interval = 80 };
     private GameFrame? currentFrame;
@@ -16,24 +18,30 @@ internal sealed class Overlay : IDisposable
     private long shownAt;
     private long lastSceneCheck;
     private Task<bool>? sceneCheck;
+    private bool keepVisible;
     private bool disposed;
 
     public Overlay() => timer.Tick += CheckVisibility;
+    public event Action? TargetHidden;
 
-    public bool Show(GameFrame frame, RectangleF target)
+    public bool Show(GameFrame frame, RectangleF target, Func<bool>? canShow = null, bool keepVisible = false)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         Hide();
-        if (!GameWindow.TryMapTarget(frame, target, out Rectangle bounds) ||
-            !GameWindow.IsCurrent(frame, target) || !IsUncovered(frame.Window, bounds))
+        if (canShow?.Invoke() == false || !GameWindow.TryMapTarget(frame, target, out Rectangle targetBounds))
+            return false;
+
+        Rectangle bounds = window.PlacePointer(frame, targetBounds);
+        if (!GameWindow.IsCurrent(frame, target) || !IsUncovered(frame.Window, bounds))
             return false;
 
         // Check focus again after the frame comparison and the Z-order check.
-        if (!GameWindow.IsCurrent(frame))
+        if (!GameWindow.IsCurrent(frame) || canShow?.Invoke() == false)
             return false;
 
         currentFrame = frame;
         currentTarget = target;
+        this.keepVisible = keepVisible;
         screenBounds = bounds;
         window.Bounds = bounds;
         window.Show();
@@ -49,15 +57,17 @@ internal sealed class Overlay : IDisposable
 
     public void Hide()
     {
+        bool hadTarget = currentFrame is not null;
         timer.Stop();
         currentFrame = null;
         sceneCheck = null;
         window.Hide();
+        if (hadTarget) TargetHidden?.Invoke();
     }
 
     private void CheckVisibility(object? sender, EventArgs args)
     {
-        if (currentFrame is not { } frame || Stopwatch.GetElapsedTime(shownAt) >= Lifetime ||
+        if (currentFrame is not { } frame || (!keepVisible && Stopwatch.GetElapsedTime(shownAt) >= Lifetime) ||
             !GameWindow.IsCurrent(frame) || !IsUncovered(frame.Window, screenBounds))
         {
             Hide();
@@ -75,7 +85,8 @@ internal sealed class Overlay : IDisposable
             }
         }
 
-        if (sceneCheck is null && Stopwatch.GetElapsedTime(lastSceneCheck) >= SceneCheckInterval)
+        TimeSpan checkInterval = keepVisible ? LessonSceneCheckInterval : SceneCheckInterval;
+        if (sceneCheck is null && Stopwatch.GetElapsedTime(lastSceneCheck) >= checkInterval)
         {
             lastSceneCheck = Stopwatch.GetTimestamp();
             RectangleF target = currentTarget;
@@ -130,6 +141,8 @@ internal sealed class Overlay : IDisposable
     {
         private static readonly Color ClearColor = Color.FromArgb(255, 0, 255);
         private static readonly Color HighlightColor = Color.FromArgb(255, 220, 60);
+        private Rectangle target;
+        private Point[] arrow = [];
 
         public BorderWindow()
         {
@@ -144,6 +157,49 @@ internal sealed class Overlay : IDisposable
         }
 
         protected override bool ShowWithoutActivation => true;
+
+        public Rectangle PlacePointer(GameFrame frame, Rectangle targetBounds)
+        {
+            int size = Math.Clamp((int)(GetDpiForWindow(frame.Window) * 34 / 96), 26, 68);
+            bool fromRight = frame.ClientBounds.Right - targetBounds.Right >= size ||
+                targetBounds.Left - frame.ClientBounds.Left < size;
+            int tipX = fromRight ? targetBounds.Right - 1 : targetBounds.Left;
+            int y = Math.Clamp(targetBounds.Top + targetBounds.Height / 2,
+                frame.ClientBounds.Top + size / 3, frame.ClientBounds.Bottom - size / 3 - 1);
+            int direction = fromRight ? 1 : -1;
+            int length = Math.Min(size, fromRight ? frame.ClientBounds.Right - tipX - 3 :
+                tipX - frame.ClientBounds.Left - 2);
+            if (length < size / 2)
+            {
+                direction = -direction;
+                length = size;
+            }
+            int shoulder = size / 2;
+            Point[] screen = [
+                new(tipX, y), new(tipX + shoulder * direction, y - size / 3),
+                new(tipX + shoulder * direction, y - size / 7), new(tipX + length * direction, y - size / 7),
+                new(tipX + length * direction, y + size / 7), new(tipX + shoulder * direction, y + size / 7),
+                new(tipX + shoulder * direction, y + size / 3)
+            ];
+            var pointer = Rectangle.FromLTRB(screen.Min(p => p.X) - 2, screen.Min(p => p.Y) - 2,
+                screen.Max(p => p.X) + 3, screen.Max(p => p.Y) + 3);
+            Rectangle bounds = Rectangle.Intersect(frame.ClientBounds, Rectangle.Union(targetBounds, pointer));
+            target = targetBounds;
+            target.Offset(-bounds.Left, -bounds.Top);
+            arrow = screen.Select(p => new Point(p.X - bounds.Left, p.Y - bounds.Top)).ToArray();
+            Invalidate();
+            return bounds;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x0084) // WM_NCHITTEST
+            {
+                message.Result = -1; // HTTRANSPARENT
+                return;
+            }
+            base.WndProc(ref message);
+        }
 
         protected override CreateParams CreateParams
         {
@@ -162,7 +218,7 @@ internal sealed class Overlay : IDisposable
         protected override void OnPaint(PaintEventArgs args)
         {
             base.OnPaint(args);
-            Rectangle outer = ClientRectangle;
+            Rectangle outer = target;
             if (outer.Width < 4 || outer.Height < 4)
                 return;
 
@@ -171,8 +227,6 @@ internal sealed class Overlay : IDisposable
             outer.Inflate(-1, -1);
             args.Graphics.FillRectangle(highlight, outer);
             int stroke = Math.Min(3, (Math.Min(outer.Width, outer.Height) - 1) / 2);
-            if (stroke < 1)
-                return;
             outer.Inflate(-stroke, -stroke);
             args.Graphics.FillRectangle(Brushes.Black, outer);
             outer.Inflate(-1, -1);
@@ -181,6 +235,10 @@ internal sealed class Overlay : IDisposable
                 using var clear = new SolidBrush(ClearColor);
                 args.Graphics.FillRectangle(clear, outer);
             }
+            using var outline = new Pen(Color.FromArgb(16, 22, 28), 3) { LineJoin = LineJoin.Round };
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            args.Graphics.FillPolygon(highlight, arrow);
+            args.Graphics.DrawPolygon(outline, arrow);
         }
     }
 
@@ -191,6 +249,7 @@ internal sealed class Overlay : IDisposable
     }
 
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out NativeRect rect);

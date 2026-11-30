@@ -11,14 +11,28 @@ internal sealed class Voice : IDisposable
     private const int PurgeBeforeSpeak = 2;
     private const int ReadAsText = 16;
     private readonly WaveInput microphone = new(MaxRecordingSeconds);
+    private WaveInput.LiveCapture? liveMicrophone;
     private object? speaker;
     private bool disposed;
 
     public void StartRecording()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        if (liveMicrophone?.IsOpen == true)
+            throw new InvalidOperationException("Nagrywanie już trwa.");
         StopSpeaking();
         microphone.Start();
+    }
+
+    internal IDictationMicrophone StartLiveRecording(Func<byte[], bool> frame, Action<Exception?> stopped)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (microphone.IsRecording || liveMicrophone?.IsOpen == true)
+            throw new InvalidOperationException("Nagrywanie już trwa.");
+
+        StopSpeaking();
+        liveMicrophone = new WaveInput.LiveCapture(MaxRecordingSeconds, frame, stopped);
+        return liveMicrophone;
     }
 
     public byte[] StopRecording()
@@ -67,6 +81,7 @@ internal sealed class Voice : IDisposable
             return;
 
         disposed = true;
+        liveMicrophone?.Dispose();
         microphone.Dispose();
         StopSpeaking();
         ReleaseSpeaker();

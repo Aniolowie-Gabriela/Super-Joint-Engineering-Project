@@ -12,7 +12,12 @@ internal sealed record GameFrame(
     uint ProcessId,
     Rectangle ClientBounds,
     Size SceneSize,
-    int[] Scene);
+    int[] Scene)
+{
+    public Point? CursorClient { get; init; }
+}
+
+internal sealed record GameAnchor(nint Window, uint ProcessId, Rectangle ClientBounds, Point? CursorClient);
 
 internal static class GameWindow
 {
@@ -28,10 +33,66 @@ internal static class GameWindow
         return TryGetIdentity(window, out _);
     }
 
-    public static GameFrame Capture()
+    public static GameAnchor? ReadForeground()
     {
         nint window = GetForegroundWindow();
-        if (!TryGetIdentity(window, out uint processId) || !TryGetClientBounds(window, out Rectangle bounds))
+        bool hasPoint = GetPhysicalCursorPos(out Point cursor);
+        if (!TryGetIdentity(window, out uint processId) || !TryGetClientBounds(window, out Rectangle bounds) ||
+            GetForegroundWindow() != window)
+            return null;
+        Point? point = hasPoint && bounds.Contains(cursor)
+            ? new Point(cursor.X - bounds.Left, cursor.Y - bounds.Top) : null;
+        return new GameAnchor(window, processId, bounds, point);
+    }
+
+    internal static GameAnchor? FindRunningGame()
+    {
+        GameAnchor? found = null;
+        Process[] processes = Process.GetProcessesByName("eu4");
+        try
+        {
+            foreach (Process process in processes)
+            {
+                nint window = process.MainWindowHandle;
+                if (!TryGetIdentity(window, out uint processId) || processId != (uint)process.Id ||
+                    !TryGetClientBounds(window, out Rectangle bounds))
+                    continue;
+                if (found is not null) return null;
+                found = new GameAnchor(window, processId, bounds, null);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            foreach (Process process in processes) process.Dispose();
+        }
+        return found;
+    }
+
+    internal static bool HasForeground(nint window) => window != 0 && GetForegroundWindow() == window;
+
+    internal static bool IsForeground(GameAnchor anchor) =>
+        HasForeground(anchor.Window) && TryGetIdentity(anchor.Window, out uint processId) &&
+        processId == anchor.ProcessId;
+
+    internal static bool TryActivate(GameAnchor anchor, nint atlas)
+    {
+        if (IsForeground(anchor)) return true;
+        return HasForeground(atlas) && TryGetIdentity(anchor.Window, out uint processId) &&
+            processId == anchor.ProcessId && HasForeground(atlas) &&
+            SetForegroundWindow(anchor.Window) && IsForeground(anchor);
+    }
+
+    public static GameFrame Capture() => Capture(ReadForeground() ??
+        throw new InvalidOperationException("Przełącz się do okna Europa Universalis IV i użyj skrótu ponownie."));
+
+    internal static GameFrame Capture(GameAnchor anchor)
+    {
+        var (window, processId, bounds, point) = anchor;
+        if (!IsForeground(anchor) || !TryGetClientBounds(window, out Rectangle current) || current != bounds)
             throw new InvalidOperationException("Przełącz się do okna Europa Universalis IV i użyj skrótu ponownie.");
 
         using Bitmap bitmap = CaptureClient(window, bounds);
@@ -43,7 +104,10 @@ internal static class GameWindow
         parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 90L);
         image.Save(stream, JpegEncoder, parameters);
 
-        var frame = new GameFrame(stream.ToArray(), window, processId, bounds, sceneSize, scene);
+        var frame = new GameFrame(stream.ToArray(), window, processId, bounds, sceneSize, scene)
+        {
+            CursorClient = point
+        };
         if (!IsCurrent(frame))
             throw new InvalidOperationException("Okno gry zmieniło się podczas zapisywania obrazu. Spróbuj ponownie.");
         return frame;
@@ -264,6 +328,8 @@ internal static class GameWindow
     }
 
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);

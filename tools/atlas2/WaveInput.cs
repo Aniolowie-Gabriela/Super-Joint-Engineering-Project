@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Atlas2;
 
-internal sealed class WaveInput(int maxSeconds) : IDisposable
+internal sealed partial class WaveInput(int maxSeconds) : IDisposable
 {
     private const int SampleRate = 16_000;
     private const ushort Channels = 1;
@@ -20,6 +20,7 @@ internal sealed class WaveInput(int maxSeconds) : IDisposable
     private IntPtr data;
     private bool prepared;
     private bool recording;
+    internal bool IsRecording => recording;
 
     public void Start()
     {
@@ -30,15 +31,7 @@ internal sealed class WaveInput(int maxSeconds) : IDisposable
         if (handle != IntPtr.Zero)
             throw new InvalidOperationException("Nie udało się zwolnić mikrofonu. Uruchom ponownie Atlas.");
 
-        var format = new WaveFormat
-        {
-            FormatTag = 1,
-            Channels = Channels,
-            SamplesPerSecond = SampleRate,
-            AverageBytesPerSecond = BytesPerSecond,
-            BlockAlign = BlockAlign,
-            BitsPerSample = BitsPerSample
-        };
+        var format = PcmFormat(SampleRate);
         const string failure = "Nie udało się uruchomić mikrofonu";
         try
         {
@@ -65,6 +58,16 @@ internal sealed class WaveInput(int maxSeconds) : IDisposable
             throw;
         }
     }
+
+    private static WaveFormat PcmFormat(uint sampleRate) => new()
+    {
+        FormatTag = 1,
+        Channels = Channels,
+        SamplesPerSecond = sampleRate,
+        AverageBytesPerSecond = sampleRate * BlockAlign,
+        BlockAlign = BlockAlign,
+        BitsPerSample = BitsPerSample
+    };
 
     public byte[] Stop()
     {
