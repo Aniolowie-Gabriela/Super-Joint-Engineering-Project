@@ -1,6 +1,29 @@
-# Atlas EU4 2.0 preview · Pierwszy wieczór z Polską
+# Luna do Europa Universalis IV
 
-Na tej gałęzi jest pierwsze demo głosowego doradcy dla Windows x64. Podczas kampanii Polską przytrzymaj **F8**, powiedz **„Co teraz?”** i puść klawisz. Luna ogląda okno EU4. Gdy rozpozna skarbiec, Atlas otacza go ramką i czyta krótką wskazówkę po polsku.
+**[Luna dla drużyny](docs/luna-dla-zespolu.md)** prowadzi od pierwszego pytania do uruchomienia paczki na drugim komputerze i zmian w kodzie.
+
+Uruchom `Atlas-Polska.exe` i wróć do mapy EU4. Na pasku przy dolnej krawędzi gry kliknij **Napisz do Luny**, wpisz pytanie i naciśnij **Enter**. Możesz od razu zapytać o kampanię. Jeśli wolisz dyktować, wybierz **Włącz głos**. W ustawieniach Luny możesz podać klucz API.
+
+Podczas dyktowania na pasku pojawia się tekst. **Kwadrat** zatrzymuje nagranie. Kliknij słowo, które chcesz poprawić, i wpisz właściwą nazwę. **Enter** lub **strzałka w górę** wysyła pytanie. **Esc** zostawia szkic do późniejszej poprawy. **×** go porzuca. Po odpowiedzi wybierz **Dopytaj**, żeby kontynuować ten sam temat.
+
+Na mapie **F7** zapamiętuje wskazane miejsce i otwiera pole tekstowe. Po włączeniu głosu możesz przytrzymać **F8** nad wybranym obiektem i puścić klawisz, żeby zapytać o niego. **F9** wstrzymuje prowadzenie do wznowienia lekcji.
+
+- „Ile mam dukatów?” korzysta z odczytu kampanii. Przy odpowiedzi z zapisu Luna podaje nazwę pliku i datę w grze. Konkretny plik możesz wskazać słowami „z zapisu «Polska.eu4»”.
+- „Ile wydaję na utrzymanie armii?” pokazuje koszt z Gospodarki albo z ostatniego rozliczenia w zapisie. Wybierz **Dopytaj** i zapytaj „Pokaż mi tę pozycję”, żeby Luna wskazała wiersz na ekranie Gospodarki.
+- „Porównaj «przed.eu4» z «po.eu4»” pokazuje różnice między plikami tej samej kampanii, między innymi zmianę skarbca i długu.
+- „Pokaż, gdzie zaciąga się pożyczkę” kieruje Lunę do przycisku w Gospodarce. „Oprowadź mnie po gospodarce” rozpoczyna lekcję. Zbyszek przechodzi do następnego kroku albo wybiera „Teraz ja”.
+
+Pytania lokalne działają bez klucza API. Po włączeniu głosu dźwięk z rozpoczętego przez Ciebie nagrania trafia na bieżąco do OpenAI w celu rozpoznania mowy. Potrzebujesz klucza z dostępem do `gpt-live-transcribe`. Po wysłaniu pytania Luna najpierw korzysta z lokalnych odczytów. Jeśli odpowiedź wymaga modelu online, może przekazać pytanie i potrzebny obraz gry do OpenAI. Gdy dopytujesz o poprzednią odpowiedź, Luna może też dołączyć poprzednie pytanie, odpowiedź i jej źródło. F7 zapamiętuje obraz wskazanego miejsca. [Dyktowanie na żywo](https://developers.openai.com/api/docs/guides/realtime-transcription) · [Przygotowanie Tongs](docs/tongs-mcp.md) · [Źródła kampanii](docs/campaign-mcp.md)
+
+### Uruchomienie ze źródeł
+
+Na Windows z .NET SDK 8 uruchom `dotnet run --project tools/atlas2/Atlas2.csproj` w folderze repozytorium. Aplikacja domyślnie używa interpretera `%LOCALAPPDATA%\AtlasEU4\tongs-mcp\Scripts\python.exe`. Do prób na osobnej kampanii można wskazać folder przez `ATLAS_EU4_SAVE_DIR`. `ATLAS_EU4_GAME_DIR` wskazuje instalację gry, `ATLAS_EU4_MECHANICS_DB` indeks `knowledge.sqlite3`, a `ATLAS_EU4_RAKALY` program do odczytu binarnych zapisów. W kompilacji do dystrybucji zachowaj cały folder aplikacji wraz z `sources`.
+
+Próby lokalne korzystają z danych testowych. `dotnet run --project tests/atlas2-scene/SceneChecks.csproj` sprawdza rozmowę, protokół MCP i nawigację. `dotnet run --project tests/atlas2-form/FormCheck.csproj` sprawdza zachowanie formularza po zmianie wskazania i wstrzymaniu lekcji. Testy serwera uruchom jego interpreterem przez `python -m unittest discover -s sources/eu4/advisor`.
+
+## Wcześniejsze wydanie 2.0 preview · Pierwszy wieczór z Polską
+
+Pierwsze opublikowane demo głosowego doradcy dla Windows x64 dotyczyło kampanii Polską. Przytrzymaj **F8**, powiedz **„Co teraz?”** i puść klawisz. Luna ogląda okno EU4. Gdy rozpozna skarbiec, Atlas otacza go ramką i czyta krótką wskazówkę po polsku.
 
 1. [Pobierz Atlas-Polska.exe dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.2/Atlas-Polska.exe). Uruchom aplikację, wpisz swój klucz API OpenAI i kliknij **Włącz doradcę**. Aplikacja może też pobrać klucz ze zmiennej `OPENAI_API_KEY`.
 2. Uruchom EU4 w trybie okienkowym bez ramek, wybierz Polskę i wejdź na mapę kampanii. Pozostaw Atlas w tle.
@@ -9,6 +32,16 @@ Na tej gałęzi jest pierwsze demo głosowego doradcy dla Windows x64. Podczas k
 **Wymagania.** Windows 10 (wersja 2004 lub nowsza) albo Windows 11, mikrofon, internet i konto API z dostępem do modeli `gpt-transcribe` i `gpt-6-luna`. Do odsłuchu służy zainstalowany polski głos Windows SAPI. Jeśli brakuje głosu, odpowiedź pozostaje w oknie aplikacji. Koszt wywołań API ponosi właściciel klucza.
 
 **Dane.** Atlas zbiera dźwięk podczas przytrzymania klawisza (do 20 s) i pobiera pojedynczy obraz aktywnego okna EU4 przy rozpoczęciu pytania. Wysyła nagranie do transkrypcji, a rozpoznane pytanie i obraz do Luny. Do kontroli aktualności oznaczenia porównuje dalsze klatki lokalnie. Wpisany klucz, obraz i nagranie są przechowywane przez aplikację w pamięci. Demo koncentruje się na wskazaniu skarbca; odczyt zapisów kampanii, otwieranie zakładek i poprzedni panel RAG stanowią osobne funkcje.
+
+### Odczyt daty kampanii
+
+W starszym kliencie głosowym zbudowanym ze źródeł możesz przytrzymać **F8** i zapytać **„Jaka jest teraz data w grze?”**. Atlas odczyta datę aktywnej kampanii przez lokalne `tongs_state`. Wynik tego odczytu przekazany Lunie zawiera datę albo informację o jej braku. Odpowiedź usłyszysz i przeczytasz w oknie doradcy. Jeśli jesteś w menu głównym, Atlas poprosi o otwarcie kampanii.
+
+Uruchom EU4 z Anvil i Tongs. Atlas sam uruchomi lokalny serwer, gdy Luna rozpozna pytanie o datę. Wskazówki o skarbcu działają również bez Tongs. [Instalacja serwera i lista poleceń Tongs](docs/tongs-mcp.md)
+
+### Czat z dostępem do kampanii
+
+Osobny serwer MCP dla czatu łączy odczyty na żywo, przeglądanie dowolnej gałęzi zapisu i wyszukiwanie reguł gry. Możesz zapytać np. o środki w skarbcu, posiadane prowincje albo warunki misji. [Podłączenie czatu i przykładowe pytania](docs/campaign-mcp.md)
 
 ### Zbuduj demo ze źródeł
 
