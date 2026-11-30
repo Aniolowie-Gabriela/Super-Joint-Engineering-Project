@@ -51,6 +51,7 @@ internal sealed record LunaObservation(bool Handled, bool Available, string Mess
     internal bool BeyondFog { get; init; }
     internal bool SaveMatchUnverified { get; init; }
     internal bool BackendUnavailable { get; init; }
+    internal bool LimitedRead { get; init; }
     internal SaveChoicePrompt? SaveChoice { get; init; }
     internal LunaCampaignIdentity? Campaign { get; init; }
 }
@@ -69,6 +70,8 @@ internal sealed class CampaignBridge : IDisposable
     internal bool LastArchiveOnly;
     internal IReadOnlyDictionary<string, SaveSelection>? LastSelections;
     internal int IdentityReads;
+    internal LunaSituation? Situation { get; set; }
+    internal Task<LunaSituation?> ReadSituationAsync(uint pid, CancellationToken token) => Task.FromResult(Situation);
     internal Task<string?> IdentifyAsync(uint pid, Point point, CancellationToken token) => Task.FromResult(IdentifiedName);
     internal Task<LunaCampaignIdentity?> ReadCampaignIdentityAsync(uint pid, CancellationToken token)
     {
@@ -108,7 +111,7 @@ internal sealed class CampaignBridge : IDisposable
     public void Dispose() { }
 }
 
-internal sealed record Guidance(string Message, RectangleF? Target);
+internal sealed record Guidance(string Message, RectangleF? Target, string? UiTopic = null);
 internal sealed class LunaAuthenticationException(string message) : InvalidOperationException(message);
 
 internal sealed class LunaClient
@@ -169,7 +172,7 @@ internal enum LunaDockAction
 }
 internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
     LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null,
-    bool CanCollapse = true);
+    bool CanCollapse = true, string? VoiceSetup = null);
 internal enum LunaDockEditMode { Draft, Question, FollowUp }
 internal enum LunaDockEditReason { Preserve, Send, Escape, Pause, Discard }
 internal sealed record LunaDockEditResult(LunaDockEditMode Mode, LunaDockEditReason Reason, string Text, nint GameWindow,

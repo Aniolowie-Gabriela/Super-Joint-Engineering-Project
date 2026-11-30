@@ -31,6 +31,7 @@ internal static class LessonChecks
         }
 
         var loan = Demand(lesson.Resolve("Luna, pokaż mi, gdzie wziąć kredyt, bez brania pożyczki."), "Missing loan button");
+        Check(lesson.Resolve("Otwórz mi finanse") is { Tab: "economy", ShowInGame: true }, "Everyday name for the economy panel");
         Check(loan.Selector == "//countryeconomyview/take_loan" && loan.ShowInGame && !loan.IsTour, "Loan must only be indicated");
         Check(lesson.Resolve("Gdzie zaciąga się pożyczkę?") is { ShowInGame: false, Selector: "//countryeconomyview/take_loan" }, "Location question must not navigate");
         Check(lesson.Resolve("Gdzie jest przycisk pożyczki?") is { ShowInGame: false, Selector: "//countryeconomyview/take_loan" }, "Button location belongs to the lesson");

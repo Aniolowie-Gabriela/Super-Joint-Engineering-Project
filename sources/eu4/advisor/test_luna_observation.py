@@ -87,6 +87,34 @@ class LunaObservationTests(unittest.IsolatedAsyncioTestCase):
         self.replies.update(tongs_state=STATE, tongs_player={"available": True, "tag": "POL", "observer": False},
                             **replies)
 
+    async def test_conversation_reads_only_visible_facts_from_one_player_session(self):
+        country = {"available": True, "tag": "POL", "capital": 262, "province_count": 22}
+        units = {"available": True, "tag": "POL", "units": [{"kind": "army", "subunits": 7}]}
+        def hud(arguments):
+            entries = {"topbar//text_gold": "37", "topbar//PlayerNationText": "Poland"}
+            value = entries.get(arguments["selector"])
+            return list_widgets({"visible": True, "text": value}) if value else list_widgets()
+
+        self.live(tongs_country=country, tongs_units=units, tongs_ui_find=hud,
+                  tongs_province={"available": True, "id": 262, "name": "Kraków"},
+                  tongs_event_list={"available": True, "events": [{"visible": True, "title": "Sejm"},
+                                   {"hidden": True, "title": "niewidoczne wydarzenie"}]},
+                  tongs_selection={"available": True, "view": {"visible": False, "province": 999}})
+        async def situation():
+            return (await self.server.call_tool("eu4_luna_situation", {"expected_pid": 12})).structured_content
+
+        facts = (await situation())["facts"]
+        self.assertEqual((facts["kraj"], facts["stolica"], facts["skarbiec_na_pasku"], facts["liczba_pulkow"]),
+                         ("Polska", "Kraków", "37", 7))
+        self.assertIsNone(facts["bilans_miesieczny_w_otwartym_panelu"])
+        self.assertIsNone(facts["otwarta_prowincja"])
+        self.assertEqual(facts["otwarte_wydarzenia"], "Otwarte wydarzenie — Sejm.")
+        changed = iter([STATE, {**STATE, "session": 2}])
+        self.replies["tongs_state"] = lambda _: next(changed)
+        self.assertEqual(await situation(), {"available": False})
+        self.replies.update(tongs_state=STATE, tongs_player={"available": True, "tag": "FRA", "observer": True})
+        self.assertEqual(await situation(), {"available": False})
+
     async def test_uses_verified_live_date_country_and_visible_treasury(self):
         self.live(tongs_ui_find={"available": True, "count": 1, "matches": [{"visible": True, "text": "51,2"}]})
         date = await self.ask("Jaka jest teraz data w grze?", expected_pid=12)

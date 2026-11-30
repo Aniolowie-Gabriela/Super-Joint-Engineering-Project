@@ -15,6 +15,7 @@ internal sealed record LunaObservation(bool Handled, bool Available, string Mess
     internal bool BeyondFog { get; init; }
     internal bool SaveMatchUnverified { get; init; }
     internal bool BackendUnavailable { get; init; }
+    internal bool LimitedRead { get; init; }
     internal SaveChoicePrompt? SaveChoice { get; init; }
 }
 
@@ -23,6 +24,7 @@ internal sealed record LunaCampaignIdentity(ulong ProcessId, ulong Started, ulon
 internal sealed class CampaignBridge : IDisposable
 {
     private const string AnswerTool = "eu4_luna_answer";
+    private const string SituationTool = "eu4_luna_situation";
     private const string NavigationTool = "eu4_luna_navigation_probe";
     private const string StateTool = "tongs_state";
     private const string CursorTool = "tongs_cursor";
@@ -42,7 +44,7 @@ internal sealed class CampaignBridge : IDisposable
 
     internal async Task<JsonElement> CallAsync(string name, object arguments, CancellationToken token)
     {
-        if (name is not (AnswerTool or NavigationTool or StateTool or CursorTool))
+        if (name is not (AnswerTool or SituationTool or NavigationTool or StateTool or CursorTool))
             throw new ArgumentException("Narzędzie nie jest dostępne dla Luny.", nameof(name));
 
         var result = await session.CallToolAsync(name, arguments, token, name == AnswerTool ? answerTimeout : null)
@@ -85,6 +87,7 @@ internal sealed class CampaignBridge : IDisposable
                 UiTopic = GetString(answer, "ui_topic"),
                 Campaign = ReadSession(GetProperty(answer, "identity")),
                 BeyondFog = GetProperty(answer, "beyond_fog").ValueKind == JsonValueKind.True,
+                LimitedRead = GetString(answer, "error_code") is "unit_region_unavailable" or "country_selection_required",
                 SaveMatchUnverified = GetProperty(answer, "save_match_unverified").ValueKind == JsonValueKind.True,
                 SaveChoice = ReadSaveChoice(GetProperty(answer, "save_choice"))
             };
@@ -121,6 +124,30 @@ internal sealed class CampaignBridge : IDisposable
             choices.Add(new(new(save, rootIndex.Value), label));
         }
         return new(slot, choices);
+    }
+
+    internal async Task<LunaSituation?> ReadSituationAsync(uint pid, CancellationToken token)
+    {
+        try
+        {
+            var reply = await CallAsync(SituationTool, new { expected_pid = pid }, token).ConfigureAwait(false);
+            var facts = GetProperty(reply, "facts");
+            if (GetProperty(reply, "available").ValueKind != JsonValueKind.True || GetString(reply, "source") != "live" ||
+                ReadSession(GetProperty(reply, "identity")) is not { } identity || identity.ProcessId != pid ||
+                facts.ValueKind != JsonValueKind.Object || GetString(facts, "kraj") is not { Length: > 0 } country ||
+                GetString(facts, "data") is not { Length: > 0 } date)
+                return null;
+            string json = facts.GetRawText();
+            if (json.Length > 3000) return null;
+            return new(identity, date, country, GetProperty(facts, "pauza").ValueKind == JsonValueKind.True,
+                GetString(facts, "stolica"), GetString(facts, "skarbiec_na_pasku"),
+                GetString(facts, "bilans_miesieczny_w_otwartym_panelu"), json);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
     }
 
     internal async Task<LunaCampaignIdentity?> ReadCampaignIdentityAsync(uint pid, CancellationToken token)

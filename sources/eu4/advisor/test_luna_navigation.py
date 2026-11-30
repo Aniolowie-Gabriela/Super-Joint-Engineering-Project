@@ -177,7 +177,7 @@ class NavigationProbeTests(unittest.IsolatedAsyncioTestCase):
         game = ReadOnlyGame()
         game.extra_roots = [widget(name) for name in (
             "diplomessageicons_window", "outliner_bottom", "ButtonMenuWindow", "provinceview",
-            "outliner_unit_entry[3]", "construction_progress_mapicon",
+            "outliner_unit_entry[3]", "construction_progress_mapicon", "hints_test",
         )]
         game.later_roots = [*game.extra_roots, widget("tooltip"), widget("combat_mapicon[2]")]
         response = await game.call()
@@ -196,6 +196,8 @@ class NavigationProbeTests(unittest.IsolatedAsyncioTestCase):
         game.extra_roots = [widget("additional_hud_panel", rect=OFF_TARGET)]
         self.assertEqual((await game.call())["widget"], "additional_hud_panel")
         game.panel = "countryeconomyview"
+        game.extra_roots = [widget("hints_test", rect=RECT)]
+        self.assertEqual((await game.call(selector="//" + TARGET))["error_code"], "widget_covered")
         game.extra_roots = [widget("additional_hud_panel", rect=RECT)]
         self.assertEqual((await game.call(selector="//" + TARGET))["error_code"], "widget_covered")
         game.extra_roots = [widget("additional_hud_panel", rect=GOLD)]

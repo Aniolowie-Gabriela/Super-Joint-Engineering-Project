@@ -31,7 +31,7 @@ _HUD = {
     "outliner_list", "minimap_panel", "menubar", "mapmode_item",
     "message_icons", "messageicon_entry_window", "diplomessageicons_window",
     "diplomessageicon_entry_window", "buttonmenuwindow", "alerticon_window",
-    "tooltip", "tooltiplayer", "countryview", "provinceview",
+    "tooltip", "tooltiplayer", "countryview", "provinceview", "hints_test",
 } | {"outliner_" + kind + "_entry" for kind in (
     "standard", "province", "siege", "combat", "buildarmy", "buildnavy",
     "buildcolony", "merchant", "unit", "mp_playerlist", "disabled_alert", "header",

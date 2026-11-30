@@ -66,6 +66,11 @@ class CountrySubject:
     unresolved: bool = False
 
 
+def player_country_name(tag, displayed=None):
+    names = _POLISH_NAMES.get(tag)
+    return names[0] if names else displayed or tag
+
+
 def normalize(text):
     text = unicodedata.normalize("NFKD", text.casefold().replace("ł", "l"))
     return "".join(char for char in text if not unicodedata.combining(char))

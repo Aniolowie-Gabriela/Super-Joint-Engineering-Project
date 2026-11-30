@@ -10,13 +10,15 @@
 
 - „Pokaż mi wydatki” prosi Lunę o otwarcie Gospodarki i wskazanie obsługiwanej części panelu. „Pokaż mi wydatki bez zmiany zakładki” daje opis i zostawia bieżący widok.
 - „Pokaż, gdzie zaciąga się pożyczkę” otwiera Gospodarkę i wskazuje przycisk, jeśli gra go udostępnia w tym widoku. Kliknięcie pożyczki należy do Ciebie.
-- „Ile wydaję na utrzymanie armii?” prosi o kwotę. Przy wyniku **Dopytaj** otwiera pole do pisania, a **Dopytaj głosem** rozpoczyna nagranie. Spróbuj „Pokaż mi tę pozycję” albo „Skąd wiesz?”. **Pełna odpowiedź** otwiera okno ze źródłem, w którym również możesz pisać. Przed wskazaniem Luna sprawdza, czy nadal oglądasz właściwą kampanię i czy element jest widoczny.
+- „Ile wydaję na utrzymanie armii?” prosi o kwotę. Przy wyniku **Dopytaj tekstem** otwiera pole do pisania, a **Dopytaj głosem** rozpoczyna nagranie. Spróbuj „Pokaż mi tę pozycję” albo „Skąd wiesz?”. **Pełna odpowiedź** otwiera okno ze źródłem, w którym również możesz pisać. Przed wskazaniem Luna sprawdza, czy nadal oglądasz właściwą kampanię i czy element jest widoczny.
 - „Oprowadź mnie po gospodarce” rozpoczyna lekcję. Złota strzałka Luny pokazuje miejsce. Możesz równocześnie poruszać własną myszą, przewijać i klikać w grze. Jeśli zamkniesz wskazaną zakładkę, strzałka znika. Wybierz **Pokaż następny krok**, aby kontynuować.
 - Podczas pokazu **Esc** chowa strzałkę lub anuluje szukanie miejsca. **Teraz ja** i **F9** wstrzymują prowadzenie. Nadal możesz zadawać pytania. Aby wrócić do wstrzymanej lekcji, wybierz **Wróć do lekcji** lub **Wznów**.
 
 Na mapie **F7** zapamiętuje miejsce pod kursorem i otwiera pole do pisania. Najedź na element, użyj F7 i zapytaj „Co to?”. **F8** działa po włączeniu usług OpenAI. Przytrzymaj go podczas mówienia i puść, żeby wysłać pytanie. Jeśli wolisz najpierw sprawdzić tekst, wybierz **Nagraj pytanie**, a potem **Zatrzymaj**. Wybierz **Popraw tekst** albo **Wyślij**.
 
 ### Podłącz mikrofon i odpowiedzi online
+
+Jeśli przy odpowiedzi widać klawiaturę i **Dopytaj tekstem**, Luna czeka na wpisane pytanie. Kliknij **Głos wyłączony · Włącz mikrofon** na tej samej nakładce. W ustawieniach wybierz **Włącz ponownie** przy działającym zapisanym kluczu albo **Zmień klucz** i **Zapisz i włącz**, jeśli OpenAI odrzuciło klucz. Po włączeniu głosu wróć na mapę i przytrzymaj **F8**, aż skończysz mówić.
 
 Pytania o dane kampanii i istniejące zapisy działają lokalnie. Jeden klucz OpenAI włącza dyktowanie i odpowiedzi modelu online. W zakładce **Połączenie z OpenAI** wklej klucz. Kropki ukrywają jego treść, a licznik pod polem pokazuje, ile znaków zostało wpisanych. Naciśnij **Zapisz i włącz** lub **Enter**.
 
@@ -56,7 +58,9 @@ Ustawienia `ATLAS_EU4_*` możesz podać w PowerShellu przed uruchomieniem pliku 
 
 ## Gdzie szukać w kodzie
 
-Pytanie z okna albo z paska trafia do formularza `CoachForm`, który sam obsługuje polecenia lekcji. Gdy potrzebuje stanu kampanii, `CampaignBridge` uruchamia lokalny serwer Pythona i wysyła pytanie przez MCP do `eu4_luna_answer`. Serwer dobiera grę, zapis lub regułę i oddaje odpowiedź ze źródłem. Do wskazywania formularz prosi `eu4_luna_navigation_probe` o sprawdzenie bieżącego widoku. Atlas używa skrótów zakładek i własnej nakładki. Zakres wskazań zależy od obsługi danego elementu i jego widoczności. [CoachForm.cs](../tools/atlas2/CoachForm.cs)
+Pytanie z okna albo z paska trafia do formularza `CoachForm`. Przy pytaniu o konkretną wartość `CampaignBridge` korzysta z lokalnego narzędzia `eu4_luna_answer`. Serwer dobiera grę, zapis lub regułę i podaje źródło. Gdy gracz prosi o radę, `eu4_luna_situation` zbiera dostępne dane jego państwa z jednego dnia kampanii. Jeśli gracz włączył odpowiedzi online, Luna może wysłać te dane razem z pytaniem i ostatnią wymianą zdań. Model ma pomóc graczowi wybrać następny krok i wyjaśnić jego skutek. Bez połączenia gracz może uzyskać lokalne wprowadzenie do otwartej kampanii i poprosić „Pokaż mi to”. [Instrukcja rozmowy w LunaClient.cs](../tools/atlas2/LunaClient.cs)
+
+Do wskazywania formularz prosi `eu4_luna_navigation_probe` o sprawdzenie bieżącego widoku. Atlas używa skrótów zakładek i własnej nakładki. Zakres wskazań zależy od obsługi danego elementu i jego widoczności. [CoachForm.cs](../tools/atlas2/CoachForm.cs)
 
 | Gdy zmieniasz… | Gdzie zajrzeć | Gdzie sprawdzić |
 | --- | --- | --- |

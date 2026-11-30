@@ -14,7 +14,7 @@ internal enum LunaDockAction
 
 internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
     LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null,
-    bool CanCollapse = true);
+    bool CanCollapse = true, string? VoiceSetup = null);
 
 internal sealed class LunaDock : Form
 {
@@ -130,7 +130,7 @@ internal sealed class LunaDock : Form
         bool sameGame = process != 0 && process == editingProcess;
         if (reason != LunaDockEditReason.Preserve && wasEditingInForeground && sameGame &&
             GetForegroundWindow() == editor.Handle)
-            SetForegroundWindow(window);
+            GameWindow.TryActivate(window, editingProcess, editor.Handle);
 
         editor.Hide();
         bool gameInForeground = sameGame && GetForegroundWindow() == window;
@@ -346,7 +346,6 @@ internal sealed class LunaDock : Form
         public readonly int Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom;
     }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll")] private static extern nint MonitorFromRect(in MonitorRect bounds, uint flags);
@@ -370,7 +369,7 @@ internal sealed class LunaDockView : Control
     private readonly ToolTip tips = new() { InitialDelay = 350, ReshowDelay = 150, ShowAlways = true };
     private readonly Bitmap measureCanvas = new(1, 1);
     private readonly float[] voiceHistory = new float[24];
-    private readonly DockButton lead, auxiliary, primary, extra;
+    private readonly DockButton lead, auxiliary, primary, extra, voiceSetup;
     private readonly LunaDockTextBox draftText = new(passive: true) { Visible = false };
     private int dpi = 96;
     private Font body = new("Segoe UI", 15, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -389,6 +388,7 @@ internal sealed class LunaDockView : Control
         auxiliary = AddButton();
         primary = AddButton();
         extra = AddButton();
+        voiceSetup = AddButton();
         draftText.Font = body;
         draftText.EditWord += selection => DraftWordRequested?.Invoke(selection);
         Controls.Add(draftText);
@@ -407,6 +407,7 @@ internal sealed class LunaDockView : Control
     private Font HeadlineFont => State.Mode == LunaDockMode.Lesson ? button : headline;
     private int HeadlineHeight => string.IsNullOrWhiteSpace(State.Headline) ? 0 : HeadlineFont.Height + ScalePixels(3);
     private int SourceHeight => string.IsNullOrWhiteSpace(State.Source) ? 0 : button.Height + ScalePixels(4);
+    private int VoiceSetupHeight => State.VoiceSetup is null ? 0 : ScalePixels(30);
     internal int ScalePixels(int pixels) => (int)Math.Round(pixels * dpi / 96.0);
 
     internal bool SetDpi(int value)
@@ -437,7 +438,8 @@ internal sealed class LunaDockView : Control
             draftText.Text = state.Text;
         if (previous.Mode == LunaDockMode.Recording && state.Mode != LunaDockMode.Recording) ClearLevel();
         if (previous.Mode != state.Mode || previous.CanUseVoice != state.CanUseVoice ||
-            previous.Primary != state.Primary || previous.Secondary != state.Secondary || previous.CanCollapse != state.CanCollapse)
+            previous.Primary != state.Primary || previous.Secondary != state.Secondary ||
+            previous.CanCollapse != state.CanCollapse || previous.VoiceSetup != state.VoiceSetup)
             ConfigureButtons();
         Invalidate(true);
         return true;
@@ -470,7 +472,7 @@ internal sealed class LunaDockView : Control
 
     internal Size MeasureDock(Size maximum)
     {
-        int reserved = ChromeHeight + HeadlineHeight + SourceHeight;
+        int reserved = ChromeHeight + HeadlineHeight + SourceHeight + VoiceSetupHeight;
         bool canOmitBody = State.Mode == LunaDockMode.Answer && (HeadlineHeight > 0 || SourceHeight > 0);
         int minimumHeight = State.Mode == LunaDockMode.Ready ? ScalePixels(50) : reserved + (canOmitBody ? 0 : body.Height);
         if (maximum.Width < ScalePixels(155) || maximum.Height < minimumHeight) return Size.Empty;
@@ -525,6 +527,7 @@ internal sealed class LunaDockView : Control
             _ => (State.CanCollapse ? LunaDockAction.Collapse : null, State.Secondary, State.Primary)
         };
         Configure(lead, actions.Left, null, emphasized: false);
+        Configure(voiceSetup, State.VoiceSetup is null ? null : LunaDockAction.VoiceSettings, State.VoiceSetup, emphasized: false);
         Configure(auxiliary, actions.Auxiliary, ButtonLabel(actions.Auxiliary), emphasized: false);
         Configure(extra, State.Mode == LunaDockMode.Answer && State.Primary == LunaDockAction.FollowUp &&
             State.Secondary is LunaDockAction.Resume or LunaDockAction.Show ? State.Secondary : null, null, emphasized: false);
@@ -547,6 +550,7 @@ internal sealed class LunaDockView : Control
         LunaDockAction.EditText => "Popraw tekst",
         LunaDockAction.Send => "Wyślij",
         LunaDockAction.FollowUp when State.CanUseVoice => "Dopytaj głosem",
+        LunaDockAction.FollowUp => "Dopytaj tekstem",
         LunaDockAction.OpenText when State.Mode is LunaDockMode.Answer or LunaDockMode.Lesson => "Pełna odpowiedź",
         _ => null
     };
@@ -576,11 +580,13 @@ internal sealed class LunaDockView : Control
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (lead is null || auxiliary is null || primary is null || extra is null || Width < ScalePixels(120) || Height < ScalePixels(42)) return;
+        if (voiceSetup is null || Width < ScalePixels(120) || Height < ScalePixels(42)) return;
         int side = ScalePixels(10);
         int height = RowHeight;
         int gap = ScalePixels(5);
         int y = State.Mode == LunaDockMode.Ready ? (Height - height) / 2 : Height - height - ScalePixels(9);
+        if (voiceSetup.HasAction)
+            voiceSetup.SetBounds(side, y - VoiceSetupHeight, Math.Min(Width - 2 * side, voiceSetup.IdealWidth), VoiceSetupHeight);
         if (State.Mode == LunaDockMode.Ready)
         {
             int available = Width - 2 * side - gap;
@@ -669,7 +675,7 @@ internal sealed class LunaDockView : Control
     }
 
     private Rectangle BodyArea(int rowTop) => Rectangle.FromLTRB(TextInset, ScalePixels(11) + HeadlineHeight,
-        Width - TextInset, rowTop - ScalePixels(4) - SourceHeight);
+        Width - TextInset, rowTop - ScalePixels(4) - SourceHeight - VoiceSetupHeight);
 
     private void DrawHeadline(Graphics graphics, string value)
     {
@@ -841,7 +847,7 @@ internal sealed class LunaDockView : Control
             Emphasized && Action == LunaDockAction.Collapse && dock.State.Mode == LunaDockMode.Lesson;
 
         private bool ShowsIconAlongsideText => Action is LunaDockAction.Write or LunaDockAction.FollowUp or LunaDockAction.Stop or LunaDockAction.Send ||
-            dock.State.Mode == LunaDockMode.Ready && Action is LunaDockAction.Record or LunaDockAction.VoiceSettings;
+            Action == LunaDockAction.VoiceSettings || dock.State.Mode == LunaDockMode.Ready && Action == LunaDockAction.Record;
 
         internal void ClearPress() => pressed = false;
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -968,7 +974,7 @@ internal sealed class LunaDockView : Control
             switch (Action)
             {
                 case LunaDockAction.Record:
-                case LunaDockAction.VoiceSettings when dock.State.Mode == LunaDockMode.Ready:
+                case LunaDockAction.VoiceSettings:
                 case LunaDockAction.FollowUp when dock.State.CanUseVoice:
                     using (GraphicsPath mic = Capsule(new Rectangle(-3, -9, 6, 12), 3)) graphics.DrawPath(pen, mic);
                     graphics.DrawArc(pen, -6, -5, 12, 12, 0, 180);

@@ -54,7 +54,7 @@ internal sealed partial class CoachForm
         var actions = Inline();
         actions.Controls.AddRange([saveOpenAiKey, useAvailableKey, changeOpenAiKey, cancelKeyEdit, turnOffOpenAi]);
         AddRow(onlinePanel, actions);
-        var privacy = Caption("Podczas dyktowania OpenAI otrzymuje głos. Przy odpowiedzi online może otrzymać pytanie, widok gry i poprzednie pytanie z odpowiedzią.");
+        var privacy = Caption("Podczas dyktowania OpenAI otrzymuje głos. Przy odpowiedzi online może otrzymać pytanie, dane widoczne dla gracza, wskazany obraz gry i ostatnią wymianę zdań.");
         privacy.Margin = new Padding(0, 13, 0, 0);
         AddRow(onlinePanel, privacy);
         onlinePanel.SizeChanged += (_, _) =>
@@ -101,6 +101,8 @@ internal sealed partial class CoachForm
         {
             (true, true) => "Włączone · klucz zapisany na Twoim koncie Windows",
             (true, false) => "Włączone na tę sesję · klucz z ustawień Windows",
+            (false, true) when savedCredential?.AuthenticationRejected == true =>
+                "OpenAI odrzuciło połączenie. Sprawdź klucz API i jego uprawnienia albo wybierz „Zmień klucz”.",
             (false, true) when savedCredential?.StartEnabled == true => "Wyłączone w tym oknie · włączą się po ponownym otwarciu Luny",
             (false, true) => "Wyłączone · klucz jest zapisany na tym komputerze",
             _ => environmentKey is null ? "" : "Klucz z ustawień Windows jest dostępny."

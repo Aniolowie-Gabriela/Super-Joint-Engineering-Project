@@ -192,7 +192,7 @@ internal sealed partial class CoachForm
         starterHint.Margin = new Padding(0, 0, 0, 9);
         AddRow(welcomeCard, starterHint);
         examples.Margin = Padding.Empty;
-        foreach (string prompt in new[] { "Ile mam dukatów?", "Gdzie jest gospodarka?" })
+        foreach (string prompt in new[] { "Od czego zacząć?", "Ile mam dukatów?", "Gdzie jest gospodarka?" })
         {
             var example = ActionButton(prompt);
             example.Click += async (_, _) =>

@@ -468,7 +468,7 @@ internal sealed partial class CoachForm
                 state = new(LunaDockMode.Lesson, step.DockInstruction ?? FirstLine(step.Explanation), primary, secondary,
                     Headline: lessonProgress);
             }
-            else if (!navigator.Paused && pointerAdvice is not null)
+            else if (!navigator.Paused && (pointerAdvice is not null || CanShowConversationTopic))
             {
                 state = guiding
                     ? new(LunaDockMode.Lesson, "Luna wskazuje miejsce w grze.", LunaDockAction.TakeOver)
@@ -496,8 +496,12 @@ internal sealed partial class CoachForm
         }
         if (guidanceNotice is { } notice && SameGame(notice.Game, dockGame) && state.Mode is LunaDockMode.Lesson or LunaDockMode.Answer)
             state = state with { Source = notice.Text };
+        string? voiceSetup = null;
+        if (!canUseVoice && state.Mode is LunaDockMode.Answer or LunaDockMode.Lesson)
+            voiceSetup = savedCredential?.AuthenticationRejected == true
+                ? "Brak dostępu do OpenAI · Ustaw głos" : "Głos wyłączony · Włącz mikrofon";
         dock.SetState(state with { CanUseVoice = canUseVoice, CanCollapse = !guiding,
-            Source = cancelHint ?? state.Source });
+            Source = cancelHint ?? state.Source, VoiceSetup = voiceSetup });
     }
 
     private static string FirstLine(string text)

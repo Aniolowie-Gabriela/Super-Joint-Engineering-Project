@@ -79,11 +79,17 @@ internal static class GameWindow
         processId == anchor.ProcessId;
 
     internal static bool TryActivate(GameAnchor anchor, nint atlas)
+        => TryActivate(anchor.Window, anchor.ProcessId, atlas);
+
+    internal static bool TryActivate(nint window, uint expectedProcess, nint from)
     {
-        if (IsForeground(anchor)) return true;
-        return HasForeground(atlas) && TryGetIdentity(anchor.Window, out uint processId) &&
-            processId == anchor.ProcessId && HasForeground(atlas) &&
-            SetForegroundWindow(anchor.Window) && IsForeground(anchor);
+        if (!TryGetIdentity(window, out uint processId) || processId != expectedProcess) return false;
+        if (HasForeground(window)) return true;
+        if (!HasForeground(from) || !SetForegroundWindow(window)) return false;
+        // Activation in EU4's input queue can complete after SetForegroundWindow returns.
+        if (!HasForeground(window))
+            SendMessageTimeout(window, 0 /* WM_NULL */, 0, 0, 2 /* SMTO_ABORTIFHUNG */, 500, out _);
+        return HasForeground(window) && TryGetIdentity(window, out processId) && processId == expectedProcess;
     }
 
     public static GameFrame Capture() => Capture(ReadForeground() ??
@@ -329,6 +335,9 @@ internal static class GameWindow
 
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+    private static extern nint SendMessageTimeout(nint window, uint message, nuint wParam, nint lParam,
+        uint flags, uint timeout, out nuint result);
     [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);

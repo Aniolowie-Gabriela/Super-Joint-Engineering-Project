@@ -10,10 +10,11 @@
     <AssemblyName>Atlas-Polska</AssemblyName>
     <RootNamespace>Atlas2</RootNamespace>
     <Product>Atlas EU4</Product>
-    <Version>2.0.0-preview.2</Version>
+    <Version>2.0.0-preview.3</Version>
     <Description>Luna, doradczyni kampanii w Europa Universalis IV</Description>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="START.md" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Compile Include="../../sources/eu4/advisor/capture/CaptureCommand.cs;../../sources/eu4/advisor/capture/WindowCapture.cs"
              Link="Capture/%(Filename)%(Extension)" />
     <Content Include="../../sources/eu4/advisor/*.py" Exclude="../../sources/eu4/advisor/test_*.py"

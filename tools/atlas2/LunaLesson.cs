@@ -17,6 +17,23 @@ internal sealed record LessonProgress(string Panel, int Current, int Total);
 
 internal sealed record LunaPriorAnswer(string Question, string Message, string? Source);
 
+internal sealed record LunaSituation(LunaCampaignIdentity Campaign, string Date, string Country, bool Paused,
+    string? Capital, string? Treasury, string? Balance, string Facts)
+{
+    internal string Orientation()
+    {
+        var text = new StringBuilder($"Twoje państwo to {Country}.");
+        if (Capital is not null) text.Append($" Twoja stolica to {Capital}.");
+        if (Paused) text.Append(" Gra jest na pauzie. Masz czas się rozejrzeć.");
+        text.Append(" Ty wybierasz cel kampanii. Na początek sprawdź, czy stać cię na utrzymanie kraju.");
+        if (Treasury is not null) text.Append($" Masz teraz {Treasury} dukatów w skarbcu.");
+        if (Balance is not null) text.Append($" W otwartym panelu gospodarki bilans wynosi {Balance} dukatów miesięcznie.");
+        else text.Append(" W gospodarce odszukaj miesięczny bilans.");
+        text.Append(" Dodatni oznacza, że pieniędzy przybywa, ujemny — że ich ubywa.");
+        return text.ToString();
+    }
+}
+
 internal enum FollowUpIntent { None, Show, Locate, Source }
 
 internal static class LunaFollowUp
@@ -172,7 +189,7 @@ internal sealed class LunaLesson
             new("rywal\\w*|rivals?", "label_rivals", "Rywale", "W Dyplomacji znajdziesz sekcję rywali. Możliwość wyboru państwa zależy między innymi od jego pozycji względem twojego kraju."),
             new("akcj\\w* dyplomatycz\\w*|dzialani\\w* dyplomatycz\\w*|poprawe stosunkow|wypowiedzenie wojny", null, "Działania dyplomatyczne", "Wybierz inne państwo na liście lub przez jego prowincję na mapie. Dopiero jego panel pokazuje konkretne działania, na przykład poprawę stosunków albo propozycję sojuszu.")),
         new("economy", "countryeconomyview",
-            new("gospodar\\w*|ekonomi\\w*|economy|budzet\\w*", null, "Gospodarka", "Gospodarka pokazuje dochody i wydatki za miesiąc. Od porównania tych liczb zacznij, gdy chcesz zrozumieć zmianę skarbca.",
+            new("gospodar\\w*|ekonomi\\w*|economy|budzet\\w*|finans(?:e|ach|ow|ami)", null, "Gospodarka", "Gospodarka pokazuje dochody i wydatki za miesiąc. Od porównania tych liczb zacznij, gdy chcesz zrozumieć zmianę skarbca.",
                 "Porównaj miesięczne dochody i wydatki w Gospodarce."),
             new("dochod\\w*|przychod\\w*|incomes?", "incomes_total", "Miesięczne dochody", "W lewej części Gospodarki znajdziesz sumę miesięcznych dochodów. Sprawdź rozbicie na pozycje, takie jak podatki, produkcja i handel.",
                 "Sprawdź, ile co miesiąc dają podatki, produkcja i handel."),
@@ -259,6 +276,10 @@ internal sealed class LunaLesson
         ArchiveRequest.IsMatch(Normalize(question));
 
     internal static bool IsTextOnly(string normalizedQuestion) => NoNavigation.IsMatch(normalizedQuestion);
+
+    // A standalone lookup can be answered exactly by the local reader. Interpreting a decision needs the whole question.
+    internal static bool IsDirectLookup(string question) => Regex.IsMatch(Normalize(question),
+        @"^(?:ile|ilu|jaki(?:e|ego)? (?:jest|sa|mam)|jaka (?:jest|mam)|ktory|kiedy jest|czy (?:mam|jest|sa)|gdzie (?:stoi|sa|jest))\b");
 
     internal static string WithoutTextOnlyConstraint(string normalizedQuestion) =>
         Regex.Replace(NoNavigation.Replace(normalizedQuestion, " ").Trim(), " +", " ");

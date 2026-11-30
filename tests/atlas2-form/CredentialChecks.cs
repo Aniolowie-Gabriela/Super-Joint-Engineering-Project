@@ -101,14 +101,16 @@ internal sealed partial class CoachForm
             client.LastDictation.Fail(new LunaAuthenticationException("Klucz nie ma dostępu do tej usługi."));
             PumpUntil(() => restarted.dock.State.Primary == LunaDockAction.VoiceSettings, "authentication recovery");
             Check(restarted.luna is null && restarted.dockDraft?.Text == "Mam szkic pytania" &&
-                store.Credential is { StartEnabled: false, Key: manualKey }, "403 pauses autostart and retains recognized speech");
+                store.Credential is { StartEnabled: false, AuthenticationRejected: true, Key: manualKey },
+                "403 pauses autostart, remembers why and retains recognized speech");
         }
         GameWindow.AtlasActive = true;
         GameWindow.ForegroundGame = null;
 
         using (var rejected = new CoachForm(store, systemKey))
         {
-            Check(rejected.luna is null && rejected.useAvailableKey.Text == "Włącz ponownie",
+            Check(rejected.luna is null && rejected.useAvailableKey.Text == "Włącz ponownie" &&
+                rejected.onlineSource.Text.Contains("OpenAI odrzuciło połączenie"),
                 "rejected stored key is inactive and system key does not take over");
             RaiseClick(rejected.onlineSettings);
             RaiseClick(rejected.changeOpenAiKey);
@@ -214,11 +216,14 @@ internal sealed partial class CoachForm
             Check(store.Read() is null, "unique synthetic credential starts absent");
             Check(store.Save(saved) && otherStore.Read() is { StartEnabled: true, Key: syntheticKey } stored &&
                 stored.Revision == saved.Revision, "Credential Manager returns saved credential and revision");
-            Check(otherStore.Save(suspended, saved.Revision) && store.Read() is { StartEnabled: false, Key: syntheticKey },
+            Check(otherStore.Save(suspended, saved.Revision) && store.Read() is { StartEnabled: false, AuthenticationRejected: false, Key: syntheticKey },
                 "Credential Manager returns paused credential");
             Check(!store.Save(saved, saved.Revision) && !otherStore.Delete(saved.Revision),
                 "Credential Manager rejects a stale revision for save and deletion");
-            Check(store.Delete(suspended.Revision) && !otherStore.Save(saved, suspended.Revision),
+            var declined = new LunaCredential(syntheticKey, false, authenticationRejected: true);
+            Check(store.Save(declined, suspended.Revision) && otherStore.Read()?.AuthenticationRejected == true,
+                "Credential Manager distinguishes a rejected key from manual pause");
+            Check(store.Delete(declined.Revision) && !otherStore.Save(saved, declined.Revision),
                 "Credential Manager does not restore a deleted credential from a stale update");
         }
         finally

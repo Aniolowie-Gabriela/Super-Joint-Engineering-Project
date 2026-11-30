@@ -5,7 +5,7 @@ namespace Atlas2;
 internal sealed partial class CoachForm
 {
     private sealed record FollowUpContext(GameAnchor? Game, LunaCampaignIdentity? Campaign, LunaPriorAnswer Answer,
-        AnswerEvidence? Evidence = null, bool FromSave = false, bool Archive = false);
+        AnswerEvidence? Evidence = null, bool FromSave = false, bool Archive = false, bool Conversation = false);
     private sealed record AnswerEvidence(string Source, string CompactSource, string? UiTopic);
     private sealed record StepOrigin(LunaCampaignIdentity? Campaign);
     private enum PriorCampaignCheck { Rejected, Verified, SavedMaterial }

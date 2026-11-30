@@ -21,13 +21,13 @@ from campaign_map import (
     IDENTITY_FIELDS, _country_tag, _positive_id, _saved_province_fields, _saved_province_nodes,
 )
 from country_briefing import (
-    _date, _decimal, _group, _hud_arguments, _hud_text, _live_diplomacy, _save_budget,
+    _date, _decimal, _group, _hud_arguments, _hud_text, _live_diplomacy, _live_military, _save_budget,
     _save_diplomacy, _save_wars, _single, _value,
 )
 from luna_economy import EXPENSES, maintenance_topic, read_expense_widget, saved_expense
 from luna_history import answer_history
 from luna_save_selection import folder_labels, select_observation_save, selection_reply
-from luna_subject import country_subject, normalize as _normal
+from luna_subject import country_subject, normalize as _normal, player_country_name
 from saves import SaveError, _Text
 
 
@@ -508,7 +508,9 @@ def _campaign_date(question, date, paused=None):
     if "pauz" in question.text:
         if type(paused) is not bool:
             return None
-        return "Gra jest na pauzie." if paused else "Gra jest uruchomiona bez pauzy."
+        status = "Gra jest na pauzie." if paused else "Czas w grze płynie."
+        return (f"{status} Gdy czas płynie, zmieniają się dni, armie wykonują rozkazy, a inne kraje podejmują decyzje. "
+                "Samo wznowienie nie wypowiada wojny. Datę widzisz w prawym górnym rogu.")
     return f"Data w grze — {_date_text(date)}"
 
 
@@ -927,7 +929,59 @@ async def answer_luna(server, saves, db_path, question, save=None, expected_pid=
     return await asyncio.to_thread(_saved_answer, saves, parsed, save, selection.root_index, live_tag, identity)
 
 
+async def _player_situation(server, expected_pid, *, previous_identity=None):
+    start = await server.read_live("tongs_state", {})
+    identity = _live_identity(start)
+    if not identity or identity[0] != expected_pid or (previous_identity is not None and identity != previous_identity):
+        return {"available": False}
+    live = LiveRead(server, identity)
+    player = await live.read("tongs_player", timeout=3)
+    tag = _country_tag(player.get("tag"))
+    if not tag or player.get("observer") is not False or player.get("player_tag") not in (None, tag):
+        return {"available": False}
+    country, units, events, selection, name, cash, balance = await asyncio.gather(
+        live.read("tongs_country", tag=tag, timeout=3), live.read("tongs_units", tag=tag, timeout=3),
+        live.read("tongs_event_list"), live.read("tongs_selection", timeout=3),
+        live.read("tongs_ui_find", **_hud_arguments("PlayerNationText")), live.widget(_hud_arguments("text_gold")),
+        live.widget({"selector": "countryeconomyview/balance", "limit": 2}))
+    country = country if country.get("tag") == tag else {}
+    capital_id = _positive_id(country.get("capital"))
+    capital = await live.read("tongs_province", province_id=capital_id, timeout=3) if capital_id else {}
+    view = selection.get("view") or {}
+    selected_id = _positive_id(view.get("province")) if view.get("visible") is True else None
+    province = await live.read("tongs_province", province_id=selected_id, timeout=3) if selected_id else {}
+    end = await server.read_live("tongs_state", {})
+    if not live.consistent or _live_identity(end) != identity:
+        return {"available": False}
+    if start["date"] != end["date"]:
+        if previous_identity is None:
+            return await _player_situation(server, expected_pid, previous_identity=identity)
+        return {"available": False}
+    country_name = player_country_name(tag, _hud_text({"available": False, **name}))
+    military = _live_military(units.get("units")) if units.get("tag") == tag and not units.get("truncated") else None
+    relations = _live_diplomacy(country.get("diplomacy"), end["date"]) or {}
+    alliances = relations.get("alliance") or {}
+    event_text = _events(events)
+    facts = {
+        "kraj": country_name, "tag": tag, "data": end["date"], "pauza": end.get("paused"),
+        "tryb_wieloosobowy": end.get("multiplayer"), "skarbiec_na_pasku": cash,
+        "bilans_miesieczny_w_otwartym_panelu": balance, "liczba_prowincji": country.get("province_count"),
+        "stolica": capital.get("name") if capital_id and capital.get("id") == capital_id else None,
+        "liczba_sojuszy": alliances.get("count") if alliances.get("complete") is True else None,
+        "liczba_armii": military["army"]["formations"] if military else None,
+        "liczba_pulkow": military["army"]["regiments"] if military else None,
+        "otwarte_wydarzenia": event_text[:500] if event_text else None,
+        "otwarta_prowincja": _province(province) if selected_id and province.get("id") == selected_id else None,
+    }
+    return {"available": True, "source": "live", "identity": dict(zip(IDENTITY_FIELDS, identity)), "facts": facts}
+
+
 def register_luna_observation(server, saves, db_path, annotations):
+    @server.tool(annotations=annotations)
+    async def eu4_luna_situation(expected_pid: Annotated[StrictInt, Field(gt=0)]) -> dict[str, Any]:
+        """Pobierz widoczny stan własnego państwa do rozmowy, z jednej kampanii i dnia."""
+        return await _player_situation(server, expected_pid)
+
     @server.tool(annotations=annotations)
     async def eu4_luna_answer(
         question: Annotated[str, Field(min_length=1, max_length=1200)],

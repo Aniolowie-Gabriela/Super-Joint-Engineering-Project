@@ -21,6 +21,8 @@ internal static class Program
         form.Verify();
         using var choiceForm = new CoachForm(new TestCredentialStore(), null);
         choiceForm.VerifySaveChoices();
+        using var noviceForm = new CoachForm(new TestCredentialStore(), null);
+        noviceForm.VerifyNoviceConversation();
         Console.WriteLine("OK: hidden WinForms, dock editing/focus, voice and shortcuts, contextual follow-ups, routing, save choices and lesson progress.");
     }
 }
@@ -30,11 +32,56 @@ internal sealed partial class CoachForm
     private bool allowConversation;
     private int conversationsOpened;
 
+    internal void VerifyNoviceConversation()
+    {
+        _ = Handle;
+        watch.Stop();
+        var game = new GameAnchor(123, 800, new Rectangle(0, 0, 1600, 900), null);
+        var facts = new LunaSituation(new(game.ProcessId, 200, 1), "1501.2.3", "Litwa", true, "Wilno", "92", null,
+            """{"kraj":"Litwa","stolica":"Wilno","skarbiec_na_pasku":"92"}""");
+        bridge.Situation = facts;
+        GameWindow.ForegroundGame = game;
+        GameWindow.AtlasActive = true;
+        void Ask(string text)
+        {
+            questionBox.Text = text;
+            SubmitText().GetAwaiter().GetResult();
+        }
+        Ask("Patrzę na mapę. Co ja tu właściwie robię?");
+        Check(answerBox.Text.Contains("Wilno") && answerBox.Text.Contains("92") && answerContext?.Evidence?.UiTopic == "balance" &&
+            source.Text.Contains("Pomoc lokalna") && CanShowConversationTopic,
+            "novice receives live orientation with an inspectable next step");
+
+        keyBox.Text = "test-opt-in";
+        RaiseClick(saveOpenAiKey);
+        var client = luna!;
+        client.PageQuestion = "Wszyscy dookoła wyglądają podobnie. Z kim w ogóle mam rozmawiać?";
+        client.PendingGuidance = new();
+        client.PendingGuidance.SetResult(new Guidance("Sprawdź, z kim masz sojusz.", null, "diplomacy"));
+        Ask(client.PageQuestion);
+        Check(client.LastContext?.Contains(facts.Facts) == true && source.Text.Contains("1501.2.3") &&
+            answerContext?.Evidence?.UiTopic == "diplomacy", "general advice receives current facts and can name a showable place");
+        var first = client.PageQuestion;
+        client.PageQuestion = "Wolałbym w takim razie zacząć od przyjaciół.";
+        Ask(client.PageQuestion);
+        Check(client.LastPriorAnswer?.Question == first, "a freely worded reply continues the same campaign conversation");
+        client.PageQuestion = "Przeraża mnie to wszystko.";
+        client.PendingGuidance = new();
+        client.PendingGuidance.SetException(new LunaAuthenticationException("Klucz został odrzucony."));
+        Ask(client.PageQuestion);
+        Check(luna is null && topic.Text == client.PageQuestion && answerBox.Text.Contains("Litwa") &&
+            source.Text.Contains("Pomoc lokalna"), "key rejection presents current local evidence for the current question");
+        GameWindow.ForegroundGame = null;
+    }
+
     internal void Verify()
     {
         _ = Handle;
         watch.Stop();
         Check(!Visible && Form.ActiveForm is null, "form must stay hidden");
+        Check(!ReferencesPoint("Gram Polską pierwszy raz. Co ja tu robię?") &&
+            ReferencesPoint("Co tu jest?") && ReferencesPoint("Czy mogę tutaj budować?"),
+            "general orientation and references to a point on the map take different routes");
         RaiseClick(ask);
         Check(status.Text == "Wpisz pytanie do Luny.", "empty question feedback");
 

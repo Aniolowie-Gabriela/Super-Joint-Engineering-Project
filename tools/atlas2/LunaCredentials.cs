@@ -8,11 +8,12 @@ using System.Text;
 
 namespace Atlas2;
 
-internal sealed class LunaCredential(string key, bool startEnabled, Guid? revision = null)
+internal sealed class LunaCredential(string key, bool startEnabled, Guid? revision = null, bool authenticationRejected = false)
 {
     internal string Key { get; } = key;
     internal bool StartEnabled { get; } = startEnabled;
     internal Guid Revision { get; } = revision ?? Guid.NewGuid();
+    internal bool AuthenticationRejected { get; } = authenticationRejected && !startEnabled;
 }
 
 internal interface ILunaCredentialStore
@@ -46,12 +47,12 @@ internal sealed class LunaCredentialStore(string target = "AtlasEU4/Luna/OpenAI"
         try
         {
             if (entry.Blob == 0 || entry.BlobSize is 0 or > MaxBlobBytes || entry.BlobSize % sizeof(char) != 0 ||
-                entry.Comment is not { Length: 33 } comment || comment[0] is not ('0' or '1') ||
+                entry.Comment is not { Length: 33 } comment || comment[0] is not ('0' or '1' or '2') ||
                 !Guid.TryParseExact(comment.AsSpan(1), "N", out Guid revision))
                 throw new InvalidDataException();
             string key = Marshal.PtrToStringUni(entry.Blob, (int)entry.BlobSize / sizeof(char));
             if (!IsValidKey(key)) throw new InvalidDataException();
-            return new LunaCredential(key, comment[0] == '1', revision);
+            return new LunaCredential(key, comment[0] == '1', revision, authenticationRejected: comment[0] == '2');
         }
         finally
         {
@@ -78,7 +79,7 @@ internal sealed class LunaCredentialStore(string target = "AtlasEU4/Luna/OpenAI"
             {
                 Type = Generic,
                 TargetName = target,
-                Comment = $"{(credential.StartEnabled ? 1 : 0)}{credential.Revision:N}",
+                Comment = $"{(credential.AuthenticationRejected ? 2 : credential.StartEnabled ? 1 : 0)}{credential.Revision:N}",
                 Blob = blob,
                 BlobSize = (uint)credential.Key.Length * sizeof(char),
                 Persist = LocalMachine,

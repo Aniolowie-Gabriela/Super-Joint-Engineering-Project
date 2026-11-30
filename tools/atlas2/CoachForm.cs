@@ -475,7 +475,7 @@ internal sealed partial class CoachForm : Form
         DisconnectOnline();
         if (savedCredential is { } saved)
         {
-            var suspended = new LunaCredential(saved.Key, startEnabled: false);
+            var suspended = new LunaCredential(saved.Key, startEnabled: false, authenticationRejected: true);
             try { savedCredential = credentialStore.Save(suspended, saved.Revision) ? suspended : credentialStore.Read(); }
             catch (Exception error) when (IsCredentialStoreError(error))
             {
@@ -540,6 +540,9 @@ internal sealed partial class CoachForm : Form
         }
 
         bool textOnly = LunaLesson.IsTextOnly(LunaLesson.Normalize(question));
+        var previous = context ?? answerContext;
+        bool continueConversation = previous is { Conversation: true } && SameQuestionGame(game, previous.Game) &&
+            !LunaLesson.IsDirectLookup(question) && !ReferencesPoint(question);
         if (LunaFollowUp.UsesPriorAnswer(question))
         {
             if (context is null && answerContext is { } prior && SameQuestionGame(game, prior.Game))
@@ -548,7 +551,7 @@ internal sealed partial class CoachForm : Form
         else
         {
             context = null;
-            answerContext = null;
+            if (!continueConversation) answerContext = null;
         }
         FollowUpIntent intent = context is null ? FollowUpIntent.None : LunaFollowUp.Classify(question);
         if (context is not null && intent != FollowUpIntent.None)
@@ -595,12 +598,24 @@ internal sealed partial class CoachForm : Form
         }
         if (observation?.SaveChoice is { } saveChoice)
             return PresentSaveChoice(question, game, speak, observation.Message, saveChoice, null, token);
-        if (observation is { Handled: true })
+        bool explainReadout = luna is not null && game is not null && !LunaLesson.IsDirectLookup(question) &&
+            observation is { Handled: true, Available: true, Source: "live", BeyondFog: false } or { LimitedRead: true };
+        if (observation is { Handled: true } && !explainReadout)
             return await PresentObservation(question, game, speak, observation, token);
+        if (context is null && continueConversation) context = previous;
         if (luna is { } online)
         {
             string? name = point is not null ? await point.Identity.WaitAsync(token) : null;
-            return await AnswerOnline(online, question, game, point, name, speak, token, context, textOnly);
+            return await AnswerOnline(online, question, game, point, name, speak, token, context, textOnly,
+                explainReadout ? observation : null);
+        }
+
+        if (context?.Evidence?.UiTopic is not null && LunaFollowUp.UsesPriorAnswer(question))
+            return await AnswerContextualIntent(question, game, speak, token, context, FollowUpIntent.Locate, textOnly: true);
+        if (game is not null && await bridge.ReadSituationAsync(game.ProcessId, token) is { } situation)
+        {
+            EnsureCanContinue(token);
+            return PresentOrientation(question, game, speak, situation, token);
         }
 
         string hint = "Mogę sprawdzić datę kampanii, policzyć dukaty lub pokazać gospodarkę. Żeby zadać szersze pytanie o strategię, otwórz „Połączenie z OpenAI”.";
@@ -616,6 +631,19 @@ internal sealed partial class CoachForm : Form
 
     private static string UnavailableReaderMessage(LunaObservation observation) => !string.IsNullOrWhiteSpace(observation.Message)
         ? observation.Message : "Luna nie może teraz odczytać gry ani zapisów. Spróbuj ponownie.";
+
+    private bool PresentOrientation(string question, GameAnchor game, bool speak, LunaSituation situation,
+        CancellationToken token)
+    {
+        string message = situation.Orientation();
+        string source = $"Pomoc lokalna · Bieżąca gra · {situation.Date}";
+        var evidence = new AnswerEvidence(source, source, "balance");
+        var context = new FollowUpContext(game, situation.Campaign, new(question, message, source), evidence, Conversation: true);
+        SetAnswer(question, message, source, context: context, headline: "Pierwszy krok w kampanii");
+        Report("Wybierz „Pokaż w grze”, żeby zobaczyć bilans.");
+        if (speak) SpeakWhenFocused(message, game, token);
+        return true;
+    }
 
     private async Task<bool> ReadArchivedAnswer(string question, GameAnchor? game, bool speak, CancellationToken token,
         IReadOnlyDictionary<string, SaveSelection>? selections = null)
@@ -701,36 +729,83 @@ internal sealed partial class CoachForm : Form
     }
 
     private async Task<bool> AnswerOnline(LunaClient online, string question, GameAnchor? game, PointSelection? point,
-        string? name, bool speak, CancellationToken token, FollowUpContext? context = null, bool textOnly = false)
+        string? name, bool speak, CancellationToken token, FollowUpContext? context = null, bool textOnly = false,
+        LunaObservation? readout = null)
     {
         EnsureCanContinue(token);
         Report("Pytam OpenAI…");
         bool includesCapture = point?.Frame is not null || name is not null;
+        var situation = game is not null && context?.FromSave != true
+            ? await bridge.ReadSituationAsync(game.ProcessId, token) : null;
+        if (context is null && includesCapture && point?.PinnedCampaign is null && situation is not null)
+        {
+            // The first F7 can precede the identity sample. Use one verifiable source for that turn.
+            if (ReferencesPoint(question)) situation = null;
+            else includesCapture = false;
+        }
         var origin = context?.Campaign;
         if (context is null)
         {
             if (includesCapture)
                 origin = point?.PinnedCampaign;
             else if (game is not null)
-                origin = await bridge.ReadCampaignIdentityAsync(game.ProcessId, token);
+                origin = situation?.Campaign ?? await bridge.ReadCampaignIdentityAsync(game.ProcessId, token);
         }
         EnsureCanContinue(token);
 
-        bool useCapture = includesCapture && context is null;
+        bool useCapture = includesCapture && (context is null ||
+            context is { Conversation: true, FromSave: false } && point?.PinnedCampaign == context.Campaign);
         if (context is not null &&
             await ConfirmFollowUp(context, game, FollowUpIntent.None, token) != PriorCampaignCheck.Verified)
             return false;
-        var guidance = await online.DiscussAsync(question, useCapture ? point?.Frame?.Jpeg : null, game?.ProcessId,
-            useCapture ? PointContext(point, name) : null, token, context?.Answer);
+        if (situation is not null && situation.Campaign != origin)
+        {
+            ForgetPriorCampaign(game);
+            return false;
+        }
+        var details = new List<string>();
+        if (situation is not null) details.Add("Stan widoczny dla gracza w tej chwili. Puste pole oznacza brak odczytu.\n" + situation.Facts);
+        if (situation is not null && readout?.Campaign == situation.Campaign && readout.GameDate == situation.Date)
+            details.Add(readout.Message.Length <= 550 ? readout.Message : readout.Message[..550] + "…");
+        else if (readout?.LimitedRead == true) details.Add("Ograniczenie lokalnego odczytu. " + readout.Message);
+        if (useCapture && PointContext(point, name) is { } location) details.Add(location);
+        Guidance guidance;
+        try
+        {
+            guidance = await online.DiscussAsync(question, useCapture ? point?.Frame?.Jpeg : null, game?.ProcessId,
+                details.Count == 0 ? null : string.Join("\n", details), token, context?.Answer);
+        }
+        catch (LunaAuthenticationException error) when (situation is not null && game is not null)
+        {
+            EnsureCanContinue(token);
+            if (readout is not null && readout.Campaign == situation.Campaign && readout.GameDate == situation.Date)
+                await PresentObservation(question, game, false, readout, token);
+            else
+                PresentOrientation(question, game, false, situation, token);
+            ReportDockException(game, "Pokazuję lokalny odczyt kampanii.", LunaDockAction.VoiceSettings, error);
+            return false;
+        }
         EnsureCanContinue(token);
         if (context is not null &&
             await ConfirmFollowUp(context, game, FollowUpIntent.None, token) != PriorCampaignCheck.Verified)
             return false;
         var campaign = context?.Campaign ?? await ConfirmCapturedCampaign(game, origin, token);
-        string evidence = useCapture ? "Ekran gry z chwili pytania · Odpowiedź OpenAI" : "Odpowiedź OpenAI";
+        if (situation is not null && campaign != situation.Campaign)
+        {
+            ForgetPriorCampaign(game);
+            return false;
+        }
+        string evidence = situation is not null ? $"Bieżąca gra · {situation.Date} · Odpowiedź OpenAI" :
+            useCapture ? "Ekran gry z chwili pytania · Odpowiedź OpenAI" : "Odpowiedź OpenAI";
         FollowUpContext? nextContext = context is null
             ? RememberVerifiedAnswer(game, question, guidance.Message, evidence, campaign)
             : context with { Answer = new LunaPriorAnswer(question, guidance.Message, evidence) };
+        if (nextContext is not null && context?.FromSave != true)
+            nextContext = nextContext with
+            {
+                Conversation = situation is not null,
+                Evidence = guidance.UiTopic is not null ? new AnswerEvidence(evidence, evidence, guidance.UiTopic) : null
+            };
         SetAnswer(question, guidance.Message, evidence,
             useCapture && ReferencesPoint(question) ? CreatePointPreview(point?.Frame) : null, nextContext);
         if (!textOnly && useCapture && campaign is not null && point is { Frame: { } original } &&
@@ -758,7 +833,7 @@ internal sealed partial class CoachForm : Form
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static bool ReferencesPoint(string question) => IsIdentificationRequest(question) || Regex.IsMatch(question,
-        @"\b(?:tutaj|tu|wskazan(?:y|a|ą|ego|ej|emu|ym|e)|(?:ten|ta|tę|tego|tej|tym|to)\s+(?:obiekt\w*|alert\w*|miejsce\w*|prowincj\w*|ikona|ikonę|przycisk\w*|okolica)|do\s+kogo\s+to\s+należy|kto\s+to\s+kontroluje)\b|\b(?:co\s+oznacza\s+to|czyje\s+to|pokaż\s+(?:mi\s+)?to)\s*[?!.]*$",
+        @"\b(?:(?:tu|tutaj)\s+(?:zbudować|budować|rekrutować|stacjonuje|stoi|kliknąć)|(?:stoi|stacjonuje|kliknąć|wybudować|rządzi)\s+(?:tu|tutaj)|w tym miejscu|wskazan(?:y|a|ą|ego|ej|emu|ym|e)|(?:ten|ta|tę|tego|tej|tym|to)\s+(?:obiekt\w*|alert\w*|miejsce\w*|prowincj\w*|ikona|ikonę|przycisk\w*|okolica)|do\s+kogo\s+to\s+należy|kto\s+to\s+kontroluje)\b|\b(?:co\s+oznacza\s+to|czyje\s+to|pokaż\s+(?:mi\s+)?to)\s*[?!.]*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string? PointContext(PointSelection? point, string? name)
@@ -870,6 +945,9 @@ internal sealed partial class CoachForm : Form
         UpdateActions();
     }
 
+    private bool CanShowConversationTopic => answerContext is
+        { Conversation: true, FromSave: false, Game: not null, Campaign: not null, Evidence.UiTopic: not null };
+
     private async Task ShowCurrentStep(GameAnchor? foreground = null)
     {
         if (turn is not null || dictation is not null || navigator.Paused ||
@@ -908,6 +986,12 @@ internal sealed partial class CoachForm : Form
                 finally { FinishGuidanceSearch(search, shown); }
             });
         }
+        else if (CanShowConversationTopic && answerContext is { Game: { } game } context)
+        {
+            dockError = null;
+            await RunTurn(game, token => AnswerContextualIntent(context.Answer.Question, game, false, token,
+                context, FollowUpIntent.Show, textOnly: false));
+        }
     }
 
     private async Task<bool> Navigate(LessonStep step, GameAnchor? game, CancellationToken token,
@@ -922,7 +1006,8 @@ internal sealed partial class CoachForm : Form
         EnsureCanContinue(token);
         if (game is null || !GameWindow.TryActivate(game, Handle))
         {
-            ReportDockError(game, "Otwórz kampanię EU4 i spróbuj ponownie.", LunaDockAction.Show);
+            ReportDockError(game, game is null ? "Otwórz kampanię EU4 i spróbuj ponownie."
+                : "Wróć na mapę EU4 i wybierz „Pokaż w grze” na pasku Luny.", LunaDockAction.Show);
             return false;
         }
         using var search = StartGuidance(game, token);
@@ -1145,7 +1230,7 @@ internal sealed partial class CoachForm : Form
         pauseStatus.Text = paused ? "Prowadzenie wstrzymane" : "";
         pauseStatus.Visible = paused;
         bool showAvailable = !paused && (answerStep is { TextOnly: false } step && CanShowOrigin(answerStepOrigin) &&
-            (step.Tab.Length > 0 || step.Selector is not null) || pointerAdvice is not null);
+            (step.Tab.Length > 0 || step.Selector is not null) || pointerAdvice is not null || CanShowConversationTopic);
         bool canTakeOver = !paused && (guidanceGame is not null || showAvailable && answerStep is not null);
         bool canResume = paused || (answerStep is null && lesson.Current is not null) ||
             (lesson.HasTour && answerStep is { IsTour: false });
