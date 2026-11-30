@@ -124,6 +124,11 @@ internal sealed partial class CoachForm : Form
         }
         if (keyData == Keys.Escape)
         {
+            if (onlineSettingsOpen && editingOnlineKey)
+            {
+                CancelKeyChange();
+                return true;
+            }
             if (saveChoiceRequest is { } choice)
             {
                 CancelSaveChoice(choice);
@@ -132,6 +137,7 @@ internal sealed partial class CoachForm : Form
             bool interrupted = CancelTurn();
             if (conversationGame is { } game && GameWindow.TryActivate(game, Handle))
             {
+                SetOnlineSettingsOpen(false);
                 SaveEditedDockDraft();
                 Hide();
                 Report("Wróciłeś do gry. F7 otwiera rozmowę.");
@@ -245,7 +251,7 @@ internal sealed partial class CoachForm : Form
         }
         else if (voiceSettings)
         {
-            if (dockError is { Recovery: LunaDockAction.VoiceSettings } voiceError) Report(voiceError.Details);
+            if (dockError is { Recovery: LunaDockAction.VoiceSettings } voiceError) ReportConnectionFeedback(voiceError.Details);
             FocusOnlineSettings();
         }
         else if (dockError is { } error && SameGame(error.Game, game))
@@ -331,7 +337,7 @@ internal sealed partial class CoachForm : Form
         }
         catch (Exception error) when (IsCredentialStoreError(error))
         {
-            Report("Windows nie udostępnił zapisanego klucza. Możesz wpisać klucz w zakładce Głos i OpenAI.");
+            ReportConnectionFeedback("Windows nie udostępnił zapisanego klucza. Otwórz „Połączenie z OpenAI” i wpisz klucz.");
         }
         UpdateOnlineSettings();
     }
@@ -339,15 +345,14 @@ internal sealed partial class CoachForm : Form
     private void SaveOnlineKey()
     {
         string apiKey = keyBox.Text.Trim();
-        ClearKeyInput();
         if (!LunaCredentialStore.IsValidKey(apiKey))
         {
-            Report("Wklej pełny klucz OpenAI bez spacji.");
+            ReportConnectionFeedback("Sprawdź, czy w polu jest cały klucz OpenAI bez spacji i dodatkowych znaków.");
             keyBox.Focus();
             return;
         }
         if (SaveCredential(new LunaCredential(apiKey, startEnabled: true),
-            "Windows nie zapisał klucza OpenAI. Wklej go ponownie i spróbuj jeszcze raz.")) EnableOnline(apiKey);
+            "Windows nie zapisał klucza. Jest nadal w polu. Spróbuj zapisać go ponownie.")) EnableOnline(apiKey);
     }
 
     private void UseAvailableKey()
@@ -372,7 +377,7 @@ internal sealed partial class CoachForm : Form
             {
                 savedCredential = credentialStore.Read();
                 UpdateOnlineSettings();
-                Report("Zapis klucza zmienił się w innym oknie Luny. Wybierz sposób włączenia OpenAI.");
+                ReportConnectionFeedback("Klucz zmienił się w innym oknie Luny. Wybierz ponownie, którego chcesz użyć.");
                 return false;
             }
             savedCredential = credential;
@@ -380,7 +385,7 @@ internal sealed partial class CoachForm : Form
         }
         catch (Exception error) when (IsCredentialStoreError(error))
         {
-            Report(failure);
+            ReportConnectionFeedback(failure);
             keyBox.Focus();
             return false;
         }
@@ -391,32 +396,70 @@ internal sealed partial class CoachForm : Form
         CancelTurn();
         luna = new LunaClient(http, key);
         if (dockError is { Recovery: LunaDockAction.VoiceSettings }) dockError = null;
+        ClearKeyInput();
+        ClearConnectionFeedback();
         SetOnlineSettingsOpen(false);
         questionBox.Focus();
-        Report("OpenAI włączone. W grze kliknij mikrofon lub przytrzymaj F8.");
+        Report(savedCredential is not null ? "Klucz zapisany. Możesz teraz pytać online i nagrywać pytania w grze."
+            : "Klucz z Windows włączony na tę sesję. Możesz pytać online i nagrywać pytania w grze.");
         UpdateOnlineSettings();
         UpdateActions();
     }
 
     private void DisableOnline()
     {
-        if (luna is null && savedCredential is null) return;
+        if (luna is null) return;
         CancelTurn();
         DisconnectOnline();
+        if (dockError is { Recovery: LunaDockAction.VoiceSettings }) dockError = null;
+        string message = "Rozmowa online i mikrofon są wyłączone.";
         try
         {
-            savedCredential = savedCredential is { } saved && !credentialStore.Delete(saved.Revision)
-                ? credentialStore.Read() : null;
-            if (dockError is { Recovery: LunaDockAction.VoiceSettings }) dockError = null;
-            Report(savedCredential is null ? "OpenAI wyłączone. Nadal możesz pisać pytania lokalnie."
-                : "OpenAI wyłączone w tym oknie. Zapisany klucz zmienił się w innym oknie Luny.");
+            if (savedCredential is { } saved)
+            {
+                var paused = new LunaCredential(saved.Key, startEnabled: false);
+                if (credentialStore.Save(paused, saved.Revision))
+                {
+                    savedCredential = paused;
+                    message = "Możesz ponownie włączyć obie funkcje bez wpisywania klucza.";
+                }
+                else
+                {
+                    savedCredential = credentialStore.Read();
+                    message = "Wyłączono funkcje w tym oknie. Klucz został zmieniony w innym oknie Luny.";
+                }
+            }
+            ReportConnectionFeedback(message, error: false);
         }
         catch (Exception error) when (IsCredentialStoreError(error))
         {
-            Report("OpenAI wyłączone w tym uruchomieniu. Windows nie usunął klucza. Spróbuj usunąć go ponownie.");
+            ReportConnectionFeedback("Wyłączono funkcje w tym oknie. Windows nie zapisał zmiany na kolejne uruchomienie.");
         }
         UpdateOnlineSettings();
         UpdateActions();
+    }
+
+    private void ForgetSavedKey()
+    {
+        if (luna is not null || savedCredential is not { } saved) return;
+        try
+        {
+            if (credentialStore.Delete(saved.Revision))
+            {
+                savedCredential = null;
+                ReportConnectionFeedback("Usunięto zapisany klucz z Twojego konta Windows.", error: false);
+            }
+            else
+            {
+                savedCredential = credentialStore.Read();
+                ReportConnectionFeedback("Klucz zmienił się w innym oknie Luny. Sprawdź aktualne ustawienia.");
+            }
+        }
+        catch (Exception error) when (IsCredentialStoreError(error))
+        {
+            ReportConnectionFeedback("Windows nie usunął klucza. Spróbuj ponownie.");
+        }
+        UpdateOnlineSettings();
     }
 
     private void DisconnectOnline()
@@ -444,6 +487,7 @@ internal sealed partial class CoachForm : Form
             details += " Luna używała klucza systemowego.";
         }
         UpdateOnlineSettings();
+        ReportConnectionFeedback(details);
         return details;
     }
 
@@ -559,13 +603,13 @@ internal sealed partial class CoachForm : Form
             return await AnswerOnline(online, question, game, point, name, speak, token, context, textOnly);
         }
 
-        string hint = "Spróbuj zapytać o datę kampanii lub skarbiec. Możesz też poprosić „Pokaż gospodarkę”.";
+        string hint = "Mogę sprawdzić datę kampanii, policzyć dukaty lub pokazać gospodarkę. Żeby zadać szersze pytanie o strategię, otwórz „Połączenie z OpenAI”.";
         if (context is not null)
-            ReportDockError(game, hint, context is null ? LunaDockAction.OpenText : LunaDockAction.EditText, context: context);
+            ReportDockError(game, hint, LunaDockAction.EditText, context: context);
         else
         {
             SetAnswer(question, hint, null);
-            Report("Możesz doprecyzować pytanie.");
+            Report("");
         }
         return false;
     }
@@ -806,6 +850,8 @@ internal sealed partial class CoachForm : Form
     private void SetAnswer(string question, string message, string? evidence, Bitmap? preview = null,
         FollowUpContext? context = null, string? headline = null, string? compactSource = null, string? summary = null)
     {
+        welcomeCard.Visible = false;
+        replyCard.Visible = true;
         answerStep = null;
         answerStepOrigin = null;
         answerGame = turnGame;
@@ -1094,8 +1140,10 @@ internal sealed partial class CoachForm : Form
     {
         bool idle = turn is null && dictation is null;
         bool paused = navigator.Paused;
-        ask.Enabled = idle;
+        ask.Enabled = idle && !string.IsNullOrWhiteSpace(questionBox.Text);
+        examples.Enabled = idle;
         pauseStatus.Text = paused ? "Prowadzenie wstrzymane" : "";
+        pauseStatus.Visible = paused;
         bool showAvailable = !paused && (answerStep is { TextOnly: false } step && CanShowOrigin(answerStepOrigin) &&
             (step.Tab.Length > 0 || step.Selector is not null) || pointerAdvice is not null);
         bool canTakeOver = !paused && (guidanceGame is not null || showAvailable && answerStep is not null);

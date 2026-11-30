@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tools/atlas2/CoachForm.cs" Link="CoachForm.cs" />
+    <Compile Include="../../tools/atlas2/CoachConnection.cs" Link="CoachConnection.cs" />
     <Compile Include="../../tools/atlas2/CoachDock.cs" Link="CoachDock.cs" />
     <Compile Include="../../tools/atlas2/CoachCompose.cs" Link="CoachCompose.cs" />
     <Compile Include="../../tools/atlas2/CoachView.cs" Link="CoachView.cs" />

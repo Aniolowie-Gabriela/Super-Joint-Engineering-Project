@@ -17,7 +17,9 @@ internal sealed class LunaDockEditor : Form
     private static readonly Color Ink = Color.FromArgb(248, 247, 244);
     private readonly LunaDockTextBox input = new(passive: false);
     private readonly Button discard = Action("×", "Porzuć pytanie");
-    private readonly Button send = Action("↑", "Wyślij pytanie");
+    private readonly Button send = Action("Wyślij", "Wyślij pytanie");
+    private readonly Label keepHint = new() { Text = "Esc zachowuje szkic", ForeColor = Color.FromArgb(198, 195, 189),
+        BackColor = Surface, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly Label hint = new()
     {
         ForeColor = Color.FromArgb(190, 185, 178), BackColor = Surface, Cursor = Cursors.IBeam,
@@ -46,7 +48,7 @@ internal sealed class LunaDockEditor : Form
         send.FlatAppearance.MouseOverBackColor = Color.FromArgb(231, 203, 163);
         tips.SetToolTip(discard, discard.AccessibleName);
         tips.SetToolTip(send, "Wyślij pytanie (Enter)");
-        Controls.AddRange([hint, input, discard, send]);
+        Controls.AddRange([hint, input, discard, send, keepHint]);
         hint.Click += (_, _) => FocusInput();
         discard.Click += (_, _) => ActionRequested?.Invoke(LunaDockEditReason.Discard);
         send.Click += (_, _) => RequestSend();
@@ -63,8 +65,8 @@ internal sealed class LunaDockEditor : Form
         Font? oldInputFont = inputFont;
         Font? oldIconFont = iconFont;
         input.Font = inputFont = new Font("Segoe UI", ScalePixels(15), FontStyle.Regular, GraphicsUnit.Pixel);
-        hint.Font = inputFont;
-        discard.Font = send.Font = iconFont = new Font("Segoe UI", ScalePixels(22), FontStyle.Regular, GraphicsUnit.Pixel);
+        hint.Font = keepHint.Font = send.Font = inputFont;
+        discard.Font = iconFont = new Font("Segoe UI", ScalePixels(22), FontStyle.Regular, GraphicsUnit.Pixel);
         oldInputFont?.Dispose();
         oldIconFont?.Dispose();
         input.AccessibleName = mode == LunaDockEditMode.FollowUp ? "Dopytaj Lunę" : "Pytanie do Luny";
@@ -132,7 +134,12 @@ internal sealed class LunaDockEditor : Form
         int hintOffset = ScalePixels(5);
         hint.SetBounds(input.Left + hintOffset, input.Top, Math.Max(1, input.Width - hintOffset), input.Font.Height);
         discard.SetBounds(side, y, row, row);
-        send.SetBounds(Width - side - row, y, row, row);
+        int sendWidth = Math.Min(ScalePixels(82), Math.Max(row, Width - 2 * side - row - ScalePixels(6)));
+        send.SetBounds(Width - side - sendWidth, y, sendWidth, row);
+        int hintLeft = discard.Right + ScalePixels(9);
+        int hintWidth = Math.Max(0, send.Left - hintLeft - ScalePixels(6));
+        keepHint.SetBounds(hintLeft, y, hintWidth, row);
+        keepHint.Visible = hintWidth >= TextRenderer.MeasureText(keepHint.Text, keepHint.Font).Width;
         ApplyRegion(discard, row / 2);
         ApplyRegion(send, row / 2);
         ApplyRegion(this, ScalePixels(24));

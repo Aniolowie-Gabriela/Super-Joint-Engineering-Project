@@ -437,7 +437,7 @@ internal sealed class LunaDockView : Control
             draftText.Text = state.Text;
         if (previous.Mode == LunaDockMode.Recording && state.Mode != LunaDockMode.Recording) ClearLevel();
         if (previous.Mode != state.Mode || previous.CanUseVoice != state.CanUseVoice ||
-            previous.Primary != state.Primary || previous.Secondary != state.Secondary)
+            previous.Primary != state.Primary || previous.Secondary != state.Secondary || previous.CanCollapse != state.CanCollapse)
             ConfigureButtons();
         Invalidate(true);
         return true;
@@ -474,13 +474,12 @@ internal sealed class LunaDockView : Control
         bool canOmitBody = State.Mode == LunaDockMode.Answer && (HeadlineHeight > 0 || SourceHeight > 0);
         int minimumHeight = State.Mode == LunaDockMode.Ready ? ScalePixels(50) : reserved + (canOmitBody ? 0 : body.Height);
         if (maximum.Width < ScalePixels(155) || maximum.Height < minimumHeight) return Size.Empty;
-        int width = Math.Min(maximum.Width, ScalePixels(State.Mode switch
+        if (State.Mode == LunaDockMode.Ready)
         {
-            LunaDockMode.Ready => State.CanUseVoice ? 246 : 322,
-            LunaDockMode.Transcribing or LunaDockMode.Waiting => 352,
-            _ => 464
-        }));
-        if (State.Mode == LunaDockMode.Ready) return new Size(width, ScalePixels(50));
+            int readyWidth = primary.IdealWidth + auxiliary.IdealWidth + ScalePixels(25);
+            return new Size(Math.Min(maximum.Width, readyWidth), ScalePixels(50));
+        }
+        int width = Math.Min(maximum.Width, ScalePixels(State.Mode is LunaDockMode.Transcribing or LunaDockMode.Waiting ? 352 : 464));
 
         using Graphics graphics = Graphics.FromImage(measureCanvas);
         using StringFormat format = TranscriptFormat();
@@ -493,7 +492,7 @@ internal sealed class LunaDockView : Control
 
     private string BodyText => string.IsNullOrWhiteSpace(State.Text) ? State.Mode switch
     {
-        LunaDockMode.Ready => State.CanUseVoice ? "Zapytaj Lunę" : "Napisz do Luny",
+        LunaDockMode.Ready => State.CanUseVoice ? "Nagraj pytanie" : "Napisz do Luny",
         LunaDockMode.Recording => "Słucham…",
         LunaDockMode.Transcribing => "Spisuję pytanie…",
         LunaDockMode.Draft => "Sprawdź pytanie przed wysłaniem.",
@@ -531,7 +530,7 @@ internal sealed class LunaDockView : Control
             State.Secondary is LunaDockAction.Resume or LunaDockAction.Show ? State.Secondary : null, null, emphasized: false);
         Configure(primary, actions.Primary, State.Mode switch
         {
-            LunaDockMode.Ready when State.CanUseVoice => "Zapytaj Lunę",
+            LunaDockMode.Ready when State.CanUseVoice => "Nagraj pytanie",
             LunaDockMode.Ready => "Napisz do Luny",
             LunaDockMode.Lesson when actions.Primary == LunaDockAction.Collapse => "Zakończ",
             _ => ButtonLabel(actions.Primary)
@@ -543,7 +542,11 @@ internal sealed class LunaDockView : Control
     private string? ButtonLabel(LunaDockAction? action) => action switch
     {
         LunaDockAction.Write when State.Mode == LunaDockMode.Ready && State.CanUseVoice => "Napisz",
-        LunaDockAction.VoiceSettings when State.Mode == LunaDockMode.Ready => "Włącz głos",
+        LunaDockAction.VoiceSettings when State.Mode == LunaDockMode.Ready => "Ustaw mikrofon",
+        LunaDockAction.Stop => "Zatrzymaj",
+        LunaDockAction.EditText => "Popraw tekst",
+        LunaDockAction.Send => "Wyślij",
+        LunaDockAction.FollowUp when State.CanUseVoice => "Dopytaj głosem",
         LunaDockAction.OpenText when State.Mode is LunaDockMode.Answer or LunaDockMode.Lesson => "Pełna odpowiedź",
         _ => null
     };
@@ -785,7 +788,7 @@ internal sealed class LunaDockView : Control
         LunaDockAction.TakeOver => "Teraz ja",
         LunaDockAction.Resume => "Wróć do lekcji",
         LunaDockAction.Retry => "Spróbuj ponownie",
-        LunaDockAction.VoiceSettings => "Ustawienia głosu",
+        LunaDockAction.VoiceSettings => "Połączenie z OpenAI",
         LunaDockAction.Write => "Napisz do Luny",
         LunaDockAction.FollowUp => "Dopytaj",
         LunaDockAction.ChooseSave => "Wybierz zapis",
@@ -832,12 +835,12 @@ internal sealed class LunaDockView : Control
 
         private bool ShowsText => Action is LunaDockAction.Next or LunaDockAction.Show or LunaDockAction.TakeOver or
             LunaDockAction.Resume or LunaDockAction.Retry or LunaDockAction.VoiceSettings or LunaDockAction.Write or LunaDockAction.FollowUp or
-            LunaDockAction.ChooseSave ||
+            LunaDockAction.ChooseSave or LunaDockAction.Stop or LunaDockAction.Send or LunaDockAction.EditText ||
             dock.State.Mode == LunaDockMode.Ready && Action == LunaDockAction.Record ||
             Action == LunaDockAction.OpenText && dock.State.Mode != LunaDockMode.Ready ||
             Emphasized && Action == LunaDockAction.Collapse && dock.State.Mode == LunaDockMode.Lesson;
 
-        private bool ShowsIconAlongsideText => Action is LunaDockAction.Write or LunaDockAction.FollowUp ||
+        private bool ShowsIconAlongsideText => Action is LunaDockAction.Write or LunaDockAction.FollowUp or LunaDockAction.Stop or LunaDockAction.Send ||
             dock.State.Mode == LunaDockMode.Ready && Action is LunaDockAction.Record or LunaDockAction.VoiceSettings;
 
         internal void ClearPress() => pressed = false;
@@ -884,7 +887,7 @@ internal sealed class LunaDockView : Control
             bool ready = Emphasized && dock.State.Mode == LunaDockMode.Ready;
             bool send = Action == LunaDockAction.Send;
             bool stop = Action == LunaDockAction.Stop;
-            bool light = send || Emphasized && ShowsText && (!ready || !dock.State.CanUseVoice);
+            bool light = send || Emphasized && ShowsText;
             Color canvas = light ? (pressed ? Muted : Ink) : stop ? Color.FromArgb(65, 62, 63) :
                 pressed ? Color.FromArgb(84, 77, 69) : Color.FromArgb(59, 56, 55);
 
@@ -934,7 +937,11 @@ internal sealed class LunaDockView : Control
                 LunaDockAction.Write => "Napisz",
                 LunaDockAction.OpenText => "Odpowiedź",
                 LunaDockAction.ChooseSave => "Wybierz",
-                LunaDockAction.Record => "Luna",
+                LunaDockAction.Record => "Nagraj",
+                LunaDockAction.Stop => "Stop",
+                LunaDockAction.Send => "Wyślij",
+                LunaDockAction.EditText => "Popraw",
+                LunaDockAction.FollowUp => "Dopytaj",
                 _ => ""
             };
             width = LabelWidth(text);

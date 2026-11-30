@@ -56,7 +56,7 @@ internal sealed partial class CoachForm
 
     private void FocusSaveChoices()
     {
-        onlinePanel.Visible = false;
+        SetOnlineSettingsOpen(false);
         if (saveChoiceOptions.Controls.Count > 0)
             saveChoiceOptions.Controls[0].Focus();
     }

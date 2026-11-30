@@ -428,8 +428,9 @@ internal sealed partial class CoachForm
             state = active.Finalizing
                 ? new(LunaDockMode.Transcribing, active.Transcript.Length == 0 ? "Rozpoznaję pytanie…"
                     : active.Transcript + "\nKończę rozpoznawanie…")
-                : new(LunaDockMode.Recording, active.Transcript.Length == 0 ? "Słucham…" : active.Transcript,
-                    LunaDockAction.Send, LunaDockAction.Stop);
+                : new(LunaDockMode.Recording, active.Transcript.Length == 0 ? "Mów teraz. Tu pojawi się tekst." : active.Transcript,
+                    LunaDockAction.Send, LunaDockAction.Stop,
+                    Source: active.FromHotkey ? "Puść F8, aby wysłać pytanie." : "Zatrzymaj nagranie, aby sprawdzić tekst.");
         }
         else if (guiding && guidanceSearch is not null)
         {

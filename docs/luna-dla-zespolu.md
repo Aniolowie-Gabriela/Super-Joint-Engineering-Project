@@ -2,21 +2,27 @@
 
 ## Zadaj pierwsze pytanie
 
-1. Uruchom **Atlas-Polska.exe**. W oknie **Rozmowa** wpisz „Gdzie jest gospodarka?” i kliknij **Zapytaj Lunę**. Luna wyjaśni, gdzie szukać zakładki. To pytanie działa bez gry, mikrofonu i klucza API.
-2. Wróć na mapę kampanii. Na pasku u dołu gry kliknij **Napisz do Luny**, wpisz „Jaka jest teraz data w grze?” i naciśnij **Enter**. Odczyt gry wymaga Tongs. Gdy gra jest zamknięta, możesz zapytać w oknie Luny „Jaka jest data z zapisu «Moja kampania.eu4»?”. Wstaw nazwę swojego pliku.
+1. Uruchom **Atlas-Polska.exe**. W zakładce **Rozmowa** kliknij przykładowe pytanie **Gdzie jest gospodarka?**. Luna od razu wyjaśni, jak czytać tę zakładkę. Możesz też wpisać własne pytanie i nacisnąć **Enter**. Przykład z gospodarką działa bez gry, mikrofonu i klucza API.
+2. Wróć na mapę kampanii. Na pasku u dołu gry kliknij **Napisz do Luny** (przy włączonym mikrofonie **Napisz**), wpisz „Jaka jest teraz data w grze?” i naciśnij **Enter**. Odczyt gry wymaga Tongs. Gdy gra jest zamknięta, możesz zapytać w oknie Luny „Jaka jest data z zapisu «Moja kampania.eu4»?”. Wstaw nazwę swojego pliku.
 3. Spójrz na źródło odpowiedzi. **Na żywo** na pasku i **Bieżąca gra** w oknie oznaczają odczyt z otwartej kampanii. **Zapis** podaje nazwę pliku i dzień kampanii utrwalony w tym pliku. Jeśli zagrasz kolejny miesiąc, plik wciąż opisuje wcześniejszy stan. Gdy Luna wybrała plik sama, może oznaczyć jego powiązanie z otwartą grą jako niepotwierdzone.
 
 ### Zobacz miejsce w grze
 
 - „Pokaż mi wydatki” prosi Lunę o otwarcie Gospodarki i wskazanie obsługiwanej części panelu. „Pokaż mi wydatki bez zmiany zakładki” daje opis i zostawia bieżący widok.
 - „Pokaż, gdzie zaciąga się pożyczkę” otwiera Gospodarkę i wskazuje przycisk, jeśli gra go udostępnia w tym widoku. Kliknięcie pożyczki należy do Ciebie.
-- „Ile wydaję na utrzymanie armii?” prosi o kwotę. Gdy obok wyniku jest **Dopytaj**, możesz zapytać „Pokaż mi tę pozycję” albo „Skąd wiesz?”. **Pełna odpowiedź** otwiera okno ze źródłem. W tym oknie możesz też wpisać kolejne pytanie, nawet gdy masz włączony głos. Wskazanie w grze wymaga potwierdzenia, że nadal oglądasz właściwą kampanię i element jest widoczny.
+- „Ile wydaję na utrzymanie armii?” prosi o kwotę. Przy wyniku **Dopytaj** otwiera pole do pisania, a **Dopytaj głosem** rozpoczyna nagranie. Spróbuj „Pokaż mi tę pozycję” albo „Skąd wiesz?”. **Pełna odpowiedź** otwiera okno ze źródłem, w którym również możesz pisać. Przed wskazaniem Luna sprawdza, czy nadal oglądasz właściwą kampanię i czy element jest widoczny.
 - „Oprowadź mnie po gospodarce” rozpoczyna lekcję. Złota strzałka Luny pokazuje miejsce. Możesz równocześnie poruszać własną myszą, przewijać i klikać w grze. Jeśli zamkniesz wskazaną zakładkę, strzałka znika. Wybierz **Pokaż następny krok**, aby kontynuować.
 - Podczas pokazu **Esc** chowa strzałkę lub anuluje szukanie miejsca. **Teraz ja** i **F9** wstrzymują prowadzenie. Nadal możesz zadawać pytania. Aby wrócić do wstrzymanej lekcji, wybierz **Wróć do lekcji** lub **Wznów**.
 
-Na mapie **F7** zapamiętuje miejsce pod kursorem i otwiera pole do pisania. Najedź na element, użyj F7 i zapytaj „Co to?”. **F8** działa po włączeniu usług OpenAI. Przytrzymaj go podczas mówienia i puść, żeby wysłać pytanie. Jeśli wolisz sprawdzić tekst przed wysłaniem, zacznij nagranie przyciskiem mikrofonu na pasku i zakończ je kwadratem. Potem popraw tekst i naciśnij **Enter** lub strzałkę w górę.
+Na mapie **F7** zapamiętuje miejsce pod kursorem i otwiera pole do pisania. Najedź na element, użyj F7 i zapytaj „Co to?”. **F8** działa po włączeniu usług OpenAI. Przytrzymaj go podczas mówienia i puść, żeby wysłać pytanie. Jeśli wolisz najpierw sprawdzić tekst, wybierz **Nagraj pytanie**, a potem **Zatrzymaj**. Wybierz **Popraw tekst** albo **Wyślij**.
 
-Głos i rozmowa online używają jednego klucza OpenAI. W zakładce **Głos i OpenAI** wpisz go raz i wybierz **Zapisz klucz i włącz OpenAI**. Luna zapisze klucz w Menedżerze poświadczeń Windows na Twoim koncie. Przy kolejnym uruchomieniu możesz od razu kliknąć mikrofon. Jeśli podawałeś klucz w starszej wersji, wpisz go jeszcze raz. Tamta wersja pamiętała go do zamknięcia aplikacji.
+### Podłącz mikrofon i odpowiedzi online
+
+Pytania o dane kampanii i istniejące zapisy działają lokalnie. Jeden klucz OpenAI włącza dyktowanie i odpowiedzi modelu online. W zakładce **Połączenie z OpenAI** wklej klucz. Kropki ukrywają jego treść, a licznik pod polem pokazuje, ile znaków zostało wpisanych. Naciśnij **Zapisz i włącz** lub **Enter**.
+
+![Formularz przed zapisaniem przykładowego klucza. Pod zamaskowanym polem Luna pokazuje liczbę wpisanych znaków.](images/luna-klucz-openai.png)
+
+Luna pamięta klucz na Twoim koncie Windows. **Wyłącz funkcje online** zatrzymuje obie funkcje do czasu wybrania **Włącz ponownie**. Gdy są wyłączone, **Usuń zapisany klucz** usuwa go z Windows. Klucz zapisany w poprzednim wydaniu nadal działa.
 
 ### Wybierz właściwy zapis
 
@@ -46,7 +52,7 @@ Jeśli chcesz poznać dane spoza mgły wojny, poproś wprost o odczyt obcych woj
 3. Do odczytu na żywo i wskazywania miejsc w grze użyj EU4 1.37.5, Anvil i wtyczki Tongs z włączonym **Open the pipe**. Po instalacji uruchom grę ponownie. Istniejący zapis możesz czytać przy zamkniętej grze. Atlas szuka zapisów m.in. w Dokumentach i folderze Steam. `ATLAS_EU4_SAVE_DIR` zastępuje domyślne foldery jednym wskazanym folderem, a `ATLAS_EU4_GAME_DIR` pozwala wskazać instalację EU4.
 4. Jeśli chcesz pytać o więcej reguł, zbuduj lokalny indeks mechanik i ustaw `ATLAS_EU4_MECHANICS_DB` na `knowledge.sqlite3`. Do binarnych zapisów, np. Ironmana, wskaż lokalny `rakaly.exe` w `ATLAS_EU4_RAKALY`. [Budowa indeksu](../sources/eu4/mechanics/README.md#zbuduj-bazę-ze-swojej-instalacji) · [Wydania Rakaly](https://github.com/rakaly/cli/releases)
 
-Ustawienia `ATLAS_EU4_*` możesz podać w PowerShellu przed uruchomieniem pliku EXE z tego samego okna, np. `$env:ATLAS_EU4_SAVE_DIR = 'C:\EU4\zapisy-testowe'`. Jeśli na komputerze dostarczasz klucz przez `OPENAI_API_KEY`, wybierz **Włącz z kluczem systemowym** w zakładce **Głos i OpenAI**. Nagranie trafia w trakcie dyktowania do OpenAI. Obsługa pytań online może wysłać pytanie, potrzebny obraz okna i kontekst dopytania. Lokalny serwer czyta pliki `.eu4` na komputerze.
+Ustawienia `ATLAS_EU4_*` możesz podać w PowerShellu przed uruchomieniem pliku EXE z tego samego okna, np. `$env:ATLAS_EU4_SAVE_DIR = 'C:\EU4\zapisy-testowe'`. Jeśli na komputerze dostarczasz klucz przez `OPENAI_API_KEY`, wybierz **Użyj klucza z Windows** w zakładce **Połączenie z OpenAI**. Nagranie trafia w trakcie dyktowania do OpenAI. Obsługa pytań online może wysłać pytanie, potrzebny obraz okna i kontekst dopytania. Lokalny serwer czyta pliki `.eu4` na komputerze.
 
 ## Gdzie szukać w kodzie
 
@@ -60,7 +66,7 @@ Pytanie z okna albo z paska trafia do formularza `CoachForm`, który sam obsług
 | Odczyt pożyczek lub rozpoznawanie wydatków | [country_briefing.py](../sources/eu4/advisor/country_briefing.py), [luna_economy.py](../sources/eu4/advisor/luna_economy.py) | [test_country_briefing.py](../sources/eu4/advisor/test_country_briefing.py), [test_luna_observation.py](../sources/eu4/advisor/test_luna_observation.py) |
 | Nazwę pliku, wybór kopii lub porównanie | [saves.py](../sources/eu4/advisor/saves.py), [luna_save_selection.py](../sources/eu4/advisor/luna_save_selection.py), [luna_history.py](../sources/eu4/advisor/luna_history.py) | [test_advisor_saves.py](../tests/test_advisor_saves.py), [test_luna_save_selection.py](../sources/eu4/advisor/test_luna_save_selection.py), [test_luna_history.py](../sources/eu4/advisor/test_luna_history.py) |
 | Lekcję, strzałkę lub anulowanie pokazu | [LunaLesson.cs](../tools/atlas2/LunaLesson.cs), [LunaNavigator.cs](../tools/atlas2/LunaNavigator.cs), [Overlay.cs](../tools/atlas2/Overlay.cs), [luna_navigation.py](../sources/eu4/advisor/luna_navigation.py) | [LessonChecks.cs](../tests/atlas2-scene/LessonChecks.cs), [NavigationChecks.cs](../tests/atlas2-scene/NavigationChecks.cs), [test_luna_navigation.py](../sources/eu4/advisor/test_luna_navigation.py) |
-| Zapamiętywanie lub zmianę wspólnego klucza OpenAI | [LunaCredentials.cs](../tools/atlas2/LunaCredentials.cs), [CoachForm.cs](../tools/atlas2/CoachForm.cs) | [CredentialChecks.cs](../tests/atlas2-form/CredentialChecks.cs) |
+| Formularz połączenia i zapamiętywanie klucza OpenAI | [CoachConnection.cs](../tools/atlas2/CoachConnection.cs), [LunaCredentials.cs](../tools/atlas2/LunaCredentials.cs), [CoachForm.cs](../tools/atlas2/CoachForm.cs) | [CredentialChecks.cs](../tests/atlas2-form/CredentialChecks.cs) |
 | Dyktowanie, pytanie online lub obraz okna EU4 | [CoachDock.cs](../tools/atlas2/CoachDock.cs), [LiveDictation.cs](../tools/atlas2/LiveDictation.cs), [LunaClient.cs](../tools/atlas2/LunaClient.cs), [campaign_screenshot.py](../sources/eu4/advisor/campaign_screenshot.py) | [DictationChecks.cs](../tests/atlas2-scene/DictationChecks.cs) i [próba obrazu z paczki](../tests/atlas2-screenshot-smoke.py) |
 
 W oknie i na pasku Luny działa zestaw obsługiwanych pytań i lekcji. Zewnętrzny czat podłączony do pełnego serwera MCP dostaje osobny katalog narzędzi, w tym przeglądanie gałęzi zapisów, zrzut okna i nawigację kursorem. `feature/eu4-harness` to oddzielna gałąź z serwerem do odczytu, nawigacji i porównywania istniejących zapisów. Wcześniejsze wydania mają oddzielne instrukcje. [Pełny serwer MCP](campaign-mcp.md) · [Wcześniejsze wydania w README](../README.md)

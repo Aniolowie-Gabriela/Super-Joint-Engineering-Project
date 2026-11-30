@@ -13,7 +13,6 @@ internal sealed partial class CoachForm
     private static readonly Color Gold = Color.FromArgb(230, 186, 118);
 
     private readonly TextBox questionBox = Input("Pytanie do Luny");
-    private readonly TextBox keyBox = Input("Klucz OpenAI");
     private readonly RichTextBox answerBox = new()
     {
         ReadOnly = true, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill,
@@ -30,8 +29,14 @@ internal sealed partial class CoachForm
         AccessibleName = "Wycinek gry z zaznaczonym miejscem z chwili pytania", Visible = false
     };
     private readonly ColumnStyle pointColumn = new(SizeType.Absolute, 0);
-    private readonly Label status = Caption("Gotowa do rozmowy.");
-    private readonly Label topic = Caption("Zapytaj o kampanię");
+    private readonly Label status = Caption("");
+    private readonly Label topic = Caption("Odpowiedź Luny");
+    private readonly TableLayoutPanel welcomeCard = Stack(1);
+    private readonly TableLayoutPanel replyCard = Stack(1);
+    private readonly FlowLayoutPanel examples = Inline();
+    private readonly Label connectionMode = Caption("");
+    private readonly Label shortcutHint = Caption("");
+    private readonly TableLayoutPanel gameFooter = Stack(2);
     private readonly Label lessonProgressLabel = Caption("");
     private readonly Label source = Caption("");
     private readonly Label selection = Caption("");
@@ -43,16 +48,8 @@ internal sealed partial class CoachForm
     private readonly Button resume = ActionButton("Wróć do lekcji");
     private readonly Button next = ActionButton("Pokaż następny krok");
     private readonly Button previous = ActionButton("Wstecz");
-    private readonly Button turnOffOpenAi = ActionButton("Wyłącz OpenAI");
-    private readonly Button saveOpenAiKey = ActionButton("Zapisz klucz i włącz OpenAI", primary: true);
-    private readonly Button useAvailableKey = ActionButton("Włącz z kluczem systemowym");
-    private readonly Button changeOpenAiKey = ActionButton("Zmień klucz");
-    private readonly Label onlineSource = Caption("");
     private readonly Button conversation = ActionButton("Rozmowa");
     private readonly TableLayoutPanel conversationPanel = Stack(1);
-    private readonly Button onlineSettings = ActionButton("Głos i OpenAI");
-    private readonly TableLayoutPanel onlinePanel = Stack(1);
-    private bool onlineSettingsOpen, editingOnlineKey;
     private readonly FlowLayoutPanel lessonActions = Inline();
     private readonly System.Windows.Forms.Timer replyTransition = new() { Interval = 16 };
     private long replyChangedAt;
@@ -63,7 +60,7 @@ internal sealed partial class CoachForm
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
-        ClientSize = new Size(664, 470);
+        ClientSize = new Size(700, 514);
         MinimumSize = new Size(530, 495);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Background;
@@ -71,7 +68,7 @@ internal sealed partial class CoachForm
 
         var main = Stack(1);
         main.Dock = DockStyle.Fill;
-        main.Padding = new Padding(22, 17, 22, 14);
+        main.Padding = new Padding(24, 18, 24, 14);
         Controls.Add(main);
 
         var header = Stack(3);
@@ -87,21 +84,32 @@ internal sealed partial class CoachForm
             Text = "Luna", AutoSize = true, ForeColor = Ink, Font = new Font("Segoe UI Semibold", 24),
             Margin = Padding.Empty, AccessibleName = "Luna, rozmowa o kampanii EU4", Anchor = AnchorStyles.Left
         }, 1, 0);
+        connectionMode.Anchor = AnchorStyles.Right;
+        connectionMode.Margin = Padding.Empty;
+        connectionMode.AccessibleRole = AccessibleRole.StatusBar;
+        var headerState = Stack(1);
+        headerState.Dock = DockStyle.None;
+        headerState.Anchor = AnchorStyles.Right;
+        AddRow(headerState, connectionMode);
         pauseStatus.Anchor = AnchorStyles.Right;
         pauseStatus.ForeColor = Gold;
         pauseStatus.Margin = Padding.Empty;
-        header.Controls.Add(pauseStatus, 2, 0);
+        AddRow(headerState, pauseStatus);
+        header.Controls.Add(headerState, 2, 0);
         AddRow(main, header);
 
         var tabs = Inline();
-        tabs.Margin = new Padding(0, 0, 0, 8);
+        tabs.Margin = new Padding(0, 0, 0, 14);
         conversation.AccessibleRole = onlineSettings.AccessibleRole = AccessibleRole.PageTab;
         StyleTab(conversation, selected: true);
         StyleTab(onlineSettings, selected: false);
+        conversation.Paint += DrawTabSelection;
+        onlineSettings.Paint += DrawTabSelection;
         tabs.Controls.AddRange([conversation, onlineSettings]);
         AddRow(main, tabs);
 
         status.AccessibleRole = AccessibleRole.StatusBar;
+        status.Visible = false;
         status.Margin = new Padding(0, 0, 0, 8);
         status.TextChanged += (_, _) => UpdateStatusVisibility();
         AddRow(main, status);
@@ -111,16 +119,23 @@ internal sealed partial class CoachForm
         content.Controls.Add(conversationPanel);
         AddRow(main, content, new RowStyle(SizeType.Percent, 100));
 
+        var questionLabel = Caption("Twoje pytanie");
+        questionLabel.ForeColor = Ink;
+        questionLabel.Margin = new Padding(0, 0, 0, 5);
+        AddRow(conversationPanel, questionLabel);
         var composer = Stack(2);
+        composer.RowCount = 1;
+        composer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         composer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         composer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        composer.Margin = new Padding(0, 0, 0, 7);
-        questionBox.PlaceholderText = "np. Pokaż gospodarkę";
+        composer.Margin = new Padding(0, 0, 0, 12);
+        questionBox.PlaceholderText = "np. Ile mam dukatów?";
         questionBox.MaxLength = 2000;
-        questionBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        questionBox.Margin = new Padding(0, 0, 10, 0);
+        var questionField = FieldFrame(questionBox);
+        questionField.Margin = new Padding(0, 0, 8, 0);
         ask.Margin = Padding.Empty;
-        composer.Controls.Add(questionBox, 0, 0);
+        ask.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        composer.Controls.Add(questionField, 0, 0);
         composer.Controls.Add(ask, 1, 0);
         AddRow(conversationPanel, composer);
 
@@ -139,7 +154,7 @@ internal sealed partial class CoachForm
         anchorControls.Visible = false;
         AddRow(conversationPanel, anchorControls);
 
-        var card = Stack(1);
+        var card = replyCard;
         card.Dock = DockStyle.Fill;
         card.Margin = new Padding(0, 2, 0, 10);
         card.Padding = new Padding(15, 12, 15, 11);
@@ -165,17 +180,30 @@ internal sealed partial class CoachForm
         lessonProgressLabel.Visible = false;
         AddRow(card, lessonProgressLabel);
         AddRow(card, topic);
-        var example = NavigationLink("Pokaż gospodarkę");
-        example.Margin = new Padding(0, 0, 0, 10);
-        example.LinkClicked += async (_, _) =>
+        welcomeCard.Padding = new Padding(15, 13, 15, 14);
+        welcomeCard.BackColor = Surface;
+        welcomeCard.Paint += PaintCardOutline;
+        var starterHeading = Caption("Przykładowe pytania");
+        starterHeading.Font = new Font("Segoe UI Semibold", 12);
+        starterHeading.ForeColor = Ink;
+        starterHeading.Margin = new Padding(0, 0, 0, 4);
+        AddRow(welcomeCard, starterHeading);
+        var starterHint = Caption("Luna sprawdza dane z gry lub zapisu. Może też pokazać Ci miejsce na mapie.");
+        starterHint.Margin = new Padding(0, 0, 0, 9);
+        AddRow(welcomeCard, starterHint);
+        examples.Margin = Padding.Empty;
+        foreach (string prompt in new[] { "Ile mam dukatów?", "Gdzie jest gospodarka?" })
         {
-            questionBox.Text = example.Text;
-            await SubmitText();
-        };
-        topic.TextChanged += (_, _) => example.Visible = false;
-        AddRow(card, example);
+            var example = ActionButton(prompt);
+            example.Click += async (_, _) =>
+            {
+                questionBox.Text = prompt;
+                await SubmitText();
+            };
+            examples.Controls.Add(example);
+        }
+        AddRow(welcomeCard, examples);
         answerBox.Font = new Font("Segoe UI", 11);
-        answerBox.Text = "Zapytaj o swoją kampanię albo poproś, żebym pokazała Ci panel w grze.";
         answerBox.TextChanged += (_, _) =>
         {
             if (!card.Visible || !LunaDock.UiAnimationEnabled()) return;
@@ -209,47 +237,26 @@ internal sealed partial class CoachForm
             button.Margin = new Padding(0, 0, 5, 3);
         lessonActions.Controls.AddRange([resume, next, showInGame, takeOver, previous]);
         AddRow(card, lessonActions, lessonActionsRow);
-        AddRow(conversationPanel, card, new RowStyle(SizeType.Percent, 100));
+        var results = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
+        results.Controls.Add(card);
+        results.Controls.Add(welcomeCard);
+        card.Visible = false;
+        AddRow(conversationPanel, results, new RowStyle(SizeType.Percent, 100));
 
-        var footer = Stack(2);
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        footer.Controls.Add(Caption("W grze · F7 pisanie · F8 głos · F9 pauza"), 0, 0);
-        var play = NavigationLink("Uruchom EU4");
+        gameFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        gameFooter.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        gameFooter.Controls.Add(shortcutHint, 0, 0);
+        var play = NavigationLink("Otwórz EU4");
         play.LinkClicked += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo("steam://rungameid/236850") { UseShellExecute = true }); }
             catch (System.ComponentModel.Win32Exception) { Report("Otwórz EU4 z biblioteki Steam."); }
         };
         play.Margin = new Padding(0, 6, 0, 1);
-        footer.Controls.Add(play, 1, 0);
-        AddRow(main, footer);
+        gameFooter.Controls.Add(play, 1, 0);
+        AddRow(main, gameFooter);
 
-        onlinePanel.Margin = new Padding(0, 0, 0, 10);
-        onlinePanel.Padding = new Padding(15, 12, 15, 13);
-        onlinePanel.BackColor = Surface;
-        onlinePanel.Paint += PaintCardOutline;
-        var onlineHeading = Caption("Głos i rozmowa przez OpenAI");
-        onlineHeading.ForeColor = Gold;
-        onlineHeading.Font = new Font("Segoe UI Semibold", 12);
-        onlineHeading.Margin = new Padding(0, 0, 0, 7);
-        AddRow(onlinePanel, onlineHeading);
-        var consent = Caption(
-            "Do OpenAI trafia dźwięk podczas nagrania. Przy pytaniu online Luna może wysłać też tekst, widok gry oraz poprzednie pytanie i odpowiedź.");
-        consent.Margin = new Padding(0, 0, 0, 13);
-        AddRow(onlinePanel, consent);
-        keyBox.PlaceholderText = "Klucz OpenAI";
-        keyBox.UseSystemPasswordChar = true;
-        keyBox.Margin = new Padding(0, 0, 0, 7);
-        keyBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        onlineSource.Margin = new Padding(0, 0, 0, 8);
-        AddRow(onlinePanel, onlineSource);
-        AddRow(onlinePanel, keyBox);
-        var onlineActions = Inline();
-        onlineActions.Controls.AddRange([saveOpenAiKey, useAvailableKey, changeOpenAiKey, turnOffOpenAi]);
-        AddRow(onlinePanel, onlineActions);
-        content.Controls.Add(onlinePanel);
-        onlinePanel.Visible = false;
+        BuildConnectionPage(content);
 
         main.Layout += (_, _) =>
         {
@@ -259,8 +266,8 @@ internal sealed partial class CoachForm
             LimitWidth(topic, width - card.Padding.Horizontal);
             LimitWidth(lessonProgressLabel, width - card.Padding.Horizontal);
             LimitWidth(source, width - card.Padding.Horizontal);
-            LimitWidth(consent, width - onlinePanel.Padding.Horizontal);
-            LimitWidth(onlineSource, width - onlinePanel.Padding.Horizontal);
+            LimitWidth(starterHint, width - welcomeCard.Padding.Horizontal);
+            LimitWidth(shortcutHint, Math.Max(100, width - play.PreferredWidth - 22));
         };
         conversation.Click += (_, _) =>
         {
@@ -272,16 +279,6 @@ internal sealed partial class CoachForm
             SetOnlineSettingsOpen(true);
             FocusOnlineSettings();
         };
-        changeOpenAiKey.Click += (_, _) =>
-        {
-            editingOnlineKey = true;
-            UpdateOnlineSettings();
-            keyBox.Focus();
-        };
-        keyBox.TextChanged += (_, _) => saveOpenAiKey.Enabled = keyBox.TextLength > 0;
-        saveOpenAiKey.Click += (_, _) => SaveOnlineKey();
-        useAvailableKey.Click += (_, _) => UseAvailableKey();
-        turnOffOpenAi.Click += (_, _) => DisableOnline();
         ask.Click += async (_, _) => await SubmitText();
         questionBox.TextChanged += (_, _) => UpdateActions();
         showInGame.Click += async (_, _) => await ShowCurrentStep();
@@ -301,7 +298,8 @@ internal sealed partial class CoachForm
         if (caption is not null && source.Text == "Lekcja Luny") source.Visible = false;
     }
 
-    private void UpdateStatusVisibility() => status.Visible = status.Text.Length > 0 && status.Text != "Odpowiedź gotowa.";
+    private void UpdateStatusVisibility() =>
+        status.Visible = !onlineSettingsOpen && status.Text.Length > 0 && status.Text != "Odpowiedź gotowa.";
 
     private void UpdateLessonActionStyles()
     {
@@ -341,6 +339,28 @@ internal sealed partial class CoachForm
         AccessibleName = name
     };
 
+    private static TableLayoutPanel FieldFrame(TextBox input)
+    {
+        var frame = Stack(1);
+        frame.Padding = new Padding(10, 8, 10, 8);
+        frame.BackColor = Color.FromArgb(29, 29, 33);
+        input.BackColor = frame.BackColor;
+        input.Font = new Font("Segoe UI", 11);
+        input.BorderStyle = BorderStyle.None;
+        input.Dock = DockStyle.Fill;
+        input.Margin = Padding.Empty;
+        AddRow(frame, input);
+        frame.Paint += (_, e) =>
+        {
+            using var pen = new Pen(input.Focused ? Gold : Outline);
+            e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
+        };
+        frame.Click += (_, _) => input.Focus();
+        input.GotFocus += (_, _) => frame.Invalidate();
+        input.LostFocus += (_, _) => frame.Invalidate();
+        return frame;
+    }
+
     private static Label Caption(string text) => new()
     {
         Text = text, AutoSize = true, ForeColor = Muted, Margin = new Padding(0, 6, 13, 1)
@@ -361,7 +381,21 @@ internal sealed partial class CoachForm
             Margin = new Padding(0, 0, 7, 3), UseVisualStyleBackColor = false
         };
         StyleAction(button, primary);
+        button.Paint += PaintDisabledAction;
         return button;
+    }
+
+    private static void PaintDisabledAction(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Button { Enabled: false } button || SystemInformation.HighContrast) return;
+        var bounds = Rectangle.Inflate(button.ClientRectangle, -2, -2);
+        using var fill = new SolidBrush(Surface);
+        e.Graphics.FillRectangle(fill, bounds);
+        var alignment = button.TextAlign == ContentAlignment.MiddleLeft
+            ? TextFormatFlags.Left | TextFormatFlags.WordBreak : TextFormatFlags.HorizontalCenter;
+        if (button.TextAlign == ContentAlignment.MiddleLeft) bounds.Inflate(-button.Padding.Left, 0);
+        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, bounds, Color.FromArgb(166, 160, 155),
+            alignment | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private static void StyleAction(Button button, bool primary)
@@ -372,72 +406,22 @@ internal sealed partial class CoachForm
         button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(248, 208, 146) : Outline;
     }
 
-    private void UpdateOnlineSettings()
-    {
-        bool active = luna is not null;
-        bool saved = savedCredential is not null;
-        onlineSource.Text = (active, saved) switch
-        {
-            (true, true) => "OpenAI włączone kluczem zapisanym na tym koncie Windows.",
-            (true, false) => "OpenAI włączone kluczem z ustawień systemu.",
-            (false, true) => "Klucz zapisany w Windows. OpenAI jest wyłączone.",
-            _ => ""
-        };
-        onlineSource.Visible = onlineSource.Text.Length > 0;
-        changeOpenAiKey.Visible = active && !editingOnlineKey;
-        keyBox.Visible = saveOpenAiKey.Visible = !active || editingOnlineKey;
-        keyBox.PlaceholderText = keyBox.AccessibleName = active || saved ? "Nowy klucz OpenAI" : "Klucz OpenAI";
-        saveOpenAiKey.Text = active ? "Zapisz nowy klucz" : "Zapisz klucz i włącz OpenAI";
-        saveOpenAiKey.Enabled = keyBox.TextLength > 0;
-        useAvailableKey.Visible = !active && (saved || environmentKey is not null);
-        useAvailableKey.Text = saved ? "Włącz zapisanym kluczem" : "Włącz z kluczem systemowym";
-        turnOffOpenAi.Visible = active || saved;
-        turnOffOpenAi.Text = (active, saved) switch
-        {
-            (true, true) => "Wyłącz OpenAI i usuń klucz",
-            (false, true) => "Usuń zapisany klucz",
-            _ => "Wyłącz OpenAI"
-        };
-    }
-
-    private void SetOnlineSettingsOpen(bool open)
-    {
-        if (onlineSettingsOpen == open) return;
-        onlineSettingsOpen = open;
-        if (!open)
-        {
-            editingOnlineKey = false;
-            ClearKeyInput();
-            UpdateOnlineSettings();
-        }
-
-        onlinePanel.Visible = open;
-        conversationPanel.Visible = !open;
-        StyleTab(conversation, !open);
-        StyleTab(onlineSettings, open);
-        AcceptButton = open ? null : ask;
-    }
-
-    private void FocusOnlineSettings()
-    {
-        if (changeOpenAiKey.Visible) changeOpenAiKey.Focus();
-        else if (useAvailableKey.Visible && savedCredential is null) useAvailableKey.Focus();
-        else keyBox.Focus();
-    }
-
-    private void ClearKeyInput()
-    {
-        keyBox.Clear();
-        if (keyBox.IsHandleCreated) keyBox.ClearUndo();
-    }
-
     private static void StyleTab(Button button, bool selected)
     {
         button.BackColor = selected ? Surface : Background;
-        button.ForeColor = selected ? Gold : Muted;
-        button.FlatAppearance.BorderColor = selected ? Color.FromArgb(121, 100, 69) : Outline;
+        button.ForeColor = selected ? Ink : Muted;
+        button.FlatAppearance.BorderSize = 0;
         button.FlatAppearance.MouseOverBackColor = Surface;
         button.AccessibleDescription = selected ? "Bieżąca karta" : null;
+        button.Invalidate();
+    }
+
+    private void DrawTabSelection(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Button button || (button == onlineSettings) != onlineSettingsOpen) return;
+        using var brush = new SolidBrush(Gold);
+        int height = Math.Max(2, button.DeviceDpi / 48);
+        e.Graphics.FillRectangle(brush, 0, button.Height - height, button.Width, height);
     }
 
     private static TableLayoutPanel Stack(int columns) => new()

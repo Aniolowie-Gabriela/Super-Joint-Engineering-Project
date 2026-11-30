@@ -44,6 +44,20 @@ internal sealed partial class CoachForm
         Check(consumedKey == systemKey && !child.Environment.ContainsKey("OPENAI_API_KEY"),
             "the process consumes its system key before starting child processes");
         var store = new TestCredentialStore();
+        using (var entry = new CoachForm(store, null))
+        {
+            RaiseClick(entry.onlineSettings);
+            Check(entry.AcceptButton == entry.saveOpenAiKey && entry.keyHint.Text.Contains("Wklej") &&
+                !entry.saveOpenAiKey.Enabled, "a new user gets instructions before typing or clicking save");
+            entry.keyBox.Text = "abcd ef";
+            RaiseClick(entry.saveOpenAiKey);
+            Check(entry.keyBox.Text == "abcd ef" && entry.keyHint.Text.Contains("7 znaków") &&
+                entry.connectionFeedback.Text.Contains("bez spacji") && store.Writes == 0,
+                "masked input has a count and an inline correction before a key is stored");
+            RaiseClick(entry.conversation);
+            Check(entry.keyBox.TextLength == 0 && entry.connectionFeedback.Text.Length == 0 &&
+                entry.AcceptButton == entry.ask, "leaving the connection page clears unsaved credentials");
+        }
         using (var first = new CoachForm(store, systemKey))
         {
             Check(first.luna is null && first.keyBox.UseSystemPasswordChar && first.keyBox.TextLength == 0,
@@ -94,25 +108,49 @@ internal sealed partial class CoachForm
 
         using (var rejected = new CoachForm(store, systemKey))
         {
-            Check(rejected.luna is null && rejected.useAvailableKey.Text == "Włącz zapisanym kluczem",
+            Check(rejected.luna is null && rejected.useAvailableKey.Text == "Włącz ponownie",
                 "rejected stored key is inactive and system key does not take over");
+            RaiseClick(rejected.onlineSettings);
+            RaiseClick(rejected.changeOpenAiKey);
             rejected.keyBox.Text = newKey;
             RaiseClick(rejected.saveOpenAiKey);
             Check(rejected.luna?.Key == newKey && store.Credential is { StartEnabled: true, Key: newKey },
                 "new key replaces the rejected one");
-            Check(rejected.turnOffOpenAi.Text == "Wyłącz OpenAI i usuń klucz", "disable action describes deleting the saved key");
-            store.FailDeletes = true;
+            RaiseClick(rejected.onlineSettings);
+            RaiseClick(rejected.changeOpenAiKey);
+            rejected.keyBox.Text = "unsaved-value";
+            Message escape = Message.Create(rejected.Handle, 0, 0, 0);
+            Check(rejected.ProcessCmdKey(ref escape, Keys.Escape) && !rejected.editingOnlineKey &&
+                rejected.keyBox.TextLength == 0 && rejected.luna?.Key == newKey,
+                "Escape cancels a replacement and preserves the active key");
+            Check(rejected.turnOffOpenAi.Text == "Wyłącz funkcje online", "switching off leaves the saved key intact");
             RaiseClick(rejected.turnOffOpenAi);
-            Check(rejected.luna is null && rejected.status.Text.Contains("Windows nie usunął klucza"),
+            using (var paused = new CoachForm(store, null))
+            {
+                Check(paused.luna is null && store.Credential is { StartEnabled: false, Key: newKey },
+                    "both features stay off after restart with the key retained");
+                RaiseClick(paused.onlineSettings);
+                RaiseClick(paused.useAvailableKey);
+                Check(paused.luna?.Key == newKey && paused.keyBox.TextLength == 0, "resume reuses the saved key");
+            }
+        }
+        using (var removal = new CoachForm(store, null))
+        {
+            RaiseClick(removal.onlineSettings);
+            RaiseClick(removal.turnOffOpenAi);
+            Check(removal.turnOffOpenAi.Text == "Usuń zapisany klucz", "removal is an explicit, separate action");
+            store.FailDeletes = true;
+            RaiseClick(removal.turnOffOpenAi);
+            Check(removal.luna is null && removal.status.Text.Contains("Windows nie usunął klucza"),
                 "failed removal disconnects for this run and reports the remaining saved key");
             store.FailDeletes = false;
-            RaiseClick(rejected.turnOffOpenAi);
+            RaiseClick(removal.turnOffOpenAi);
             Check(store.Credential is null, "retry removes the saved key");
         }
 
         using (var disabled = new CoachForm(store, systemKey))
         {
-            Check(disabled.luna is null && disabled.useAvailableKey.Text == "Włącz z kluczem systemowym",
+            Check(disabled.luna is null && disabled.useAvailableKey.Text == "Użyj klucza z Windows",
                 "restarting after removal requires opt-in for the system key");
         }
 
@@ -122,10 +160,13 @@ internal sealed partial class CoachForm
         {
             Check(unavailable.luna is null && unavailable.status.Text.Contains("Windows nie udostępnił"),
                 "store read error is visible and starts offline");
+            RaiseClick(unavailable.onlineSettings);
             unavailable.keyBox.Text = manualKey;
             RaiseClick(unavailable.saveOpenAiKey);
-            Check(unavailable.luna is null && unavailable.keyBox.TextLength == 0 &&
-                unavailable.status.Text.Contains("Windows nie zapisał"), "store write error leaves no unconfirmed activation");
+            Check(unavailable.luna is null && unavailable.keyBox.Text == manualKey &&
+                unavailable.connectionFeedback.Text.Contains("Windows nie zapisał"), "a failed write keeps masked input for retry");
+            RaiseClick(unavailable.conversation);
+            Check(unavailable.keyBox.TextLength == 0, "leaving the failed setup clears the unsaved key");
             unavailable.questionBox.Text = "Jaka jest data?";
             RaiseClick(unavailable.ask);
             Check(unavailable.answerBox.Text.Contains("1444"), "local questions survive store failures");
@@ -153,7 +194,9 @@ internal sealed partial class CoachForm
 
         using var lateAfterRemoval = new CoachForm(store, null);
         RaiseClick(change.turnOffOpenAi);
-        Check(store.Credential is null, "the window with the current key removes it");
+        Check(store.Credential?.StartEnabled == false, "the current window pauses without removing its key");
+        RaiseClick(change.turnOffOpenAi);
+        Check(store.Credential is null, "explicit removal clears the current key");
         lateAfterRemoval.RejectOnlineKey("OpenAI odrzuciło klucz.");
         Check(lateAfterRemoval.luna is null && store.Credential is null, "late 401 cannot restore a deleted key");
     }
