@@ -108,6 +108,8 @@ class NavigationProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((result["stage"], result["key"], result["rect"]), (stage, key, RECT))
             self.assertEqual(result["identity"]["session"], STATE["session"])
             self.assertEqual(result["window"]["width"], 1920)
+            self.assertEqual(result["source_context"].splitlines(),
+                             [panel, "countryview", "topbar"] if panel else ["topbar"])
 
     async def test_opened_panel_and_visible_topbar_need_no_shortcut(self):
         game = ReadOnlyGame("countryeconomyview")
@@ -116,6 +118,15 @@ class NavigationProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((goal["stage"], goal["rect"]), ("opened", RECT))
         topbar = await game.call(tab="", selector="//topbar/icon_gold")
         self.assertEqual((topbar["stage"], topbar["panel"]), ("opened", "topbar"))
+        self.read_shortcuts.assert_not_called()
+
+    async def test_hover_tooltips_preserve_the_semantic_target(self):
+        game = ReadOnlyGame("countryeconomyview")
+        before = await game.call(selector="//" + TARGET)
+        self.assertEqual(before["target_path"], TARGET)
+        game.extra_roots = [widget("tooltiplayer", rect=None), widget("tooltip[1]", rect=RECT)]
+        after = await game.call(selector="//" + TARGET)
+        self.assertEqual(after, before)
         self.read_shortcuts.assert_not_called()
 
     async def test_economy_points_to_the_confirmed_cost_on_its_localized_row(self):

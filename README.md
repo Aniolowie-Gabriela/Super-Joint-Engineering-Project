@@ -2,11 +2,11 @@
 
 **[Luna dla drużyny](docs/luna-dla-zespolu.md)** prowadzi od pierwszego pytania do uruchomienia paczki na drugim komputerze i zmian w kodzie.
 
-Uruchom `Atlas-Polska.exe` i wróć do mapy EU4. Na pasku przy dolnej krawędzi gry kliknij **Napisz do Luny**, wpisz pytanie i naciśnij **Enter**. Możesz od razu zapytać o kampanię. Jeśli wolisz dyktować, wybierz **Włącz głos**. W ustawieniach Luny możesz podać klucz API.
+Uruchom `Atlas-Polska.exe` i wróć do mapy EU4. Na pasku przy dolnej krawędzi gry kliknij **Napisz do Luny**, wpisz pytanie i naciśnij **Enter**. Jeśli wolisz dyktować, wybierz **Włącz głos**. Przy pierwszej konfiguracji wpisz swój klucz OpenAI. Luna zapamięta go na Twoim koncie Windows. Po kolejnym uruchomieniu wystarczy kliknąć mikrofon. Rozmowa online i głos korzystają z tego samego klucza.
 
 Podczas dyktowania na pasku pojawia się tekst. **Kwadrat** zatrzymuje nagranie. Kliknij słowo, które chcesz poprawić, i wpisz właściwą nazwę. **Enter** lub **strzałka w górę** wysyła pytanie. **Esc** zostawia szkic do późniejszej poprawy. **×** go porzuca. Po odpowiedzi wybierz **Dopytaj**, żeby kontynuować ten sam temat.
 
-Na mapie **F7** zapamiętuje wskazane miejsce i otwiera pole tekstowe. Po włączeniu głosu możesz przytrzymać **F8** nad wybranym obiektem i puścić klawisz, żeby zapytać o niego. **F9** wstrzymuje prowadzenie do wznowienia lekcji.
+Na mapie **F7** zapamiętuje wskazane miejsce i otwiera pole tekstowe. Po włączeniu głosu możesz przytrzymać **F8** nad wybranym obiektem i puścić klawisz, żeby zapytać o niego. Podczas pokazu złota strzałka Luny wskazuje cel, a Ty możesz swobodnie korzystać z myszy. **Esc** lub **Teraz ja** kończy pokaz. **F9** wstrzymuje prowadzenie do wznowienia lekcji.
 
 - „Ile mam dukatów?” korzysta z odczytu kampanii. Przy odpowiedzi z zapisu Luna podaje nazwę pliku i datę w grze. Konkretny plik możesz wskazać słowami „z zapisu «Polska.eu4»”.
 - „Ile wydaję na utrzymanie armii?” pokazuje koszt z Gospodarki albo z ostatniego rozliczenia w zapisie. Wybierz **Dopytaj** i zapytaj „Pokaż mi tę pozycję”, żeby Luna wskazała wiersz na ekranie Gospodarki.

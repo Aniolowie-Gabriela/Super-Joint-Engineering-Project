@@ -1,6 +1,7 @@
 namespace Atlas2;
 
-internal sealed record GameFrame(byte[] Jpeg, nint Window, uint ProcessId, Rectangle ClientBounds)
+internal sealed record GameFrame(byte[] Jpeg, nint Window, uint ProcessId, Rectangle ClientBounds,
+    Size SceneSize = default, int[]? Scene = null)
 {
     public Point? CursorClient { get; init; }
 }
@@ -122,10 +123,8 @@ internal sealed class LunaClient
     internal string? LastContext;
     internal int Discussions;
     internal TaskCompletionSource<Guidance>? PendingGuidance;
-    internal LunaClient(System.Net.Http.HttpClient http, string key)
-    {
-        if (key != "test-opt-in") throw new Exception("Unexpected credentials");
-    }
+    internal string Key { get; }
+    internal LunaClient(System.Net.Http.HttpClient http, string key) => Key = key;
     internal LiveDictation StartDictation(Voice voice, IProgress<string> transcript, IProgress<float> level, CancellationToken token)
     {
         if (StartFailure is not null) throw StartFailure;
@@ -158,6 +157,7 @@ internal sealed class LiveDictation(IProgress<string> transcript, IProgress<floa
         level.Report(volume);
     }
     internal void Finish(string text) => completion.SetResult(text);
+    internal void Fail(Exception error) => completion.SetException(error);
     public void Dispose() => Disposals++;
 }
 
@@ -168,7 +168,8 @@ internal enum LunaDockAction
     ChooseSave
 }
 internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
-    LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null);
+    LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null,
+    bool CanCollapse = true);
 internal enum LunaDockEditMode { Draft, Question, FollowUp }
 internal enum LunaDockEditReason { Preserve, Send, Escape, Pause, Discard }
 internal sealed record LunaDockEditResult(LunaDockEditMode Mode, LunaDockEditReason Reason, string Text, nint GameWindow,
@@ -223,11 +224,18 @@ internal sealed class Overlay : IDisposable
 {
     internal event Action? TargetHidden;
     internal bool Visible { get; private set; }
-    internal bool Persistent { get; private set; }
-    internal bool Show(GameFrame frame, RectangleF target, Func<bool>? canShow = null, bool keepVisible = false)
+    internal bool VerifyScene { get; private set; }
+    private Func<CancellationToken, Task<bool>>? verifier;
+    internal bool Show(GameFrame frame, RectangleF target, Func<bool> canShow,
+        Func<CancellationToken, Task<bool>> verify, bool verifyScene)
     {
-        Persistent = keepVisible;
-        return Visible = canShow?.Invoke() ?? true;
+        verifier = verify;
+        VerifyScene = verifyScene;
+        return Visible = canShow();
+    }
+    internal async Task CheckTarget()
+    {
+        if (Visible && !await verifier!(CancellationToken.None)) Hide();
     }
     internal void Hide()
     {
@@ -249,41 +257,48 @@ internal sealed class Voice : IDisposable
 internal sealed record NavigationResult(string Message, GameFrame? Frame, RectangleF? Target)
 {
     internal bool CampaignChanged { get; init; }
+    internal Func<CancellationToken, Task<bool>>? VerifyTarget { get; init; }
 }
 
 internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
 {
     internal bool Paused { get; private set; }
     internal long InputGeneration { get; private set; } = 1;
-    internal long? LastNavigationGeneration { get; private set; }
     internal int Navigations { get; private set; }
     internal string? LastSelector { get; private set; }
     internal LunaCampaignIdentity? ExpectedCampaign { get; private set; }
     internal ulong? ProbedSession;
     internal bool FailNavigation;
-    internal event Action? PlayerIntervened;
+    internal bool TargetPresent = true;
+    internal TaskCompletionSource? NavigationGate;
+    internal nint EscapeFor { get; private set; }
+    internal event Action? EscapeRequested;
+    internal event Action? PauseRequested;
     internal void Attach(nint form) => GC.KeepAlive(bridge);
     internal void ObserveMessage(ref Message message) { }
-    internal void Pause() { Paused = true; PlayerIntervened?.Invoke(); }
+    internal bool WatchEscape(nint game) { EscapeFor = game; return true; }
+    internal void StopWatchingEscape() => EscapeFor = 0;
+    internal void PressEscape(nint foreground) { if (EscapeFor != 0 && EscapeFor == foreground) EscapeRequested?.Invoke(); }
+    internal void PressPause() => PauseRequested?.Invoke();
+    internal void Pause() => Paused = true;
     internal void Resume() { Paused = false; }
     internal void PlayerInput()
     {
         ++InputGeneration;
-        PlayerIntervened?.Invoke();
     }
     internal bool CanRender(NavigationResult result) => !Paused;
-    internal Task<NavigationResult> ShowAsync(GameFrame frame, string tab, string? selector, CancellationToken token,
-        long? expectedInputGeneration = null, LunaCampaignIdentity? expectedCampaign = null)
+    internal async Task<NavigationResult> ShowAsync(GameFrame frame, string tab, string? selector, CancellationToken token,
+        LunaCampaignIdentity? expectedCampaign = null)
     {
         Navigations++;
-        LastNavigationGeneration = expectedInputGeneration;
         LastSelector = selector;
         ExpectedCampaign = expectedCampaign;
+        if (NavigationGate is { } gate) await gate.Task.WaitAsync(token);
         if (expectedCampaign is not null && ProbedSession is { } probed && probed != expectedCampaign.Session)
-            return Task.FromResult(new NavigationResult("Kampania zmieniła się podczas nawigacji.", null, null)
-                { CampaignChanged = true });
-        return Task.FromResult(FailNavigation ? new NavigationResult("Nie udało się odczytać widoku testowego.", null, null)
-            : new NavigationResult("Pokazano miejsce w widoku testowym.", frame, new RectangleF(.1f, .1f, .2f, .2f)));
+            return new NavigationResult("Kampania zmieniła się podczas nawigacji.", null, null) { CampaignChanged = true };
+        return FailNavigation ? new NavigationResult("Nie udało się odczytać widoku testowego.", null, null)
+            : new NavigationResult("Pokazano miejsce w widoku testowym.", frame, new RectangleF(.1f, .1f, .2f, .2f))
+                { VerifyTarget = _ => Task.FromResult(TargetPresent) };
     }
     public void Dispose() { }
 }

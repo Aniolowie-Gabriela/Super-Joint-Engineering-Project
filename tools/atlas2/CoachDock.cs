@@ -27,7 +27,6 @@ internal sealed partial class CoachForm
         internal string Transcript { get; set; } = "";
         internal bool Finalizing { get; set; }
         internal bool Send { get; set; } = fromHotkey;
-        internal long? NavigationGeneration { get; set; }
     }
 
     private static bool SameGame(GameAnchor? first, GameAnchor? second) =>
@@ -46,7 +45,8 @@ internal sealed partial class CoachForm
         if (game is null)
         {
             dock.HideImmediately();
-            overlay.Hide();
+            campaignBeforeCapture = null;
+            EndGuidance("Wróć do EU4, aby ponownie pokazać miejsce.");
             return;
         }
         RememberDockGame(game);
@@ -60,7 +60,8 @@ internal sealed partial class CoachForm
         if (SameGame(dockGame, game)) return;
         dockGame = game;
         campaignBeforeCapture = null;
-        overlay.Hide();
+        EndGuidance("Okno gry się zmieniło. Pokaż miejsce ponownie.");
+        guidanceNotice = null;
         if (saveChoiceRequest is { } choice && !SameGame(choice.Game, game)) ClearSaveChoice();
         if (turnGame is not null && !SameGame(turnGame, game)) CancelTurn();
         if (dictation is { } active && !SameGame(active.Point.Game, game)) DiscardDictation();
@@ -93,12 +94,7 @@ internal sealed partial class CoachForm
     private async void OnDockActionRequested(LunaDockAction action)
     {
         if (closed || GameWindow.ReadForeground() is not { } game) return;
-        // The control raises Click on mouse-up. Drain the paired raw mouse-down
-        // before saving navigation's baseline. Any later input still wins.
-        int epoch = dockActionEpoch;
-        long generation = navigator.InputGeneration;
-        if (epoch != dockActionEpoch) return;
-        try { await ApplyDockAction(action, game, generation); }
+        try { await ApplyDockAction(action, game); }
         catch (Exception error)
         {
             if (!closed && SameGame(dockGame, game))
@@ -114,7 +110,9 @@ internal sealed partial class CoachForm
             DiscardDictation();
             ReportDockError(active.Point.Game, "Nagranie przerwane po zmianie okna.", LunaDockAction.Retry, context: active.Context);
         }
-        if (dockTurn && turnGame is { } game && game.Window == window)
+        if (guidanceGame?.Window == window)
+            EndGuidance("Wróć do EU4, aby ponownie pokazać miejsce.");
+        else if (dockTurn && turnGame is { } game && game.Window == window)
         {
             CancelTurn();
             ReportDockError(game, "Pytanie przerwane po zmianie okna.", LunaDockAction.OpenText);
@@ -124,13 +122,13 @@ internal sealed partial class CoachForm
             speakingGame = null;
             voice.StopSpeaking();
         }
-        if (dockGame?.Window == window) overlay.Hide();
     }
 
-    private async Task ApplyDockAction(LunaDockAction action, GameAnchor game, long generation)
+    private async Task ApplyDockAction(LunaDockAction action, GameAnchor game)
     {
         if (closed || !GameWindow.IsForeground(game)) return;
         RememberDockGame(game);
+        guidanceNotice = null;
         game = game with { CursorClient = null };
         switch (action)
         {
@@ -148,10 +146,10 @@ internal sealed partial class CoachForm
                 StopDictation(active, send: false);
                 break;
             case LunaDockAction.Send when dictation is { Finalizing: false } active:
-                StopDictation(active, send: true, generation);
+                StopDictation(active, send: true);
                 break;
             case LunaDockAction.Send when dictation is null && turn is null && dockDraft is { } draft:
-                await SendDockQuestion(draft, generation);
+                await SendDockQuestion(draft);
                 break;
             case LunaDockAction.Cancel:
                 CancelTurn();
@@ -181,7 +179,7 @@ internal sealed partial class CoachForm
                 else dockAnswerVisible = false;
                 dockError = null;
                 dockPauseVisible = false;
-                overlay.Hide();
+                StopGuidance();
                 break;
             case LunaDockAction.EditText when dockDraft is { } toEdit:
                 BeginDockEdit(game, LunaDockEditMode.Draft, toEdit);
@@ -196,10 +194,10 @@ internal sealed partial class CoachForm
                 OpenConversation(game, rememberPointer: false, voiceSettings: true);
                 break;
             case LunaDockAction.Next:
-                await MoveLesson(forward: true, game, generation);
+                await MoveLesson(forward: true, game);
                 break;
             case LunaDockAction.Show:
-                await ShowCurrentStep(game, generation);
+                await ShowCurrentStep(game);
                 break;
             case LunaDockAction.TakeOver:
                 Pause(ownTurn: true);
@@ -208,7 +206,7 @@ internal sealed partial class CoachForm
                 ResumeLesson();
                 break;
             case LunaDockAction.Retry when dockDraft is { } retryDraft && turn is null:
-                await SendDockQuestion(retryDraft, generation);
+                await SendDockQuestion(retryDraft);
                 break;
             case LunaDockAction.Retry when turn is null:
                 StartDictation(game, fromHotkey: false, dockError?.Context);
@@ -250,7 +248,7 @@ internal sealed partial class CoachForm
         {
             dock.WatchGameFocus(game.Window);
             var live = client.StartDictation(voice, transcript, level, lifetime.Token);
-            var initialPoint = new PointSelection(game, null, Task.FromResult<string?>(null), generation);
+            var initialPoint = new PointSelection(game, null, Task.FromResult<string?>(null));
             activity = new DictationActivity(live, initialPoint, fromHotkey, context);
             dictation = activity;
             dock.SetLevel(0);
@@ -288,16 +286,16 @@ internal sealed partial class CoachForm
         }
     }
 
-    private void StopDictation(DictationActivity activity, bool send, long? generation = null)
+    private void StopDictation(DictationActivity activity, bool send)
     {
         activity.Finalizing = true;
         activity.Send = send;
-        activity.NavigationGeneration = generation;
         Report("Rozpoznaję pytanie…");
         UpdateActions();
         try { activity.Live.Stop(); }
         catch (Exception error)
         {
+            PreserveRejectedDictation(activity, error);
             DiscardDictation();
             ReportDockException(activity.Point.Game, "Nie udało się zatrzymać nagrania.", LunaDockAction.Retry, error, activity.Context);
         }
@@ -313,6 +311,7 @@ internal sealed partial class CoachForm
         catch (Exception error)
         {
             if (!ReferenceEquals(dictation, activity)) return;
+            PreserveRejectedDictation(activity, error);
             DiscardDictation();
             ReportDockException(activity.Point.Game, "Nie udało się rozpoznać pytania.", LunaDockAction.Retry, error, activity.Context);
             return;
@@ -332,7 +331,7 @@ internal sealed partial class CoachForm
         }
         var draft = new DockQuestion(text, activity.Point, FromVoice: true, activity.Context);
         dockDraft = draft;
-        if (activity.Send) await SendDockQuestion(draft, activity.NavigationGeneration, continuedRecording: true);
+        if (activity.Send) await SendDockQuestion(draft, continuedRecording: true);
         else
         {
             Report("Sprawdź pytanie przed wysłaniem.");
@@ -340,7 +339,13 @@ internal sealed partial class CoachForm
         }
     }
 
-    private async Task SendDockQuestion(DockQuestion draft, long? generation, bool continuedRecording = false)
+    private void PreserveRejectedDictation(DictationActivity activity, Exception error)
+    {
+        if (error is LunaAuthenticationException && activity.Transcript.Trim() is { Length: > 0 } text)
+            dockDraft = new DockQuestion(text, activity.Point, FromVoice: true, activity.Context);
+    }
+
+    private async Task SendDockQuestion(DockQuestion draft, bool continuedRecording = false)
     {
         if (turn is not null || !GameWindow.IsForeground(draft.Point.Game)) return;
         dockError = null;
@@ -348,7 +353,7 @@ internal sealed partial class CoachForm
         await RunTurn(draft.Point.Game, async token =>
         {
             bool answered = await AnswerQuestion(draft.Text, draft.Point.Game, draft.Point, draft.FromVoice, token,
-                generation, draft.Context);
+                draft.Context);
             EnsureCanContinue(token);
             if (ReferenceEquals(dockDraft, draft) &&
                 (answered || draft.Context is null && dockError is null && dockAnswerVisible))
@@ -403,14 +408,20 @@ internal sealed partial class CoachForm
     private void ReportDockException(GameAnchor? game, string text, LunaDockAction recovery, Exception error,
         FollowUpContext? context = null)
     {
+        string details = OperatorError(error);
         if (error is LunaAuthenticationException)
+        {
             recovery = LunaDockAction.VoiceSettings;
-        ReportDockError(game, text, recovery, OperatorError(error), context);
+            details = RejectOnlineKey(details);
+        }
+        ReportDockError(game, text, recovery, details, context);
     }
 
     private void RefreshDock()
     {
         bool canUseVoice = luna is not null;
+        bool guiding = SameGame(guidanceGame, dockGame);
+        string? cancelHint = guiding && escapeCancelsGuidance ? "Esc anuluje pokaz" : null;
         LunaDockState state;
         if (dictation is { } active)
         {
@@ -420,7 +431,11 @@ internal sealed partial class CoachForm
                 : new(LunaDockMode.Recording, active.Transcript.Length == 0 ? "Słucham…" : active.Transcript,
                     LunaDockAction.Send, LunaDockAction.Stop);
         }
-        else if (turn is not null && SameGame(turnGame, dockGame))
+        else if (guiding && guidanceSearch is not null)
+        {
+            state = new(LunaDockMode.Lesson, "Szukam miejsca w grze…", LunaDockAction.TakeOver);
+        }
+        else if (turn is not null && !guiding && guidanceNotice is null && SameGame(turnGame, dockGame))
         {
             state = new(LunaDockMode.Waiting, "Szukam odpowiedzi…");
         }
@@ -452,6 +467,15 @@ internal sealed partial class CoachForm
                 state = new(LunaDockMode.Lesson, step.DockInstruction ?? FirstLine(step.Explanation), primary, secondary,
                     Headline: lessonProgress);
             }
+            else if (!navigator.Paused && pointerAdvice is not null)
+            {
+                state = guiding
+                    ? new(LunaDockMode.Lesson, "Luna wskazuje miejsce w grze.", LunaDockAction.TakeOver)
+                    : new(LunaDockMode.Answer, answerSummary ?? answerBox.Text,
+                        answerContext is null ? LunaDockAction.Show : LunaDockAction.FollowUp,
+                        answerContext is null ? LunaDockAction.OpenText : LunaDockAction.Show,
+                        Headline: answerHeadline, Source: answerDockSource);
+            }
             else
             {
                 state = new(LunaDockMode.Answer, answerSummary ?? answerBox.Text,
@@ -469,7 +493,10 @@ internal sealed partial class CoachForm
             state = new(LunaDockMode.Ready, Primary: canUseVoice ? LunaDockAction.Record : LunaDockAction.Write,
                 Secondary: canUseVoice ? LunaDockAction.Write : LunaDockAction.VoiceSettings);
         }
-        dock.SetState(state with { CanUseVoice = canUseVoice });
+        if (guidanceNotice is { } notice && SameGame(notice.Game, dockGame) && state.Mode is LunaDockMode.Lesson or LunaDockMode.Answer)
+            state = state with { Source = notice.Text };
+        dock.SetState(state with { CanUseVoice = canUseVoice, CanCollapse = !guiding,
+            Source = cancelHint ?? state.Source });
     }
 
     private static string FirstLine(string text)

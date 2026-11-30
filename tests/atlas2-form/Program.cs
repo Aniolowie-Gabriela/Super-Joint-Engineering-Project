@@ -7,13 +7,19 @@ namespace Atlas2;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
-        Environment.SetEnvironmentVariable("OPENAI_API_KEY", null);
+        if (args is ["--credential-manager"])
+        {
+            CoachForm.VerifyCredentialStoreRoundtrip();
+            Console.WriteLine("OK: Windows Credential Manager, conditional updates and cleanup of a synthetic entry.");
+            return;
+        }
         ApplicationConfiguration.Initialize();
-        using var form = new CoachForm();
+        CoachForm.VerifyCredentials();
+        using var form = new CoachForm(new TestCredentialStore(), null);
         form.Verify();
-        using var choiceForm = new CoachForm();
+        using var choiceForm = new CoachForm(new TestCredentialStore(), null);
         choiceForm.VerifySaveChoices();
         Console.WriteLine("OK: hidden WinForms, dock editing/focus, voice and shortcuts, contextual follow-ups, routing, save choices and lesson progress.");
     }
@@ -92,9 +98,9 @@ internal sealed partial class CoachForm
             !dock.State.CanUseVoice, "offline launcher defaults to writing and offers opt-in separately");
         dock.ClickOnDock(LunaDockAction.VoiceSettings);
         Check(conversationsOpened == 1 && luna is null && dictation is null &&
-            status.Text.Contains("Włącz usługi OpenAI"), "no mic before opting in");
+            !saveOpenAiKey.Enabled, "no mic before opting in");
         keyBox.Text = "test-opt-in";
-        RaiseClick(onlineToggle);
+        RaiseClick(saveOpenAiKey);
         var client = luna!;
 
         EnterGame(game);
@@ -209,7 +215,8 @@ internal sealed partial class CoachForm
         Check(luna is null && keyBox.Enabled && questionBox.Text == "Jaka jest data?",
             "authentication settings permit correcting the key and preserve the question");
         bridge.Failure = null;
-        RaiseClick(onlineToggle);
+        keyBox.Text = "test-opt-in";
+        RaiseClick(saveOpenAiKey);
 
         GameWindow.ForegroundGame = null;
         PollDock(null);
@@ -237,17 +244,19 @@ internal sealed partial class CoachForm
         dock.ClickOnDock(LunaDockAction.Collapse);
         dock.ClickOnDock(LunaDockAction.Record);
         navigator.PlayerInput(); // The dock's own mouse-down happened before Send.
-        long sendGeneration = navigator.InputGeneration;
         dock.ClickOnDock(LunaDockAction.Send);
         luna.LastDictation!.Finish("Oprowadź po gospodarce");
-        PumpUntil(() => dock.State.Mode == LunaDockMode.Lesson, "guided lesson");
-        Check(navigator.Navigations == navigations + 1 && navigator.LastNavigationGeneration == sendGeneration &&
-            overlay.Visible && overlay.Persistent && dock.Avoids is not null, "fresh Send generation, persistent target, dock avoids it");
-        navigator.PlayerInput(); // Gracz's next physical action takes precedence.
-        Check(!overlay.Visible && dock.Avoids is null, "player input immediately clears the highlight");
-        long nextGeneration = navigator.InputGeneration;
+        PumpUntil(() => overlay.Visible && turn is null, "guided lesson");
+        Check(navigator.Navigations == navigations + 1 && overlay.Visible && !overlay.VerifyScene && dock.Avoids is not null &&
+            dock.State.Source == "Esc anuluje pokaz", "persistent semantic target, dock avoids it and advertises Escape");
+        navigator.PlayerInput();
+        navigator.PressEscape(92);
+        Check(overlay.Visible && dock.Avoids is not null, "ordinary input and Escape in another window leave the target visible");
+        navigator.PressEscape(game.Window);
+        Check(!overlay.Visible && dock.Avoids is null && !navigator.Paused && navigator.EscapeFor == 0 &&
+            dock.State.Source == "Pokaz anulowany.", "Escape ends the current show without pausing the lesson");
         dock.ClickOnDock(LunaDockAction.Next);
-        Check(navigator.Navigations == navigations + 2 && navigator.LastNavigationGeneration == nextGeneration &&
+        Check(navigator.Navigations == navigations + 2 &&
             dock.State.Text.Contains("podatki") && overlay.Visible, "one click updates the lesson and shows its next target");
 
         Message pauseKey = Message.Create(Handle, 0, 0, 0);
@@ -281,14 +290,44 @@ internal sealed partial class CoachForm
         dock.ClickOnDock(LunaDockAction.Send);
         navigator.PlayerInput();
         luna.LastDictation!.Finish("Pokaż gospodarkę");
-        PumpUntil(() => dock.State.Mode == LunaDockMode.Error, "later player input rejects navigation");
-        Check(navigator.Navigations == completedNavigations && dock.State.Primary == LunaDockAction.Show && !overlay.Visible,
-            "navigation does not adopt the player's later input generation");
+        PumpUntil(() => overlay.Visible && turn is null, "single target survives an input event during the question");
+        Check(navigator.Navigations == completedNavigations + 1 && dock.State.Source == "Esc anuluje pokaz",
+            "quick Show keeps the target and the cancellation hint");
+
+        navigator.TargetPresent = false;
+        overlay.CheckTarget().GetAwaiter().GetResult();
+        Check(!overlay.Visible && navigator.EscapeFor == 0 && status.Text.Contains("Widok gry się zmienił") &&
+            !navigator.Paused, "confirmed loss of the target is reported as a view change");
+        navigator.TargetPresent = true;
+
+        navigator.NavigationGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        dock.ClickOnDock(LunaDockAction.Show);
+        Check(guidanceSearch is not null && dock.State.Primary == LunaDockAction.TakeOver &&
+            dock.State.Source == "Esc anuluje pokaz" && !dock.State.CanCollapse, "search offers an explicit cancellation");
+        navigator.PressEscape(game.Window);
+        PumpUntil(() => turn is null, "Escape cancels pending read");
+        Check(!overlay.Visible && status.Text == "Pokaz anulowany." && !navigator.Paused,
+            "pending Escape never reports a timeout or pauses the lesson");
+        navigator.NavigationGate = null;
+
+        dock.ClickOnDock(LunaDockAction.Show);
+        Check(overlay.Visible, "show works again after Escape");
+        GameWindow.ForegroundGame = null;
+        dock.LoseFocus(game.Window);
+        Check(!overlay.Visible && navigator.EscapeFor == 0 && status.Text.Contains("Wróć do EU4") && !navigator.Paused,
+            "loss of focus unhooks Escape and ends the show without claiming a takeover");
+        EnterGame(game);
+        dock.ClickOnDock(LunaDockAction.Show);
+        dock.ClickOnDock(LunaDockAction.TakeOver);
+        Check(!overlay.Visible && navigator.Paused && dock.State.Primary == LunaDockAction.Resume,
+            "Take Over removes the target and offers Resume");
+        dock.ClickOnDock(LunaDockAction.Resume);
+        Check(!navigator.Paused && !overlay.Visible, "Resume leaves the restored instruction available without automatic input");
     }
 
     private void VerifyInlineQuestions(GameAnchor game)
     {
-        RaiseClick(onlineToggle);
+        RaiseClick(turnOffOpenAi);
         dock.ClickOnDock(LunaDockAction.Collapse);
         int before = bridge.Questions;
         int openCount = conversationsOpened;
@@ -394,7 +433,8 @@ internal sealed partial class CoachForm
         SendInline(game, LunaDockAction.Write, "Jaki mam wynik spoza mgły?");
         Check(dock.State.Primary == LunaDockAction.OpenText && answerContext is null, "one-time beyond-fog approval cannot become context");
 
-        RaiseClick(onlineToggle);
+        keyBox.Text = "test-opt-in";
+        RaiseClick(saveOpenAiKey);
         SendInline(game, LunaDockAction.Write, army);
         var client = luna!;
         dock.ClickOnDock(LunaDockAction.FollowUp);
@@ -603,7 +643,7 @@ internal sealed partial class CoachForm
                     answerBox.Text.Contains("Przygotuj-EU4.cmd"), "campaign requests show the outage reason without calling online");
             }
 
-            ToggleOnline();
+            DisableOnline();
             Submit("Jak działa handel?");
             Check(answerBox.Text == outage && client.Discussions == discussions + 1,
                 "a typed rule question also shows the local outage while online is disabled");

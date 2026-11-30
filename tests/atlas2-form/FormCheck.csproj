@@ -13,6 +13,7 @@
     <Compile Include="../../tools/atlas2/CoachView.cs" Link="CoachView.cs" />
     <Compile Include="../../tools/atlas2/CoachSaveChoices.cs" Link="CoachSaveChoices.cs" />
     <Compile Include="../../tools/atlas2/LunaLesson.cs" Link="LunaLesson.cs" />
+    <Compile Include="../../tools/atlas2/LunaCredentials.cs" Link="LunaCredentials.cs" />
     <Compile Include="../../tools/atlas2/SaveChoice.cs" Link="SaveChoice.cs" />
   </ItemGroup>
 </Project>

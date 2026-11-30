@@ -13,7 +13,8 @@ internal enum LunaDockAction
 }
 
 internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
-    LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null);
+    LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null,
+    bool CanCollapse = true);
 
 internal sealed class LunaDock : Form
 {
@@ -522,12 +523,12 @@ internal sealed class LunaDockView : Control
             LunaDockMode.Answer when State.Primary == LunaDockAction.FollowUp =>
                 (LunaDockAction.Collapse, LunaDockAction.OpenText, LunaDockAction.FollowUp),
             LunaDockMode.Lesson when State.Primary == LunaDockAction.Collapse => (null, State.Secondary, State.Primary),
-            _ => (LunaDockAction.Collapse, State.Secondary, State.Primary)
+            _ => (State.CanCollapse ? LunaDockAction.Collapse : null, State.Secondary, State.Primary)
         };
         Configure(lead, actions.Left, null, emphasized: false);
         Configure(auxiliary, actions.Auxiliary, ButtonLabel(actions.Auxiliary), emphasized: false);
         Configure(extra, State.Mode == LunaDockMode.Answer && State.Primary == LunaDockAction.FollowUp &&
-            State.Secondary == LunaDockAction.Resume ? LunaDockAction.Resume : null, null, emphasized: false);
+            State.Secondary is LunaDockAction.Resume or LunaDockAction.Show ? State.Secondary : null, null, emphasized: false);
         Configure(primary, actions.Primary, State.Mode switch
         {
             LunaDockMode.Ready when State.CanUseVoice => "Zapytaj Lunę",

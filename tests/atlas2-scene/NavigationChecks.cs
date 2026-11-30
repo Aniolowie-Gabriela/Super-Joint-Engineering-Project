@@ -24,6 +24,32 @@ internal static class NavigationChecks
             "Expected progress from the country shield or the country tab.");
         Require(!LunaNavigator.HasAdvanced("tab", "shield") && !LunaNavigator.HasAdvanced("tab", "tab"),
             "A missing tab or the same tab stage must not advance navigation.");
+
+        CheckEscape();
+    }
+
+    private static void CheckEscape()
+    {
+        var escape = new GuidanceEscape();
+        const int game = 91, editor = 92;
+        Require(!escape.Handle(game, down: true, modified: false, out _), "Escape must pass through while idle.");
+        escape.Watch(game);
+        Require(!escape.Handle(editor, down: true, modified: false, out _), "Escape in the editor stays with the editor.");
+        Require(!escape.Handle(editor, down: false, modified: false, out _), "The editor receives the full key press.");
+        Require(!escape.Handle(game, down: true, modified: true, out _) &&
+            !escape.Handle(game, down: true, modified: false, out _) &&
+            !escape.Handle(game, down: false, modified: true, out _), "Alt/Ctrl Escape must pass through.");
+        Require(escape.Handle(game, down: true, modified: false, out bool cancel) && cancel, "Escape cancels once.");
+        escape.Stop();
+        Require(escape.Handle(game, down: true, modified: false, out cancel) && !cancel, "Held Escape never cancels twice.");
+        Require(escape.Handle(game, down: false, modified: true, out cancel) && !cancel, "The consumed key-up remains paired.");
+        Require(!escape.Handle(game, down: true, modified: false, out _), "A later Escape must reach EU4 again.");
+        escape.Watch(game, alreadyDown: true);
+        Require(!escape.Handle(game, down: true, modified: false, out _), "An earlier held Escape never cancels a new show.");
+        Require(!escape.Handle(game, down: false, modified: false, out _), "A release without a captured key-down passes through.");
+        Require(escape.Handle(game, down: true, modified: false, out cancel) && cancel, "Only a fresh press cancels the new show.");
+        escape.Stop();
+        Require(!escape.Handle(editor, down: false, modified: false, out _), "A focus change never consumes Escape in another app.");
     }
 
     private static void Require(bool condition, string message)

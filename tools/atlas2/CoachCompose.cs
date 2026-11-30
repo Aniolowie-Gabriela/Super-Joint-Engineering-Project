@@ -100,11 +100,11 @@ internal sealed partial class CoachForm
         if (question is null)
         {
             var point = new PointSelection(game with { CursorClient = null }, null,
-                Task.FromResult<string?>(null), navigator.InputGeneration);
+                Task.FromResult<string?>(null));
             question = new DockQuestion("", point, FromVoice: false, context);
         }
         dockError = null;
-        overlay.Hide();
+        StopGuidance();
         var edit = new DockEdit(mode, question);
         dockEdit = edit;
         if (dock.BeginEdit(mode, question.Text))
@@ -141,13 +141,8 @@ internal sealed partial class CoachForm
         if (result.Reason == LunaDockEditReason.Send && result.GameIsForeground && GameWindow.IsForeground(game) &&
             dockDraft is { } draft)
         {
-            int epoch = dockActionEpoch;
-            long generation = navigator.InputGeneration;
-            if (epoch == dockActionEpoch)
-            {
-                await SendDockQuestion(draft, generation);
-                return;
-            }
+            await SendDockQuestion(draft);
+            return;
         }
         UpdateActions();
     }
@@ -182,8 +177,8 @@ internal sealed partial class CoachForm
             ? new FollowUpContext(game, campaign, new LunaPriorAnswer(question, message, evidence))
             : null;
 
-    private async Task<bool> AnswerContextualIntent(string question, GameAnchor? game, PointSelection? point, bool speak,
-        CancellationToken token, long? generation, FollowUpContext context, FollowUpIntent intent, bool textOnly)
+    private async Task<bool> AnswerContextualIntent(string question, GameAnchor? game, bool speak,
+        CancellationToken token, FollowUpContext context, FollowUpIntent intent, bool textOnly)
     {
         PriorCampaignCheck check = await ConfirmFollowUp(context, game, intent, token);
         if (check == PriorCampaignCheck.Rejected) return false;
@@ -215,7 +210,7 @@ internal sealed partial class CoachForm
         step = step with { TextOnly = textOnly || context.Archive };
         var origin = new StepOrigin(check == PriorCampaignCheck.Verified ? context.Campaign : null);
         if (step.ShowInGame && !navigator.Paused &&
-            !await Navigate(step, game, generation ?? point?.InputGeneration, token, origin))
+            !await Navigate(step, game, token, origin))
         {
             if (ReferenceEquals(answerContext, context) && dockError is { } error)
                 dockError = error with { Recovery = LunaDockAction.Retry, Context = context };

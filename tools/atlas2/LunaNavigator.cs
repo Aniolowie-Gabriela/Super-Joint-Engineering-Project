@@ -7,8 +7,45 @@ namespace Atlas2;
 internal sealed record NavigationResult(bool Opened, RectangleF? Target, string Message)
 {
     internal GameFrame? Frame { get; init; }
-    internal long InputGeneration { get; init; }
     internal bool CampaignChanged { get; init; }
+    internal Func<CancellationToken, Task<bool>>? VerifyTarget { get; init; }
+}
+
+internal sealed class GuidanceEscape
+{
+    private nint game;
+    private nint consumedIn;
+    private bool ignoreHeld;
+
+    internal bool Active => game != 0;
+    internal bool AwaitingRelease => consumedIn != 0;
+    internal void Watch(nint window, bool alreadyDown = false)
+    {
+        game = window;
+        ignoreHeld = alreadyDown;
+    }
+    internal void Stop() => game = 0;
+
+    internal bool Handle(nint foreground, bool down, bool modified, out bool cancel)
+    {
+        cancel = false;
+        if (!down)
+        {
+            bool consume = consumedIn != 0 && consumedIn == foreground;
+            consumedIn = 0;
+            ignoreHeld = false;
+            return consume;
+        }
+        if (foreground != 0 && foreground == consumedIn) return true;
+        if (game == 0 || foreground != game || ignoreHeld || modified)
+        {
+            ignoreHeld = true;
+            return false;
+        }
+        consumedIn = foreground;
+        cancel = true;
+        return true;
+    }
 }
 
 // Used on the form thread, including the native input callbacks.
@@ -21,16 +58,22 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
     private const uint InputSink = 0x00000100;
     private const uint RemoveDevice = 0x00000001;
     private const int F9 = (int)Keys.F9;
-    private const string Interrupted = "Gracz przejął sterowanie. Luna przerwała nawigację.";
     private const string Unknown = "Luna nie potwierdziła bieżącego widoku gry.";
     private const string ChangedCampaign = "Kampania zmieniła się podczas nawigacji.";
+    private const string ViewChanged = "Widok gry zmienił się podczas nawigacji.";
+    private const int WmGuidanceEscape = 0x8000 + 0x142;
 
     private nint inputWindow;
+    private nint escapeHook;
+    private KeyboardHook? keyboardHook;
+    private readonly GuidanceEscape escape = new();
+    private bool escapePending;
     private long generation;
     private bool inputAvailable, running, disposed;
 
     internal bool Paused { get; private set; }
-    internal event Action? PlayerIntervened;
+    internal event Action? PauseRequested;
+    internal event Action? EscapeRequested;
 
     internal long InputGeneration
     {
@@ -47,11 +90,35 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
             return;
         inputWindow = formHandle;
         inputAvailable = RegisterInput(inputWindow, InputSink);
-        Invalidate();
+        ++generation;
+    }
+
+    internal bool WatchEscape(nint window)
+    {
+        if (inputWindow == 0 || disposed) return false;
+        escape.Watch(window, Pressed((int)Keys.Escape));
+        if (escapeHook != 0) return true;
+        keyboardHook ??= HandleKeyboard;
+        escapeHook = SetWindowsHookEx(13, keyboardHook, GetModuleHandle(null), 0);
+        return escapeHook != 0;
+    }
+
+    internal void StopWatchingEscape()
+    {
+        escape.Stop();
+        escapePending = false;
+        if (!escape.AwaitingRelease) ReleaseEscapeHook();
     }
 
     internal void ObserveMessage(ref Message message)
     {
+        if (message.Msg == WmGuidanceEscape && message.HWnd == inputWindow)
+        {
+            if (escapePending) EscapeRequested?.Invoke();
+            if (!escape.Active && !escape.AwaitingRelease) ReleaseEscapeHook();
+            return;
+        }
+
         // RIM_INPUT (0) identifies input delivered to foreground Atlas.
         // RIM_INPUTSINK (1) is background delivery; only the active game matters.
         if (!inputAvailable || message.Msg != WmInput || message.HWnd != inputWindow ||
@@ -64,14 +131,14 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
         if (read == uint.MaxValue || read < headerSize)
         {
             inputAvailable = false;
-            Invalidate();
+            ++generation;
             return;
         }
         if (packet.Header.Type == 0 && read >= headerSize + 24)
         {
-            // Five button-down flags and both wheel directions. Motion alone leaves the action alone.
+            // Buttons and wheels can change what was visible at a captured point.
             if ((packet.Data.MouseButtons & 0x0d55) != 0 && GameWindow.IsForeground())
-                Invalidate();
+                ++generation;
         }
         else if (packet.Header.Type == 1 && read >= headerSize + 16 && (packet.Data.KeyFlags & 0x01) == 0)
         {
@@ -83,74 +150,61 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
                     break;
                 case F9:
                     if (GameWindow.IsForeground())
-                        Pause();
+                        PauseRequested?.Invoke();
                     break;
                 default:
                     if (GameWindow.IsForeground())
-                        Invalidate();
+                        ++generation;
                     break;
             }
         }
     }
 
-    internal void Pause()
-    {
-        if (Paused)
-            return;
-        Paused = true;
-        Invalidate();
-    }
-
-    internal void Resume()
-    {
-        Paused = false;
-        Invalidate();
-    }
+    internal void Pause() => Paused = true;
+    internal void Resume() => Paused = false;
 
     internal async Task<NavigationResult> ShowAsync(GameFrame frame, string tab, string? selector,
-        CancellationToken token, long? expectedInputGeneration = null, LunaCampaignIdentity? expectedCampaign = null)
+        CancellationToken token, LunaCampaignIdentity? expectedCampaign = null)
     {
         if (running)
             return Failure("Luna kończy poprzednią nawigację.");
 
         running = true;
-        long startedWith = expectedInputGeneration ?? InputGeneration;
         try
         {
-            Guard(frame, startedWith, token);
+            Guard(frame, token);
+            long observedSince = InputGeneration;
             Observation view = await ObserveAsync(frame, tab, selector, token);
             Session campaign = view.Identity;
-            Guard(frame, startedWith, token);
+            Guard(frame, token);
             if (expectedCampaign is { } expected && (expected.ProcessId != frame.ProcessId ||
                 expected.Started != (ulong)campaign.StartedMs || expected.Session != (ulong)campaign.Number))
                 return Failure(ChangedCampaign) with { CampaignChanged = true };
             if (!MatchesProcess(frame.ProcessId, campaign.StartedMs))
                 return Failure("Odczyt gry dotyczy innego uruchomienia EU4.");
 
-            if (view.Stage == "shield")
-                view = await AdvanceAsync(view, frame, tab, selector, campaign, startedWith, token);
+            if (view.Stage is "shield" or "tab")
+                (view, observedSince) = await AdvanceAsync(view, frame, tab, selector, observedSince, token);
             if (view.Stage == "tab")
-                view = await AdvanceAsync(view, frame, tab, selector, campaign, startedWith, token);
+                (view, _) = await AdvanceAsync(view, frame, tab, selector, observedSince, token);
             if (view.Stage != "opened")
                 return Failure(Unknown);
 
             if (view.Rect is not RectangleF target)
                 return Failure("Zakładka jest otwarta. Luna nie ma położenia wskazanego elementu.");
-            Guard(frame, startedWith, token);
-            GameFrame current = GameWindow.Capture();
-            Guard(frame, startedWith, token);
-            if (current.Window != frame.Window || current.ProcessId != frame.ProcessId ||
-                current.ClientBounds != frame.ClientBounds || !GameWindow.TryMapTarget(current, target, out _))
+            Guard(frame, token);
+            if (!GameWindow.TryMapTarget(frame, target, out _))
                 return Failure(Unknown);
             Observation confirmed = await ObserveAsync(frame, tab, selector, token);
-            Guard(frame, startedWith, token);
+            Guard(frame, token);
             if (confirmed.Identity != campaign) return Failure(ChangedCampaign) with { CampaignChanged = true };
-            if (confirmed != view || !GameWindow.IsCurrent(current))
+            if (confirmed != view || !CanVerify(frame, confirmed))
                 return Failure("Widok gry zmienił się przed pokazaniem wskazówki.");
             return new NavigationResult(true, target, "Luna odnalazła wskazane miejsce w grze.")
             {
-                Frame = current,
-                InputGeneration = startedWith
+                Frame = frame,
+                VerifyTarget = async verificationToken => CanVerify(frame, confirmed) &&
+                    await ObserveAsync(frame, tab, selector, verificationToken) == confirmed && CanVerify(frame, confirmed)
             };
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException)
@@ -161,8 +215,6 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
                 return Failure("Nawigacja została przerwana. Sprawdź widok gry.");
             if (Paused)
                 return Failure("Nawigacja jest wstrzymana.");
-            if (InputGeneration != startedWith)
-                return Failure(Interrupted);
             if (error is CampaignChangedException)
                 return Failure(ChangedCampaign) with { CampaignChanged = true };
             return Failure(error is InvalidOperationException ? error.Message :
@@ -175,9 +227,8 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
     }
 
     internal bool CanRender(NavigationResult result) =>
-        result.Opened && result.Frame is GameFrame frame && !disposed &&
-        result.InputGeneration == InputGeneration && inputAvailable && !Paused &&
-        GameWindow.IsCurrent(frame) && !AnyPlayerButtonDown();
+        result.Opened && result.Frame is GameFrame frame && !disposed && !Paused &&
+        !escapePending && GameWindow.IsCurrent(frame);
 
     private static NavigationResult Failure(string message) => new(false, null, message);
 
@@ -188,31 +239,63 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
         disposed = true;
         if (inputWindow != 0)
             RegisterInput(0, RemoveDevice);
+        StopWatchingEscape();
+        ReleaseEscapeHook();
         inputAvailable = false;
         inputWindow = 0;
         ++generation;
     }
 
-    private async Task<Observation> AdvanceAsync(Observation before, GameFrame frame, string tab, string? selector,
-        Session identity, long startedWith, CancellationToken token)
+    private async Task<(Observation View, long ObservedSince)> AdvanceAsync(Observation before, GameFrame frame,
+        string tab, string? selector, long observedSince, CancellationToken token)
     {
-        Guard(frame, startedWith, token);
-        SendNavigationKey(frame, before, startedWith, token);
+        long waitingSince = Environment.TickCount64;
+        while (true)
+        {
+            Guard(frame, token);
+            long latest = InputGeneration;
+            int key = NavigationKey(frame, before, out nint down, out nint up);
+            bool keyHeld = BlocksShortcut(key);
+            if (!keyHeld && latest == observedSince)
+            {
+                SendNavigationKey(frame, before, key, down, up);
+                break;
+            }
+            if (keyHeld)
+            {
+                if (Environment.TickCount64 - waitingSince >= 450)
+                    throw new InvalidOperationException("Puść klawisz skrótu, Ctrl, Alt lub Shift i pokaż miejsce ponownie.");
+                await Task.Delay(35, token);
+                // The release itself need not generate a keyboard make event.
+                observedSince = -1;
+                continue;
+            }
+            Observation refreshed = await ObserveAsync(frame, tab, selector, token);
+            Guard(frame, token);
+            if (refreshed.Identity != before.Identity) throw new CampaignChangedException();
+            if (refreshed.Thread != before.Thread) throw new InvalidOperationException(ViewChanged);
+            if (refreshed.Stage == "opened") return (refreshed, latest);
+            if (refreshed != before) throw new InvalidOperationException(ViewChanged);
+            // A stable probe brackets the view. Continued mouse activity alone
+            // need not force another read of the same verified context.
+            observedSince = InputGeneration;
+        }
         long sent = Environment.TickCount64;
         // EU4's country view animates for 300 ms. Never send a key twice
         // just because a postcondition is late or the read becomes uncertain.
         await Task.Delay(350, token);
         do
         {
-            Guard(frame, startedWith, token);
+            Guard(frame, token);
+            long latest = InputGeneration;
             Observation after = await ObserveAsync(frame, tab, selector, token);
-            Guard(frame, startedWith, token);
-            if (after.Identity != identity)
+            Guard(frame, token);
+            if (after.Identity != before.Identity)
                 throw new CampaignChangedException();
             if (after.Thread != before.Thread)
                 throw new InvalidOperationException("Okno gry zmieniło się podczas nawigacji.");
             if (HasAdvanced(before.Stage, after.Stage))
-                return after;
+                return (after, latest);
             if (after.Stage != before.Stage || after.Key != before.Key)
                 break;
             await Task.Delay(75, token);
@@ -227,6 +310,7 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
             ? new { tab, expected_pid = frame.ProcessId }
             : new { tab, expected_pid = frame.ProcessId, selector };
         JsonElement reply = await bridge.CallAsync("eu4_luna_navigation_probe", arguments, token);
+        if (StringAt(reply, "error_code") == "session_changed") throw new CampaignChangedException();
         if (StringAt(reply, "error") is string error && !string.IsNullOrWhiteSpace(error))
             throw new InvalidOperationException(error);
         string? stage = StringAt(reply, "stage");
@@ -244,33 +328,48 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
 
         string? key = StringAt(reply, "key");
         string? panel = StringAt(reply, "panel");
+        string? widget = StringAt(reply, "target_path");
+        string? context = StringAt(reply, "source_context");
         RectangleF? rect = ReadRect(At(reply, "rect"), bounds.Size);
-        if (rect is null || (stage == "opened" ? string.IsNullOrEmpty(panel) : !IsSupportedKey(key)))
+        if (rect is null || (stage == "opened" ? string.IsNullOrEmpty(panel) || string.IsNullOrEmpty(widget) :
+            !IsSupportedKey(key) || string.IsNullOrEmpty(context)))
             throw new InvalidOperationException(Unknown);
-        return new Observation(stage, key, panel, rect, new Session(processStart, session), (uint)thread);
+        return new Observation(stage, key, panel, widget, context, rect, new Session(processStart, session), (uint)thread);
     }
 
-    private void Guard(GameFrame frame, long startedWith, CancellationToken token)
+    private bool CanVerify(GameFrame frame, Observation view) => !disposed && !Paused &&
+        GameWindow.IsCurrent(frame) && GetWindowThreadProcessId(frame.Window, out _) == view.Thread;
+
+    private void Guard(GameFrame frame, CancellationToken token)
     {
+        DrainPendingInput();
+        if (escapePending) EscapeRequested?.Invoke();
         token.ThrowIfCancellationRequested();
-        if (InputGeneration != startedWith)
-            throw new InvalidOperationException(Interrupted);
-        if (Pressed(F9))
-            Pause();
         if (Paused)
             throw new InvalidOperationException("Nawigacja jest wstrzymana.");
-        if (!inputAvailable)
-            throw new InvalidOperationException("Luna nie może sprawdzić wejścia gracza. Otwórz zakładkę ręcznie.");
         if (!GameWindow.IsCurrent(frame))
             throw new InvalidOperationException("Wróć do okna EU4 i powtórz prośbę.");
-        if (AnyPlayerButtonDown())
-            throw new InvalidOperationException("Puść klawisze i przyciski myszy przed nawigacją.");
     }
 
-    private void Invalidate()
+    private nint HandleKeyboard(int code, nint wParam, nint lParam)
     {
-        ++generation;
-        PlayerIntervened?.Invoke();
+        if (code < 0 || Marshal.ReadInt32(lParam) != (int)Keys.Escape)
+            return CallNextHookEx(0, code, wParam, lParam);
+
+        bool waitingForRelease = escape.AwaitingRelease;
+        bool modified = (Marshal.ReadInt32(lParam, 8) & 0x20) != 0 || HasKeyboardModifier(); // LLKHF_ALTDOWN
+        bool consume = escape.Handle(GetForegroundWindow(), (int)wParam is 0x0100 or 0x0104, modified, out bool cancel);
+        if (cancel) escapePending = true;
+        if (cancel || (waitingForRelease && !escape.AwaitingRelease && !escape.Active))
+            PostMessage(inputWindow, WmGuidanceEscape, 0, 0);
+        return consume ? 1 : CallNextHookEx(0, code, wParam, lParam);
+    }
+
+    private void ReleaseEscapeHook()
+    {
+        if (escapeHook == 0) return;
+        UnhookWindowsHookEx(escapeHook);
+        escapeHook = 0;
     }
 
     private void DrainPendingInput()
@@ -283,8 +382,10 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
             DispatchMessage(ref message);
     }
 
-    private void SendNavigationKey(GameFrame frame, Observation next, long startedWith, CancellationToken token)
+    private int NavigationKey(GameFrame frame, Observation next, out nint down, out nint up)
     {
+        if (!inputAvailable)
+            throw new InvalidOperationException("Luna nie może sprawdzić klawiszy. Otwórz zakładkę ręcznie.");
         if (GetWindowThreadProcessId(frame.Window, out uint pid) != next.Thread || pid != frame.ProcessId ||
             !IsWindowEnabled(frame.Window))
             throw new InvalidOperationException(Unknown);
@@ -297,12 +398,14 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
         nint layout = GetKeyboardLayout(next.Thread);
         int key = next.Key == "f1" ? (int)Keys.F1 : VkKeyScanEx(next.Key![0], layout);
         uint scan = key is > 0 and <= 0xff ? MapVirtualKeyEx((uint)key, 4, layout) : 0;
-        if (!TryKeyParameters(scan, out nint down, out nint up))
+        if (!TryKeyParameters(scan, out down, out up))
             throw new InvalidOperationException("Układ klawiatury nie udostępnia skrótu tej zakładki.");
-        Guard(frame, startedWith, token);
-        if (Pressed(key))
-            throw new InvalidOperationException(Interrupted);
+        return key;
+    }
 
+    private static void SendNavigationKey(GameFrame frame, Observation next, int key, nint down, nint up)
+    {
+        if (!GameWindow.IsCurrent(frame) || BlocksShortcut(key)) throw new InvalidOperationException(ViewChanged);
         bool pressed = SendMessageTimeout(frame.Window, WmKeyDown, (nint)key, down, 0x23, 250, out _) != 0;
         // Balance the same key and same HWND even if the first message timed
         // out. A failed send is uncertain and must never be followed by a retry.
@@ -356,9 +459,10 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
         key is { Length: 1 } && "0123456789,.'k".Contains(key[0]);
 
     private static bool Pressed(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
-    private static bool AnyPlayerButtonDown() => Pressed(1) || Pressed(2) || Pressed(4) ||
-        Pressed(5) || Pressed(6) || Pressed(0x10) || Pressed(0x11) || Pressed(0x12) ||
-        Pressed(0x5b) || Pressed(0x5c) || Pressed(F9);
+    private static bool BlocksShortcut(int key) => Pressed(key) || Pressed(F9) || HasKeyboardModifier();
+    private static bool HasKeyboardModifier() => Pressed((int)Keys.ShiftKey) ||
+        Pressed((int)Keys.ControlKey) || Pressed((int)Keys.Menu) ||
+        Pressed((int)Keys.LWin) || Pressed((int)Keys.RWin);
 
     internal static RectangleF? ReadRect(JsonElement rect, Size size)
     {
@@ -380,7 +484,8 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
 
     private sealed record Session(long StartedMs, long Number);
     private sealed class CampaignChangedException : InvalidOperationException;
-    private sealed record Observation(string Stage, string? Key, string? Panel, RectangleF? Rect, Session Identity, uint Thread);
+    private sealed record Observation(string Stage, string? Key, string? Panel, string? Widget, string? SourceContext,
+        RectangleF? Rect, Session Identity, uint Thread);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct InputDevice(ushort Page, ushort Usage, uint Flags, nint Target);
@@ -422,6 +527,15 @@ internal sealed class LunaNavigator(CampaignBridge bridge) : IDisposable
     [DllImport("user32.dll", EntryPoint = "DispatchMessageW")]
     private static extern nint DispatchMessage(ref NativeMessage message);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    private delegate nint KeyboardHook(int code, nint wParam, nint lParam);
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW")]
+    private static extern nint SetWindowsHookEx(int hookType, KeyboardHook callback, nint module, uint thread);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
+    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessage(nint window, int message, nint wParam, nint lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);

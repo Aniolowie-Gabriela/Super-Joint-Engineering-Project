@@ -7,50 +7,50 @@ namespace Atlas2;
 
 internal sealed class Overlay : IDisposable
 {
-    private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan SceneCheckInterval = TimeSpan.FromMilliseconds(550);
-    private static readonly TimeSpan LessonSceneCheckInterval = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan TargetCheckInterval = TimeSpan.FromMilliseconds(1500);
     private readonly BorderWindow window = new();
     private readonly UiTimer timer = new() { Interval = 80 };
     private GameFrame? currentFrame;
-    private RectangleF currentTarget;
     private Rectangle screenBounds;
-    private long shownAt;
-    private long lastSceneCheck;
-    private Task<bool>? sceneCheck;
-    private bool keepVisible;
+    private long lastTargetCheck;
+    private Task<bool>? targetCheck;
+    private Func<CancellationToken, Task<bool>>? verifyCampaignOrWidget;
+    private CancellationTokenSource? targetLifetime;
+    private RectangleF? sceneTarget;
     private bool disposed;
 
     public Overlay() => timer.Tick += CheckVisibility;
     public event Action? TargetHidden;
 
-    public bool Show(GameFrame frame, RectangleF target, Func<bool>? canShow = null, bool keepVisible = false)
+    public bool Show(GameFrame frame, RectangleF target, Func<bool> canShow,
+        Func<CancellationToken, Task<bool>> verifyCampaignOrWidget, bool verifyScene)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         Hide();
-        if (canShow?.Invoke() == false || !GameWindow.TryMapTarget(frame, target, out Rectangle targetBounds))
+        if (!canShow() || !GameWindow.TryMapTarget(frame, target, out Rectangle targetBounds))
             return false;
 
         Rectangle bounds = window.PlacePointer(frame, targetBounds);
-        if (!GameWindow.IsCurrent(frame, target) || !IsUncovered(frame.Window, bounds))
+        if (verifyScene && !GameWindow.IsCurrent(frame, target) || !IsUncovered(frame.Window, bounds))
             return false;
 
         // Check focus again after the frame comparison and the Z-order check.
-        if (!GameWindow.IsCurrent(frame) || canShow?.Invoke() == false)
+        if (!GameWindow.IsCurrent(frame) || !canShow())
             return false;
 
-        currentFrame = frame;
-        currentTarget = target;
-        this.keepVisible = keepVisible;
         screenBounds = bounds;
         window.Bounds = bounds;
         window.Show();
-        if (!window.Visible || window.Bounds != bounds || !GameWindow.IsCurrent(frame))
+        if (!window.Visible || window.Bounds != bounds || !GameWindow.IsCurrent(frame) || !canShow())
         {
             Hide();
             return false;
         }
-        shownAt = lastSceneCheck = Stopwatch.GetTimestamp();
+        currentFrame = frame;
+        sceneTarget = verifyScene ? target : null;
+        this.verifyCampaignOrWidget = verifyCampaignOrWidget;
+        targetLifetime = new CancellationTokenSource();
+        lastTargetCheck = Stopwatch.GetTimestamp();
         timer.Start();
         return true;
     }
@@ -60,23 +60,26 @@ internal sealed class Overlay : IDisposable
         bool hadTarget = currentFrame is not null;
         timer.Stop();
         currentFrame = null;
-        sceneCheck = null;
+        targetCheck = null;
+        targetLifetime?.Cancel();
+        targetLifetime?.Dispose();
+        targetLifetime = null;
+        verifyCampaignOrWidget = null;
         window.Hide();
         if (hadTarget) TargetHidden?.Invoke();
     }
 
     private void CheckVisibility(object? sender, EventArgs args)
     {
-        if (currentFrame is not { } frame || (!keepVisible && Stopwatch.GetElapsedTime(shownAt) >= Lifetime) ||
-            !GameWindow.IsCurrent(frame) || !IsUncovered(frame.Window, screenBounds))
+        if (currentFrame is not { } frame || !GameWindow.IsCurrent(frame) || !IsUncovered(frame.Window, screenBounds))
         {
             Hide();
             return;
         }
 
-        if (sceneCheck is { IsCompleted: true } completed)
+        if (targetCheck is { IsCompleted: true } completed)
         {
-            sceneCheck = null;
+            targetCheck = null;
             if (!completed.IsCompletedSuccessfully || !completed.Result)
             {
                 _ = completed.Exception;
@@ -85,22 +88,24 @@ internal sealed class Overlay : IDisposable
             }
         }
 
-        TimeSpan checkInterval = keepVisible ? LessonSceneCheckInterval : SceneCheckInterval;
-        if (sceneCheck is null && Stopwatch.GetElapsedTime(lastSceneCheck) >= checkInterval)
+        if (targetCheck is null && Stopwatch.GetElapsedTime(lastTargetCheck) >= TargetCheckInterval)
         {
-            lastSceneCheck = Stopwatch.GetTimestamp();
-            RectangleF target = currentTarget;
-            sceneCheck = Task.Run(() => CheckScene(frame, target));
+            lastTargetCheck = Stopwatch.GetTimestamp();
+            targetCheck = CheckTarget(frame, sceneTarget, verifyCampaignOrWidget!, targetLifetime!.Token);
         }
     }
 
-    private static bool CheckScene(GameFrame frame, RectangleF target)
+    private static async Task<bool> CheckTarget(GameFrame frame, RectangleF? target,
+        Func<CancellationToken, Task<bool>> verifyCampaignOrWidget, CancellationToken token)
     {
         try
         {
-            return GameWindow.IsCurrent(frame, target);
+            if (target is { } region && !await Task.Run(() => GameWindow.IsCurrent(frame, region), token))
+                return false;
+            return !token.IsCancellationRequested && await verifyCampaignOrWidget(token);
         }
-        catch (ExternalException)
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException or
+            ExternalException or OperationCanceledException)
         {
             return false;
         }

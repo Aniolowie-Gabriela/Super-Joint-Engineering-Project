@@ -37,6 +37,7 @@ _HUD = {
     "buildcolony", "merchant", "unit", "mp_playerlist", "disabled_alert", "header",
 )} | _MAP_MARKERS
 _TRANSPARENT = {"menubar", "countryview", "buttonmenuwindow"}
+_TOOLTIPS = {"tooltip", "tooltiplayer"}
 _MODALS = {"menu", "menu_panel", "menu_load", "menu_save", "menu_unsync",
            "defaultconfirm", "console", "console_window", "chat_window"}
 _MODAL_SUFFIX = ("dialog", "dialogue", "popup", "modal", "dialog_window", "popup_window", "modal_window")
@@ -157,7 +158,7 @@ class _Probe:
             _refuse("editbox_open", "Zamknij pole wpisywania w grze i spróbuj ponownie.")
         return {path for path, widget in roots.items()
                 if widget.get("type") not in ("text", "icon")
-                and _root_name(path) not in _MAP_MARKERS | {"tooltip", "tooltiplayer"}}
+                and _root_name(path) not in _MAP_MARKERS | _TOOLTIPS}
 
     def _rect(self, item, window):
         rect = _bounds(item)
@@ -200,7 +201,7 @@ class _Probe:
             tab_path = "countryview/countryview_tabs/tab_" + name
             if panel in current_panels:
                 tab_rect = await self._button(tab_path, sprite, window) if selector is None else None
-                result = await self._opened(panel, selector, tab_rect, roots, window)
+                result = await self._opened(panel, selector, tab_rect, roots, window, tab_path)
             else:
                 context = await self._key_context(roots)
                 if current_panels:
@@ -214,6 +215,7 @@ class _Probe:
                     _refuse("unknown_context", "Gra przełącza widok. Spróbuj ponownie za chwilę.")
                 if context != await self._key_context(await self._roots()):
                     _refuse("unknown_context", "Widok gry zmienił się przed wysłaniem skrótu.")
+                result["source_context"] = "\n".join(sorted(context))
 
         if window != await self._window():
             _refuse("window_changed", "Okno gry zmieniło się podczas odczytu.")
@@ -222,7 +224,7 @@ class _Probe:
         return {**result, "tab": tab, "window": window,
                 "identity": {"pid": pid, "process_start_ms": start, "session": session}}
 
-    async def _opened(self, panel, selector, rect, roots, window):
+    async def _opened(self, panel, selector, rect, roots, window, target_path=None):
         if selector is not None:
             if expense := EXPENSE_TARGETS.get(selector):
                 found = await read_expense_widget(self._read, expense)
@@ -234,17 +236,19 @@ class _Probe:
                 widget = await self._find(selector)
             if widget is None or not widget["path"].startswith(panel + "/"):
                 _refuse("widget_not_visible", "Zakładka jest otwarta. Wskazany element jest teraz niewidoczny.")
+            target_path = widget["path"]
             rect = self._rect(widget, window)
         # Tongs exposes effective widget visibility and rectangles, with no
         # documented z-order. A foreign window intersecting the target makes
         # reliable pointing impossible even when ui_find reports visible.
         for path, root in roots.items():
-            if path == panel or _root_name(path) in _MAP_MARKERS | _TRANSPARENT:
+            # Hover tooltips are temporary and do not change the underlying widget.
+            if path == panel or _root_name(path) in _MAP_MARKERS | _TRANSPARENT | _TOOLTIPS:
                 continue
             bounds = _bounds(root)
             if bounds is None or _overlap(rect, bounds):
                 _refuse("widget_covered", "Inny element gry może zasłaniać miejsce, które Luna chce pokazać.")
-        return {"stage": "opened", "panel": panel, "rect": rect}
+        return {"stage": "opened", "panel": panel, "target_path": target_path, "rect": rect}
 
 
 class _UnrecognizedView(GameInputError):

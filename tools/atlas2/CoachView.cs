@@ -43,9 +43,16 @@ internal sealed partial class CoachForm
     private readonly Button resume = ActionButton("Wróć do lekcji");
     private readonly Button next = ActionButton("Pokaż następny krok");
     private readonly Button previous = ActionButton("Wstecz");
-    private readonly Button onlineToggle = ActionButton("Włącz usługi OpenAI");
+    private readonly Button turnOffOpenAi = ActionButton("Wyłącz OpenAI");
+    private readonly Button saveOpenAiKey = ActionButton("Zapisz klucz i włącz OpenAI", primary: true);
+    private readonly Button useAvailableKey = ActionButton("Włącz z kluczem systemowym");
+    private readonly Button changeOpenAiKey = ActionButton("Zmień klucz");
+    private readonly Label onlineSource = Caption("");
+    private readonly Button conversation = ActionButton("Rozmowa");
+    private readonly TableLayoutPanel conversationPanel = Stack(1);
     private readonly Button onlineSettings = ActionButton("Głos i OpenAI");
     private readonly TableLayoutPanel onlinePanel = Stack(1);
+    private bool onlineSettingsOpen, editingOnlineKey;
     private readonly FlowLayoutPanel lessonActions = Inline();
     private readonly System.Windows.Forms.Timer replyTransition = new() { Interval = 16 };
     private long replyChangedAt;
@@ -88,7 +95,6 @@ internal sealed partial class CoachForm
 
         var tabs = Inline();
         tabs.Margin = new Padding(0, 0, 0, 8);
-        var conversation = ActionButton("Rozmowa");
         conversation.AccessibleRole = onlineSettings.AccessibleRole = AccessibleRole.PageTab;
         StyleTab(conversation, selected: true);
         StyleTab(onlineSettings, selected: false);
@@ -100,7 +106,6 @@ internal sealed partial class CoachForm
         status.TextChanged += (_, _) => UpdateStatusVisibility();
         AddRow(main, status);
 
-        var conversationPanel = Stack(1);
         conversationPanel.Dock = DockStyle.Fill;
         var content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         content.Controls.Add(conversationPanel);
@@ -224,27 +229,25 @@ internal sealed partial class CoachForm
         onlinePanel.Padding = new Padding(15, 12, 15, 13);
         onlinePanel.BackColor = Surface;
         onlinePanel.Paint += PaintCardOutline;
-        var onlineHeading = Caption("Głos w grze");
+        var onlineHeading = Caption("Głos i rozmowa przez OpenAI");
         onlineHeading.ForeColor = Gold;
         onlineHeading.Font = new Font("Segoe UI Semibold", 12);
         onlineHeading.Margin = new Padding(0, 0, 0, 7);
         AddRow(onlinePanel, onlineHeading);
         var consent = Caption(
-            "Gdy nagrywasz, dźwięk trafia na bieżąco do OpenAI. Przy pytaniu online Luna może wysłać tekst, widok gry i wskazane miejsce. " +
-            "Przy dopytaniu może też dołączyć poprzednie pytanie z odpowiedzią. Bez klucza możesz pisać pytania lokalnie.");
+            "Do OpenAI trafia dźwięk podczas nagrania. Przy pytaniu online Luna może wysłać też tekst, widok gry oraz poprzednie pytanie i odpowiedź.");
         consent.Margin = new Padding(0, 0, 0, 13);
         AddRow(onlinePanel, consent);
         keyBox.PlaceholderText = "Klucz OpenAI";
         keyBox.UseSystemPasswordChar = true;
-        keyBox.Text = Environment.GetEnvironmentVariable("OPENAI_API_KEY") ?? "";
-        keyBox.Margin = new Padding(0, 0, 10, 0);
-        var credentials = Stack(2);
-        credentials.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        credentials.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        keyBox.Margin = new Padding(0, 0, 0, 7);
         keyBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        credentials.Controls.Add(keyBox, 0, 0);
-        credentials.Controls.Add(onlineToggle, 1, 0);
-        AddRow(onlinePanel, credentials);
+        onlineSource.Margin = new Padding(0, 0, 0, 8);
+        AddRow(onlinePanel, onlineSource);
+        AddRow(onlinePanel, keyBox);
+        var onlineActions = Inline();
+        onlineActions.Controls.AddRange([saveOpenAiKey, useAvailableKey, changeOpenAiKey, turnOffOpenAi]);
+        AddRow(onlinePanel, onlineActions);
         content.Controls.Add(onlinePanel);
         onlinePanel.Visible = false;
 
@@ -257,27 +260,28 @@ internal sealed partial class CoachForm
             LimitWidth(lessonProgressLabel, width - card.Padding.Horizontal);
             LimitWidth(source, width - card.Padding.Horizontal);
             LimitWidth(consent, width - onlinePanel.Padding.Horizontal);
-        };
-        onlinePanel.VisibleChanged += (_, _) =>
-        {
-            if (!Visible) return;
-            bool settingsOpen = onlinePanel.Visible;
-            conversationPanel.Visible = !settingsOpen;
-            StyleTab(conversation, !settingsOpen);
-            StyleTab(onlineSettings, settingsOpen);
-            AcceptButton = settingsOpen ? null : ask;
+            LimitWidth(onlineSource, width - onlinePanel.Padding.Horizontal);
         };
         conversation.Click += (_, _) =>
         {
-            onlinePanel.Visible = false;
+            SetOnlineSettingsOpen(false);
             questionBox.Focus();
         };
         onlineSettings.Click += (_, _) =>
         {
-            onlinePanel.Visible = true;
-            if (keyBox.Enabled) keyBox.Focus();
+            SetOnlineSettingsOpen(true);
+            FocusOnlineSettings();
         };
-        onlineToggle.Click += (_, _) => ToggleOnline();
+        changeOpenAiKey.Click += (_, _) =>
+        {
+            editingOnlineKey = true;
+            UpdateOnlineSettings();
+            keyBox.Focus();
+        };
+        keyBox.TextChanged += (_, _) => saveOpenAiKey.Enabled = keyBox.TextLength > 0;
+        saveOpenAiKey.Click += (_, _) => SaveOnlineKey();
+        useAvailableKey.Click += (_, _) => UseAvailableKey();
+        turnOffOpenAi.Click += (_, _) => DisableOnline();
         ask.Click += async (_, _) => await SubmitText();
         questionBox.TextChanged += (_, _) => UpdateActions();
         showInGame.Click += async (_, _) => await ShowCurrentStep();
@@ -366,6 +370,65 @@ internal sealed partial class CoachForm
         button.ForeColor = primary ? Background : Ink;
         button.FlatAppearance.BorderColor = primary ? Gold : Outline;
         button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(248, 208, 146) : Outline;
+    }
+
+    private void UpdateOnlineSettings()
+    {
+        bool active = luna is not null;
+        bool saved = savedCredential is not null;
+        onlineSource.Text = (active, saved) switch
+        {
+            (true, true) => "OpenAI włączone kluczem zapisanym na tym koncie Windows.",
+            (true, false) => "OpenAI włączone kluczem z ustawień systemu.",
+            (false, true) => "Klucz zapisany w Windows. OpenAI jest wyłączone.",
+            _ => ""
+        };
+        onlineSource.Visible = onlineSource.Text.Length > 0;
+        changeOpenAiKey.Visible = active && !editingOnlineKey;
+        keyBox.Visible = saveOpenAiKey.Visible = !active || editingOnlineKey;
+        keyBox.PlaceholderText = keyBox.AccessibleName = active || saved ? "Nowy klucz OpenAI" : "Klucz OpenAI";
+        saveOpenAiKey.Text = active ? "Zapisz nowy klucz" : "Zapisz klucz i włącz OpenAI";
+        saveOpenAiKey.Enabled = keyBox.TextLength > 0;
+        useAvailableKey.Visible = !active && (saved || environmentKey is not null);
+        useAvailableKey.Text = saved ? "Włącz zapisanym kluczem" : "Włącz z kluczem systemowym";
+        turnOffOpenAi.Visible = active || saved;
+        turnOffOpenAi.Text = (active, saved) switch
+        {
+            (true, true) => "Wyłącz OpenAI i usuń klucz",
+            (false, true) => "Usuń zapisany klucz",
+            _ => "Wyłącz OpenAI"
+        };
+    }
+
+    private void SetOnlineSettingsOpen(bool open)
+    {
+        if (onlineSettingsOpen == open) return;
+        onlineSettingsOpen = open;
+        if (!open)
+        {
+            editingOnlineKey = false;
+            ClearKeyInput();
+            UpdateOnlineSettings();
+        }
+
+        onlinePanel.Visible = open;
+        conversationPanel.Visible = !open;
+        StyleTab(conversation, !open);
+        StyleTab(onlineSettings, open);
+        AcceptButton = open ? null : ask;
+    }
+
+    private void FocusOnlineSettings()
+    {
+        if (changeOpenAiKey.Visible) changeOpenAiKey.Focus();
+        else if (useAvailableKey.Visible && savedCredential is null) useAvailableKey.Focus();
+        else keyBox.Focus();
+    }
+
+    private void ClearKeyInput()
+    {
+        keyBox.Clear();
+        if (keyBox.IsHandleCreated) keyBox.ClearUndo();
     }
 
     private static void StyleTab(Button button, bool selected)

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Net.Http;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -22,6 +23,9 @@ internal sealed partial class CoachForm : Form
     private readonly CancellationTokenSource lifetime = new();
     private readonly HashSet<int> registeredShortcuts = [];
     private readonly HashSet<int> unavailableShortcuts = [];
+    private readonly ILunaCredentialStore credentialStore;
+    private readonly string? environmentKey;
+    private LunaCredential? savedCredential;
     private LunaClient? luna;
     private CancellationTokenSource? turn;
     private PointSelection? draftSelection;
@@ -32,24 +36,41 @@ internal sealed partial class CoachForm : Form
     private GameAnchor? speakingGame;
     private LessonStep? answerStep;
     private PointerAdvice? pointerAdvice;
-    private bool showingStep, closed;
+    private bool closed;
+    private GameAnchor? guidanceGame;
+    private CancellationTokenSource? guidanceSearch;
+    private bool escapeCancelsGuidance;
+    private (GameAnchor Game, string Text)? guidanceNotice;
 
-    private sealed record PointSelection(GameAnchor Game, GameFrame? Frame, Task<string?> Identity, long InputGeneration,
+    private sealed record PointSelection(GameAnchor Game, GameFrame? Frame, Task<string?> Identity,
         LunaCampaignIdentity? PinnedCampaign = null);
-    private sealed record PointerAdvice(GameFrame Frame, RectangleF Target, GameAnchor Game, long InputGeneration,
-        LunaCampaignIdentity Campaign);
+    private sealed record PointerAdvice(GameFrame Frame, RectangleF Target, GameAnchor Game, LunaCampaignIdentity Campaign);
     private sealed record CampaignSample(GameAnchor Game, long InputGeneration, LunaCampaignIdentity Identity);
     private CampaignSample? campaignBeforeCapture;
 
-    internal CoachForm()
+    internal CoachForm() : this(new LunaCredentialStore(), TakeEnvironmentKey()) { }
+
+    private static string? TakeEnvironmentKey()
     {
+        const string name = "OPENAI_API_KEY";
+        string? key = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Process);
+        Environment.SetEnvironmentVariable(name, null, EnvironmentVariableTarget.Process);
+        return key?.Trim();
+    }
+
+    internal CoachForm(ILunaCredentialStore credentialStore, string? environmentKey)
+    {
+        this.credentialStore = credentialStore;
+        this.environmentKey = LunaCredentialStore.IsValidKey(environmentKey) ? environmentKey : null;
         navigator = new LunaNavigator(bridge);
-        navigator.PlayerIntervened += OnPlayerIntervened;
+        navigator.PauseRequested += () => { if (!closed && !navigator.Paused) Pause(); };
+        navigator.EscapeRequested += CancelGuidance;
         dock.ActionRequested += OnDockActionRequested;
         dock.GameFocusLost += OnDockGameFocusLost;
         dock.EditCompleted += OnDockEditCompleted;
-        overlay.TargetHidden += () => dock.AvoidTarget(null);
+        overlay.TargetHidden += OnTargetHidden;
         BuildView();
+        LoadOnlineCredential();
         UpdateActions();
         watch.Tick += (_, _) => Poll();
     }
@@ -87,7 +108,7 @@ internal sealed partial class CoachForm : Form
                     StartDictation(ShortcutPoint(voiceGame), fromHotkey: true);
                     return;
                 case PauseHotkey when GameWindow.IsForeground() || GameWindow.HasForeground(Handle):
-                    Pause();
+                    if (navigator is { Paused: false }) Pause();
                     return;
             }
         }
@@ -121,9 +142,9 @@ internal sealed partial class CoachForm : Form
                 Report("Pytanie przerwane. Możesz spróbować ponownie.");
                 return true;
             }
-            if (onlinePanel.Visible)
+            if (onlineSettingsOpen)
             {
-                onlinePanel.Visible = false;
+                SetOnlineSettingsOpen(false);
                 onlineSettings.Focus();
                 return true;
             }
@@ -148,7 +169,8 @@ internal sealed partial class CoachForm : Form
         PollDock(foreground);
         PollDictation(dictation is { FromHotkey: true } && IsVoiceKeyDown(), Environment.TickCount64);
 
-        if (turn is not null && !CanContinue(turnGame))
+        if (turn is not null && !CanContinue(turnGame) &&
+            !(guidanceNotice is { } notice && SameGame(notice.Game, turnGame)))
         {
             GameAnchor? game = turnGame;
             CancelTurn();
@@ -195,7 +217,7 @@ internal sealed partial class CoachForm : Form
         RememberDockGame(game);
         if (dockTurn) CancelTurn();
         else DiscardDictation();
-        overlay.Hide();
+        StopGuidance();
         dock.HideImmediately();
         conversationGame = game;
         if (dockDraft is { } draft && SameGame(draft.Point.Game, game))
@@ -215,6 +237,7 @@ internal sealed partial class CoachForm : Form
         selection.Text = "Wskazanie z chwili pytania";
         anchorControls.Visible = draftSelection?.Game.CursorClient is not null;
         if (draftSelection is { } current) _ = RefreshSelectedName(current);
+        SetOnlineSettingsOpen(voiceSettings);
         ShowConversationWindow();
         if (!voiceSettings && saveChoiceRequest is not null)
         {
@@ -222,15 +245,8 @@ internal sealed partial class CoachForm : Form
         }
         else if (voiceSettings)
         {
-            if (luna is not null) ToggleOnline();
-            onlinePanel.Visible = true;
-            Report(dockError is { Recovery: LunaDockAction.VoiceSettings } voiceError ? voiceError.Details
-                : "Włącz usługi OpenAI, aby zadawać pytania głosowo.");
-            if (keyBox.Enabled)
-            {
-                keyBox.Focus();
-                keyBox.SelectAll();
-            }
+            if (dockError is { Recovery: LunaDockAction.VoiceSettings } voiceError) Report(voiceError.Details);
+            FocusOnlineSettings();
         }
         else if (dockError is { } error && SameGame(error.Game, game))
         {
@@ -271,7 +287,7 @@ internal sealed partial class CoachForm : Form
             // Local questions still work if Windows cannot supply the image.
         }
         if (navigator.InputGeneration != generation) image = null;
-        return new PointSelection(game, image, identity, generation, campaign);
+        return new PointSelection(game, image, identity, campaign);
     }
 
     private async Task ObserveCampaignBeforeCapture(GameAnchor game, long generation)
@@ -306,36 +322,133 @@ internal sealed partial class CoachForm : Form
             selection.Text = "Wskazanie z mapy · " + name;
     }
 
-    private void ToggleOnline()
+    private void LoadOnlineCredential()
     {
-        if (luna is not null)
+        try
         {
-            CancelTurn();
-            if (registeredShortcuts.Remove(VoiceHotkey)) UnregisterHotKey(Handle, VoiceHotkey);
-            unavailableShortcuts.Remove(VoiceHotkey);
-            luna = null;
-            keyBox.Enabled = true;
-            onlineToggle.Text = "Włącz usługi OpenAI";
-            onlineSettings.Text = "Głos i OpenAI";
-            Report("Usługi OpenAI wyłączone. Nadal możesz pisać pytania.");
-            UpdateActions();
-            return;
+            savedCredential = credentialStore.Read();
+            if (savedCredential is { StartEnabled: true } saved) luna = new LunaClient(http, saved.Key);
         }
-        string apiKey = keyBox.Text.Trim();
-        if (apiKey.Length == 0 || apiKey.Any(character => character is <= ' ' or >= '\u007f'))
+        catch (Exception error) when (IsCredentialStoreError(error))
         {
-            Report("Wpisz klucz OpenAI, aby włączyć pytania głosowe.");
+            Report("Windows nie udostępnił zapisanego klucza. Możesz wpisać klucz w zakładce Głos i OpenAI.");
+        }
+        UpdateOnlineSettings();
+    }
+
+    private void SaveOnlineKey()
+    {
+        string apiKey = keyBox.Text.Trim();
+        ClearKeyInput();
+        if (!LunaCredentialStore.IsValidKey(apiKey))
+        {
+            Report("Wklej pełny klucz OpenAI bez spacji.");
             keyBox.Focus();
             return;
         }
-        luna = new LunaClient(http, apiKey);
-        keyBox.Enabled = false;
-        onlineToggle.Text = "Wyłącz usługi OpenAI";
-        onlineSettings.Text = "Głos włączony · F8";
-        onlinePanel.Visible = false;
-        Report("W grze kliknij mikrofon lub przytrzymaj F8.");
+        if (SaveCredential(new LunaCredential(apiKey, startEnabled: true),
+            "Windows nie zapisał klucza OpenAI. Wklej go ponownie i spróbuj jeszcze raz.")) EnableOnline(apiKey);
+    }
+
+    private void UseAvailableKey()
+    {
+        if (luna is not null) return;
+        if (savedCredential is { } saved)
+        {
+            if (SaveCredential(new LunaCredential(saved.Key, startEnabled: true),
+                "Windows nie zapisał ustawień OpenAI. Spróbuj ponownie.", saved.Revision)) EnableOnline(saved.Key);
+        }
+        else if (environmentKey is not null)
+        {
+            EnableOnline(environmentKey);
+        }
+    }
+
+    private bool SaveCredential(LunaCredential credential, string failure, Guid? expectedRevision = null)
+    {
+        try
+        {
+            if (!credentialStore.Save(credential, expectedRevision))
+            {
+                savedCredential = credentialStore.Read();
+                UpdateOnlineSettings();
+                Report("Zapis klucza zmienił się w innym oknie Luny. Wybierz sposób włączenia OpenAI.");
+                return false;
+            }
+            savedCredential = credential;
+            return true;
+        }
+        catch (Exception error) when (IsCredentialStoreError(error))
+        {
+            Report(failure);
+            keyBox.Focus();
+            return false;
+        }
+    }
+
+    private void EnableOnline(string key)
+    {
+        CancelTurn();
+        luna = new LunaClient(http, key);
+        if (dockError is { Recovery: LunaDockAction.VoiceSettings }) dockError = null;
+        SetOnlineSettingsOpen(false);
+        questionBox.Focus();
+        Report("OpenAI włączone. W grze kliknij mikrofon lub przytrzymaj F8.");
+        UpdateOnlineSettings();
         UpdateActions();
     }
+
+    private void DisableOnline()
+    {
+        if (luna is null && savedCredential is null) return;
+        CancelTurn();
+        DisconnectOnline();
+        try
+        {
+            savedCredential = savedCredential is { } saved && !credentialStore.Delete(saved.Revision)
+                ? credentialStore.Read() : null;
+            if (dockError is { Recovery: LunaDockAction.VoiceSettings }) dockError = null;
+            Report(savedCredential is null ? "OpenAI wyłączone. Nadal możesz pisać pytania lokalnie."
+                : "OpenAI wyłączone w tym oknie. Zapisany klucz zmienił się w innym oknie Luny.");
+        }
+        catch (Exception error) when (IsCredentialStoreError(error))
+        {
+            Report("OpenAI wyłączone w tym uruchomieniu. Windows nie usunął klucza. Spróbuj usunąć go ponownie.");
+        }
+        UpdateOnlineSettings();
+        UpdateActions();
+    }
+
+    private void DisconnectOnline()
+    {
+        luna = null;
+        if (registeredShortcuts.Remove(VoiceHotkey)) UnregisterHotKey(Handle, VoiceHotkey);
+        unavailableShortcuts.Remove(VoiceHotkey);
+    }
+
+    private string RejectOnlineKey(string details)
+    {
+        if (luna is null) return details;
+        DisconnectOnline();
+        if (savedCredential is { } saved)
+        {
+            var suspended = new LunaCredential(saved.Key, startEnabled: false);
+            try { savedCredential = credentialStore.Save(suspended, saved.Revision) ? suspended : credentialStore.Read(); }
+            catch (Exception error) when (IsCredentialStoreError(error))
+            {
+                details += " Windows nie zapisał zmiany. Usuń zapisany klucz, aby wyłączyć go po ponownym uruchomieniu.";
+            }
+        }
+        else
+        {
+            details += " Luna używała klucza systemowego.";
+        }
+        UpdateOnlineSettings();
+        return details;
+    }
+
+    private static bool IsCredentialStoreError(Exception error) => error is Win32Exception or InvalidDataException or
+        UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException or System.Security.SecurityException;
 
     private async Task SubmitText()
     {
@@ -365,7 +478,7 @@ internal sealed partial class CoachForm : Form
     }
 
     private async Task<bool> AnswerQuestion(string question, GameAnchor? game, PointSelection? point, bool speak,
-        CancellationToken token, long? navigationGeneration = null, FollowUpContext? context = null)
+        CancellationToken token, FollowUpContext? context = null)
     {
         if (saveChoiceRequest is { } pending)
         {
@@ -395,7 +508,7 @@ internal sealed partial class CoachForm : Form
         }
         FollowUpIntent intent = context is null ? FollowUpIntent.None : LunaFollowUp.Classify(question);
         if (context is not null && intent != FollowUpIntent.None)
-            return await AnswerContextualIntent(question, game, point, speak, token, navigationGeneration, context, intent, textOnly);
+            return await AnswerContextualIntent(question, game, speak, token, context, intent, textOnly);
 
         if (context?.Archive == true)
             return ReportReadFailure(question, game, "Podaj, co mam sprawdzić w tym zapisie.", speak, token, context);
@@ -419,7 +532,7 @@ internal sealed partial class CoachForm : Form
             SetLessonAnswer(step, game, question, origin);
             if (!textOnly && step.ShowInGame && CanShowOrigin(origin) && !navigator.Paused &&
                 (!speak || game is not null && GameWindow.IsForeground(game)))
-                await Navigate(step, game, navigationGeneration ?? point?.InputGeneration, token, origin);
+                await Navigate(step, game, token, origin);
             else
                 Report(navigator.Paused && !step.TextOnly ? "Możesz wznowić prowadzenie przy odpowiedzi." : "Odpowiedź gotowa.");
             if (speak) SpeakWhenFocused(step.Explanation, game, token);
@@ -578,7 +691,7 @@ internal sealed partial class CoachForm : Form
             useCapture && ReferencesPoint(question) ? CreatePointPreview(point?.Frame) : null, nextContext);
         if (!textOnly && useCapture && campaign is not null && point is { Frame: { } original } &&
             guidance.Target is RectangleF target)
-            pointerAdvice = new PointerAdvice(original, target, point.Game, point.InputGeneration, campaign);
+            pointerAdvice = new PointerAdvice(original, target, point.Game, campaign);
         Report("Odpowiedź gotowa.");
         UpdateActions();
         if (speak) SpeakWhenFocused(guidance.Message, game, token);
@@ -711,7 +824,7 @@ internal sealed partial class CoachForm : Form
         UpdateActions();
     }
 
-    private async Task ShowCurrentStep(GameAnchor? foreground = null, long? inputGeneration = null)
+    private async Task ShowCurrentStep(GameAnchor? foreground = null)
     {
         if (turn is not null || dictation is not null || navigator.Paused ||
             (foreground is null ? !GameWindow.HasForeground(Handle) : !SameGame(answerGame, foreground)))
@@ -721,25 +834,37 @@ internal sealed partial class CoachForm : Form
             if (step.TextOnly || !CanShowOrigin(answerStepOrigin)) return;
             GameAnchor? game = answerGame ?? GameWindow.FindRunningGame();
             dockError = null;
-            await RunTurn(game, token => Navigate(step, game, inputGeneration, token, answerStepOrigin));
+            await RunTurn(game, token => Navigate(step, game, token, answerStepOrigin));
         }
         else if (pointerAdvice is { } pointer)
         {
             await RunTurn(pointer.Game, async token =>
             {
-                EnsureCanContinue(token);
-                bool IsStillCurrent() => !navigator.Paused && !token.IsCancellationRequested &&
-                    navigator.InputGeneration == pointer.InputGeneration;
-                bool sameCampaign = IsStillCurrent() && GameWindow.TryActivate(pointer.Game, Handle) &&
-                    await ConfirmCapturedCampaign(pointer.Game, pointer.Campaign, token) is not null;
-                bool shown = sameCampaign && ShowTarget(pointer.Frame, pointer.Target, IsStillCurrent, keepVisible: false);
-                if (shown) Report("Luna wskazuje miejsce w grze.");
-                else ReportDockError(pointer.Game, "Widok się zmienił. Zapytaj ponownie z gry.", LunaDockAction.OpenText);
+                if (!GameWindow.TryActivate(pointer.Game, Handle))
+                {
+                    ReportDockError(pointer.Game, "Wróć do EU4 i pokaż miejsce ponownie.", LunaDockAction.Show);
+                    return;
+                }
+                using var search = StartGuidance(pointer.Game, token);
+                bool shown = false;
+                try
+                {
+                    async Task<bool> SameCampaign(CancellationToken cancellation) =>
+                        await bridge.ReadCampaignIdentityAsync(pointer.Game.ProcessId, cancellation) == pointer.Campaign;
+                    if (await SameCampaign(search.Token))
+                        shown = ShowTarget(pointer.Frame, pointer.Target,
+                            () => !search.IsCancellationRequested && !navigator.Paused, SameCampaign, verifyScene: true);
+                    search.Token.ThrowIfCancellationRequested();
+                    if (shown) Report("Luna wskazuje miejsce w grze.");
+                    else ReportDockError(pointer.Game, "Widok się zmienił. Zapytaj ponownie z gry.", LunaDockAction.OpenText);
+                }
+                catch (OperationCanceledException) when (search.IsCancellationRequested && !token.IsCancellationRequested) { }
+                finally { FinishGuidanceSearch(search, shown); }
             });
         }
     }
 
-    private async Task<bool> Navigate(LessonStep step, GameAnchor? game, long? inputGeneration, CancellationToken token,
+    private async Task<bool> Navigate(LessonStep step, GameAnchor? game, CancellationToken token,
         StepOrigin? origin = null)
     {
         if (step.TextOnly || !CanShowOrigin(origin)) return false;
@@ -748,39 +873,35 @@ internal sealed partial class CoachForm : Form
             Report("Wznów prowadzenie, aby pokazać miejsce w grze.");
             return false;
         }
-        long generation = navigator.InputGeneration;
-        if (inputGeneration.HasValue && inputGeneration.Value != generation)
-        {
-            ReportDockError(game, "Widok się zmienił. Pokaż krok ponownie.", LunaDockAction.Show);
-            return false;
-        }
         EnsureCanContinue(token);
         if (game is null || !GameWindow.TryActivate(game, Handle))
         {
             ReportDockError(game, "Otwórz kampanię EU4 i spróbuj ponownie.", LunaDockAction.Show);
             return false;
         }
-        showingStep = true;
+        using var search = StartGuidance(game, token);
+        bool shown = false;
         Report("Pokazuję w grze…");
         try
         {
-            GameFrame frame = GameWindow.Capture();
-            if (frame.Window != game.Window || frame.ProcessId != game.ProcessId)
+            if (GameWindow.ReadForeground() is not { } foreground || !SameGame(foreground, game))
             {
                 ReportDockError(game, "Okno gry się zmieniło. Wróć do kampanii.", LunaDockAction.Show);
                 return false;
             }
-            var result = await navigator.ShowAsync(frame, step.Tab, step.Selector, token, generation, origin?.Campaign);
-            EnsureCanContinue(token);
+            // The local probe supplies the widget geometry. A screenshot is only needed for image-based advice.
+            var frame = new GameFrame([], foreground.Window, foreground.ProcessId, foreground.ClientBounds, Size.Empty, []);
+            var result = await navigator.ShowAsync(frame, step.Tab, step.Selector, search.Token, origin?.Campaign);
+            search.Token.ThrowIfCancellationRequested();
             if (result.CampaignChanged && origin is not null)
             {
                 ForgetPriorCampaign(game);
                 return false;
             }
-            if (result.Frame is { } current && result.Target is RectangleF target)
+            if (result.Frame is { } current && result.Target is RectangleF target && result.VerifyTarget is { } verifyTarget)
             {
-                bool shown = ShowTarget(current, target, () => !token.IsCancellationRequested && navigator.CanRender(result),
-                    keepVisible: step.IsTour);
+                shown = ShowTarget(current, target, () => !search.IsCancellationRequested && navigator.CanRender(result),
+                    verifyTarget, verifyScene: false);
                 if (shown) Report(result.Message);
                 else ReportDockError(game, "Widok się zmienił. Pokaż krok ponownie.", LunaDockAction.Show);
                 return shown;
@@ -788,39 +909,76 @@ internal sealed partial class CoachForm : Form
             ReportDockError(game, "Nie udało się wskazać miejsca.", LunaDockAction.Show, result.Message);
             return false;
         }
-        finally
-        {
-            showingStep = false;
-        }
+        catch (OperationCanceledException) when (search.IsCancellationRequested && !token.IsCancellationRequested) { return false; }
+        finally { FinishGuidanceSearch(search, shown); }
     }
 
-    private bool ShowTarget(GameFrame frame, RectangleF target, Func<bool> canShow, bool keepVisible)
+    private bool ShowTarget(GameFrame frame, RectangleF target, Func<bool> canShow,
+        Func<CancellationToken, Task<bool>> verifyTarget, bool verifyScene)
     {
         if (GameWindow.TryMapTarget(frame, target, out Rectangle bounds))
         {
             bounds.Inflate(72, 12);
             dock.AvoidTarget(bounds);
         }
-        bool shown = overlay.Show(frame, target, canShow, keepVisible);
+        bool shown = overlay.Show(frame, target, canShow, verifyTarget, verifyScene);
         if (!shown) dock.AvoidTarget(null);
         return shown;
     }
 
-    private void OnPlayerIntervened()
+    private CancellationTokenSource StartGuidance(GameAnchor game, CancellationToken token)
     {
-        if (closed) return;
-        if (navigator.Paused && !lesson.IsPaused)
-        {
-            Pause();
-            return;
-        }
-        if (!navigator.Paused) overlay.Hide();
-        if (showingStep) Report("Ty sterujesz. Możesz ponownie użyć „Pokaż w grze”.");
+        StopGuidance();
+        guidanceNotice = null;
+        guidanceGame = game;
+        var search = CancellationTokenSource.CreateLinkedTokenSource(token);
+        guidanceSearch = search;
+        escapeCancelsGuidance = navigator.WatchEscape(game.Window);
+        RefreshDock();
+        return search;
+    }
+
+    private void FinishGuidanceSearch(CancellationTokenSource search, bool shown)
+    {
+        if (!ReferenceEquals(guidanceSearch, search)) return;
+        guidanceSearch = null;
+        if (!shown) StopGuidance();
+        RefreshDock();
+    }
+
+    private void StopGuidance()
+    {
+        guidanceGame = null;
+        escapeCancelsGuidance = false;
+        navigator.StopWatchingEscape();
+        var search = guidanceSearch;
+        guidanceSearch = null;
+        search?.Cancel();
+        overlay.Hide();
+    }
+
+    private void CancelGuidance() => EndGuidance("Pokaz anulowany.");
+
+    private void OnTargetHidden()
+    {
+        dock.AvoidTarget(null);
+        EndGuidance("Widok gry się zmienił. Możesz pokazać miejsce ponownie.");
+    }
+
+    private void EndGuidance(string message)
+    {
+        if (closed || guidanceGame is not { } game) return;
+        StopGuidance();
+        guidanceNotice = (game, message);
+        Report(message);
+        UpdateActions();
     }
 
     private void Pause(bool ownTurn = false, bool cancelCurrentTurn = true)
     {
         if (cancelCurrentTurn) CancelTurn();
+        else StopGuidance();
+        guidanceNotice = null;
         dockError = null;
         dockAnswerVisible = false;
         dockPauseVisible = true;
@@ -834,7 +992,8 @@ internal sealed partial class CoachForm : Form
     private void ResumeLesson()
     {
         navigator.Resume();
-        overlay.Hide();
+        StopGuidance();
+        guidanceNotice = null;
         dockError = null;
         dockPauseVisible = false;
         if (lesson.Resume() is { } step)
@@ -843,7 +1002,7 @@ internal sealed partial class CoachForm : Form
         UpdateActions();
     }
 
-    private async Task MoveLesson(bool forward, GameAnchor? foreground = null, long? inputGeneration = null)
+    private async Task MoveLesson(bool forward, GameAnchor? foreground = null)
     {
         if (turn is not null || dictation is not null || navigator.Paused ||
             (foreground is not null && !SameGame(lessonGame, foreground))) return;
@@ -856,7 +1015,7 @@ internal sealed partial class CoachForm : Form
         }
         SetLessonAnswer(step, lessonGame, origin: lessonOrigin);
         if (step.ShowInGame)
-            await RunTurn(lessonGame, token => Navigate(step, lessonGame, inputGeneration, token, answerStepOrigin));
+            await RunTurn(lessonGame, token => Navigate(step, lessonGame, token, answerStepOrigin));
         else Report("Odpowiedź gotowa.");
     }
 
@@ -874,7 +1033,8 @@ internal sealed partial class CoachForm : Form
         }
         catch (OperationCanceledException)
         {
-            if (!closed && ReferenceEquals(turn, request))
+            if (!closed && ReferenceEquals(turn, request) &&
+                !(guidanceNotice is { } notice && SameGame(notice.Game, game)))
                 ReportDockError(game, CanContinue(game) ? "Luna nie zdążyła odpowiedzieć."
                     : "Pytanie przerwane po zmianie okna.", LunaDockAction.OpenText);
         }
@@ -904,7 +1064,8 @@ internal sealed partial class CoachForm : Form
         turnGame = null;
         dockTurn = false;
         DiscardDictation();
-        overlay.Hide();
+        StopGuidance();
+        guidanceNotice = null;
         speakingGame = null;
         voice.StopSpeaking();
         if (!closed) UpdateActions();
@@ -937,7 +1098,7 @@ internal sealed partial class CoachForm : Form
         pauseStatus.Text = paused ? "Prowadzenie wstrzymane" : "";
         bool showAvailable = !paused && (answerStep is { TextOnly: false } step && CanShowOrigin(answerStepOrigin) &&
             (step.Tab.Length > 0 || step.Selector is not null) || pointerAdvice is not null);
-        bool canTakeOver = !paused && showAvailable && answerStep is not null;
+        bool canTakeOver = !paused && (guidanceGame is not null || showAvailable && answerStep is not null);
         bool canResume = paused || (answerStep is null && lesson.Current is not null) ||
             (lesson.HasTour && answerStep is { IsTour: false });
         bool tourActions = !paused && answerStep is { IsTour: true };
