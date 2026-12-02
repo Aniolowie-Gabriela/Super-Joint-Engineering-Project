@@ -322,7 +322,8 @@ internal sealed class LiveDictation : IDisposable
         }
     }
 
-    private static async Task<JsonDocument> ReadMessageAsync(WebSocket socket, CancellationToken cancellation)
+    internal static async Task<JsonDocument> ReadMessageAsync(WebSocket socket, CancellationToken cancellation,
+        int sizeLimit = MaxEventBytes)
     {
         using var message = new MemoryStream();
         byte[] chunk = new byte[4096];
@@ -332,8 +333,8 @@ internal sealed class LiveDictation : IDisposable
             result = await socket.ReceiveAsync(new ArraySegment<byte>(chunk), cancellation).ConfigureAwait(false);
             if (result.MessageType == WebSocketMessageType.Close)
                 throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely);
-            if (result.MessageType != WebSocketMessageType.Text || message.Length + result.Count > MaxEventBytes)
-                throw UnreadableEvent();
+            if (result.MessageType != WebSocketMessageType.Text || message.Length + result.Count > sizeLimit)
+                throw new InvalidDataException("OpenAI zwróciło nieczytelne dane głosowe.");
 
             message.Write(chunk, 0, result.Count);
         } while (!result.EndOfMessage);

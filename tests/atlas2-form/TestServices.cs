@@ -125,6 +125,16 @@ internal sealed class LunaClient
     internal uint? LastProcessId;
     internal string? LastContext;
     internal int Discussions;
+    internal string? SpokenText;
+    internal TaskCompletionSource<byte[]>? PendingAudio;
+    internal CancellationToken SpeechToken;
+    internal Task<byte[]> ReadAloudAsync(string text, CancellationToken token)
+    {
+        SpokenText = text;
+        SpeechToken = token;
+        return PendingAudio?.Task ?? Task.FromResult(Array.Empty<byte>());
+    }
+    internal LunaWebAnswer? WebAnswer;
     internal TaskCompletionSource<Guidance>? PendingGuidance;
     internal string Key { get; }
     internal LunaClient(System.Net.Http.HttpClient http, string key) => Key = key;
@@ -145,6 +155,11 @@ internal sealed class LunaClient
         LastContext = context;
         return PendingGuidance?.Task ?? Task.FromResult(new Guidance("Odpowiedź kontrolna.", null));
     }
+    internal Task<LunaWebAnswer> SearchAsync(string question, CancellationToken token)
+    {
+        LastQuestion = question;
+        return Task.FromResult(WebAnswer ?? throw new Exception("Unexpected web search"));
+    }
 }
 
 internal sealed class LiveDictation(IProgress<string> transcript, IProgress<float> level) : IDisposable
@@ -164,11 +179,11 @@ internal sealed class LiveDictation(IProgress<string> transcript, IProgress<floa
     public void Dispose() => Disposals++;
 }
 
-internal enum LunaDockMode { Ready, Recording, Transcribing, Draft, Waiting, Answer, Lesson, Error }
+internal enum LunaDockMode { Ready, Recording, Transcribing, Draft, Waiting, Answer, Lesson, Error, Minimized }
 internal enum LunaDockAction
 {
     Record, Stop, Send, Cancel, Collapse, OpenText, EditText, Next, Show, TakeOver, Resume, Retry, VoiceSettings, Write, FollowUp,
-    ChooseSave
+    ChooseSave, Minimize, Restore, WriteReply
 }
 internal sealed record LunaDockState(LunaDockMode Mode, string Text = "", LunaDockAction? Primary = null,
     LunaDockAction? Secondary = null, bool CanUseVoice = true, string? Headline = null, string? Source = null,
@@ -193,6 +208,7 @@ internal sealed class LunaDock : Form
     internal LunaDockEditMode? EditMode { get; private set; }
     internal string? InitialEditorText { get; private set; }
     internal GameAnchor? EditorGame { get; private set; }
+    internal bool FailNextEdit;
     internal void UpdateGame(nint window, Rectangle bounds) => Game = window;
     internal void WatchGameFocus(nint window) => WatchedGame = window;
     internal void HideImmediately() => Game = 0;
@@ -203,6 +219,11 @@ internal sealed class LunaDock : Form
     internal void LoseFocus(nint window) => GameFocusLost?.Invoke(window);
     internal bool BeginEdit(LunaDockEditMode mode, string text)
     {
+        if (FailNextEdit)
+        {
+            FailNextEdit = false;
+            throw new InvalidOperationException("Synthetic editor activation failure");
+        }
         if (GameWindow.ForegroundGame is not { } game) return false;
         EditorGame = game;
         EditMode = mode;
@@ -252,7 +273,8 @@ internal sealed class Overlay : IDisposable
 internal sealed class Voice : IDisposable
 {
     internal const int MaxRecordingSeconds = 20;
-    internal void Speak(string message) { }
+    internal int Plays;
+    internal void PlayReply(byte[] wav) => Plays++;
     internal void StopSpeaking() { }
     public void Dispose() { }
 }

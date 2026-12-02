@@ -12,6 +12,9 @@ internal static class BridgeChecks
         if (await CallCount() != 2)
             throw new Exception("MCP must reuse its process across requests.");
 
+        if (await bridge.ReadSituationAsync(42, default) is not null || await CallCount() != 4)
+            throw new Exception("A well-formed MCP error for an optional read must keep the same backend running.");
+
         const string comparison = "Porównaj autosave.eu4 i autosave.eu4";
         var first = await bridge.AnswerAsync(comparison, null, null, default, archiveOnly: true);
         if (first is not { Handled: true, Available: false, BackendUnavailable: false, SaveChoice: { Slot: "first" } firstChoice } ||

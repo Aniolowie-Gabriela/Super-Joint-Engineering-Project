@@ -8,6 +8,7 @@ namespace Atlas2;
 
 internal sealed partial class CoachForm : Form
 {
+    private const string SearchingWeb = "Szukam w internecie…";
     private const int TextHotkey = 0x41A1;
     private const int VoiceHotkey = 0x41A2;
     private const int PauseHotkey = 0x41A3;
@@ -34,6 +35,8 @@ internal sealed partial class CoachForm : Form
     private GameAnchor? lessonGame;
     private GameAnchor? answerGame;
     private GameAnchor? speakingGame;
+    private CancellationTokenSource? speechRequest;
+    private string? speechNotice;
     private LessonStep? answerStep;
     private PointerAdvice? pointerAdvice;
     private bool closed;
@@ -78,6 +81,7 @@ internal sealed partial class CoachForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        LunaTheme.UseDarkCaption(Handle);
         navigator.Attach(Handle);
         watch.Start();
     }
@@ -139,7 +143,7 @@ internal sealed partial class CoachForm : Form
             {
                 SetOnlineSettingsOpen(false);
                 SaveEditedDockDraft();
-                Hide();
+                WindowState = FormWindowState.Minimized;
                 Report("Wróciłeś do gry. F7 otwiera rozmowę.");
                 return true;
             }
@@ -184,8 +188,7 @@ internal sealed partial class CoachForm : Form
         }
         if (speakingGame is { } speech && !GameWindow.IsForeground(speech))
         {
-            speakingGame = null;
-            voice.StopSpeaking();
+            StopSpeech();
         }
     }
 
@@ -464,6 +467,7 @@ internal sealed partial class CoachForm : Form
 
     private void DisconnectOnline()
     {
+        StopSpeech();
         luna = null;
         if (registeredShortcuts.Remove(VoiceHotkey)) UnregisterHotKey(Handle, VoiceHotkey);
         unavailableShortcuts.Remove(VoiceHotkey);
@@ -538,6 +542,8 @@ internal sealed partial class CoachForm : Form
             answerContext = null;
             return await ReadArchivedAnswer(question, game, speak, token);
         }
+        if (LunaLesson.IsWebSearchRequest(question))
+            return await AnswerWebSearch(question, game, speak, token);
 
         bool textOnly = LunaLesson.IsTextOnly(LunaLesson.Normalize(question));
         var previous = context ?? answerContext;
@@ -640,7 +646,7 @@ internal sealed partial class CoachForm : Form
         var evidence = new AnswerEvidence(source, source, "balance");
         var context = new FollowUpContext(game, situation.Campaign, new(question, message, source), evidence, Conversation: true);
         SetAnswer(question, message, source, context: context, headline: "Pierwszy krok w kampanii");
-        Report("Wybierz „Pokaż w grze”, żeby zobaczyć bilans.");
+        Report("Odpowiedź gotowa.");
         if (speak) SpeakWhenFocused(message, game, token);
         return true;
     }
@@ -828,6 +834,27 @@ internal sealed partial class CoachForm : Form
         if (speak) SpeakWhenFocused(guidance.Message, game, token);
         return true;
     }
+
+    private async Task<bool> AnswerWebSearch(string question, GameAnchor? game, bool speak, CancellationToken token)
+    {
+        if (luna is not { } online)
+        {
+            const string message = "Aby szukać w internecie, otwórz „Połączenie z OpenAI” i włącz usługi online.";
+            SetAnswer(question, message, null);
+            ReportDockError(game, message, LunaDockAction.VoiceSettings);
+            if (speak) SpeakWhenFocused(message, game, token);
+            return false;
+        }
+
+        Report(SearchingWeb);
+        RefreshDock();
+        var result = await online.SearchAsync(question, token);
+        EnsureCanContinue(token);
+        SetAnswer(question, result.LinkedMessage, "Internet", summary: result.Message, webLinks: result.Links);
+        Report("Odpowiedź gotowa.");
+        if (speak) SpeakWhenFocused(result.Message, game, token);
+        return true;
+    }
     private static bool IsIdentificationRequest(string question) => Regex.IsMatch(question,
         @"^\s*(?:luna[,\s]+)?(?:co\s+to(?:\s+jest|\s+za\s+(?:alert|przycisk|obiekt|ikona|miejsce|prowincja))?|co\s+tu\s+jest|co\s+jest\s+(?:tu|tutaj)|co\s+wskazuję|jaka\s+to\s+prowincja)\s*[?!.]*\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -923,7 +950,8 @@ internal sealed partial class CoachForm : Form
     }
 
     private void SetAnswer(string question, string message, string? evidence, Bitmap? preview = null,
-        FollowUpContext? context = null, string? headline = null, string? compactSource = null, string? summary = null)
+        FollowUpContext? context = null, string? headline = null, string? compactSource = null, string? summary = null,
+        IReadOnlySet<string>? webLinks = null)
     {
         welcomeCard.Visible = false;
         replyCard.Visible = true;
@@ -938,7 +966,22 @@ internal sealed partial class CoachForm : Form
         answerDockSource = compactSource ?? evidence;
         UpdateLessonProgress();
         topic.Text = question;
+        resultHeadline.Text = headline == question ? "" : headline ?? "";
+        resultHeadline.Visible = ClientSize.Height >= 510 * DeviceDpi / 96 && resultHeadline.Text.Length > 0;
+        answerWebLinks = webLinks;
+        answerBox.DetectUrls = webLinks is not null;
         answerBox.Text = message;
+        if (webLinks is not null)
+        {
+            foreach (string link in webLinks)
+            {
+                int start = message.IndexOf(link, StringComparison.Ordinal);
+                if (start < 0) continue;
+                answerBox.Select(start, link.Length);
+                answerBox.SelectionColor = Gold;
+            }
+            answerBox.Select(0, 0);
+        }
         source.Text = evidence ?? "";
         source.Visible = !string.IsNullOrWhiteSpace(evidence);
         SetPointPreview(preview);
@@ -1197,8 +1240,7 @@ internal sealed partial class CoachForm : Form
         DiscardDictation();
         StopGuidance();
         guidanceNotice = null;
-        speakingGame = null;
-        voice.StopSpeaking();
+        StopSpeech();
         if (!closed) UpdateActions();
         return interrupted;
     }
@@ -1212,17 +1254,47 @@ internal sealed partial class CoachForm : Form
     private void SpeakWhenFocused(string message, GameAnchor? game, CancellationToken token)
     {
         EnsureCanContinue(token);
-        if (game is null || !GameWindow.IsForeground(game)) return;
+        if (luna is not { } client || game is null || !GameWindow.IsForeground(game) || string.IsNullOrWhiteSpace(message)) return;
+        StopSpeech();
+        speakingGame = game;
+        _ = PlaySpokenAnswer(client, message, game);
+    }
+
+    private async Task PlaySpokenAnswer(LunaClient client, string text, GameAnchor game)
+    {
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        speechRequest = request;
         try
         {
-            voice.Speak(message);
-            speakingGame = game;
+            byte[] wav = await client.ReadAloudAsync(text, request.Token);
+            if (!request.IsCancellationRequested && GameWindow.IsForeground(game))
+                voice.PlayReply(wav);
         }
-        catch (InvalidOperationException error) { Report(error.Message); }
+        catch (Exception error)
+        {
+            if (request.IsCancellationRequested || closed || !GameWindow.IsForeground(game)) return;
+            speechNotice = "Głos niedostępny. Odpowiedź możesz przeczytać.";
+            Report(error is LunaAuthenticationException ? speechNotice + " " + error.Message : speechNotice);
+            RefreshDock();
+        }
+        finally
+        {
+            if (ReferenceEquals(speechRequest, request)) speechRequest = null;
+        }
+    }
+
+    private void StopSpeech()
+    {
+        speechRequest?.Cancel();
+        speechRequest = null;
+        speakingGame = null;
+        speechNotice = null;
+        voice.StopSpeaking();
     }
 
     private void UpdateActions()
     {
+        SetActivityAppearance();
         bool idle = turn is null && dictation is null;
         bool paused = navigator.Paused;
         ask.Enabled = idle && !string.IsNullOrWhiteSpace(questionBox.Text);

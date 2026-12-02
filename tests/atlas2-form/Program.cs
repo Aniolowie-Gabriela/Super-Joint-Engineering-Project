@@ -65,12 +65,23 @@ internal sealed partial class CoachForm
         client.PageQuestion = "Wolałbym w takim razie zacząć od przyjaciół.";
         Ask(client.PageQuestion);
         Check(client.LastPriorAnswer?.Question == first, "a freely worded reply continues the same campaign conversation");
+        const string webQuestion = "Wyszukaj w sieci zmiany w EU4.";
+        const string citation = "https://eu4.paradoxwikis.com/Patch_1.37";
+        client.WebAnswer = new("Zmiany opisano w informacjach o wydaniu.", $"Zmiany opisano w informacjach o wydaniu. {citation}",
+            new HashSet<string> { citation });
+        Ask(webQuestion);
+        Check(client.LastQuestion == webQuestion && answerBox.DetectUrls && answerBox.Text.Contains(citation) &&
+            source.Text == "Internet" && answerSummary == client.WebAnswer.Message,
+            "explicit web search renders sources in the full reply and uses plain text in the dock");
         client.PageQuestion = "Przeraża mnie to wszystko.";
         client.PendingGuidance = new();
         client.PendingGuidance.SetException(new LunaAuthenticationException("Klucz został odrzucony."));
         Ask(client.PageQuestion);
         Check(luna is null && topic.Text == client.PageQuestion && answerBox.Text.Contains("Litwa") &&
             source.Text.Contains("Pomoc lokalna"), "key rejection presents current local evidence for the current question");
+        Ask(webQuestion);
+        Check(!answerBox.DetectUrls && answerBox.Text.Contains("Połączenie z OpenAI") && questionBox.Text == webQuestion,
+            "web search with online services disabled keeps the question and shows how to enable it");
         GameWindow.ForegroundGame = null;
     }
 
@@ -388,6 +399,13 @@ internal sealed partial class CoachForm
         Check(bridge.Questions == before + 1 && dock.State.Mode == LunaDockMode.Answer &&
             dock.State.Headline is null, "only one send occurs and the previous lesson caption is gone");
 
+        var answer = dock.State;
+        dock.ClickOnDock(LunaDockAction.Minimize);
+        PollDock(game);
+        Check(dock.State.Mode == LunaDockMode.Minimized, "polling keeps the dock minimized");
+        dock.ClickOnDock(LunaDockAction.Restore);
+        Check(dock.State == answer, "restoring the dock brings back the same answer");
+
         dock.ClickOnDock(LunaDockAction.Collapse);
         dock.ClickOnDock(LunaDockAction.Write);
         dock.FinishEdit(LunaDockEditReason.Preserve, "Pytanie po Alt+Tab", focus: null);
@@ -396,6 +414,10 @@ internal sealed partial class CoachForm
             "passive focus loss retains a draft without sending or reactivating a window");
         EnterGame(game);
         Check(dock.State.Text == "Pytanie po Alt+Tab", "returning to the same game shows the saved draft");
+        dock.ClickOnDock(LunaDockAction.Minimize);
+        dock.ClickOnDock(LunaDockAction.Restore);
+        Check(dock.State.Mode == LunaDockMode.Draft && dock.State.Text == "Pytanie po Alt+Tab",
+            "minimizing and restoring preserves the unsent draft");
         dock.ClickOnDock(LunaDockAction.EditText);
         dock.FinishEdit(LunaDockEditReason.Preserve, "Pytanie po kliknięciu mapy", game);
         Check(dock.State.Text == "Pytanie po kliknięciu mapy", "clicking the game leaves the draft unsent");
@@ -412,6 +434,15 @@ internal sealed partial class CoachForm
         EnterGame(otherGame);
         Check(bridge.Questions == before + 1 && dockDraft is null, "Send cannot steal focus back or address a replaced game");
         EnterGame(game);
+        dock.FailNextEdit = true;
+        int opened = conversationsOpened;
+        dock.ClickOnDock(LunaDockAction.Write);
+        Check(dockEdit is null && conversationsOpened == opened + 1 && GameWindow.AtlasActive,
+            "a failed inline editor falls back to the main conversation without locking Napisz");
+        EnterGame(game);
+        dock.ClickOnDock(LunaDockAction.Write);
+        Check(dock.IsEditorForeground, "Napisz works again after editor activation fails");
+        dock.FinishEdit(LunaDockEditReason.Discard, "", game);
     }
 
     private void VerifyFollowUps(GameAnchor game)
@@ -484,6 +515,11 @@ internal sealed partial class CoachForm
         RaiseClick(saveOpenAiKey);
         SendInline(game, LunaDockAction.Write, army);
         var client = luna!;
+        Check(client.SpokenText is null, "typed answers do not request paid audio");
+        dock.ClickOnDock(LunaDockAction.WriteReply);
+        Check(dock.EditMode == LunaDockEditMode.FollowUp && dictation is null && dockEdit?.Question.Context == answerContext,
+            "Napisz after an online-enabled answer opens the keyboard and keeps the answer's context");
+        dock.FinishEdit(LunaDockEditReason.Discard, "", game);
         dock.ClickOnDock(LunaDockAction.FollowUp);
         Check(dictation is not null && !dock.IsEditorForeground, "online follow-up starts the microphone immediately");
         client.PageQuestion = "Dlaczego płacę tyle?";
@@ -495,6 +531,30 @@ internal sealed partial class CoachForm
             "online follow-up passes only the successful question, answer, and source");
         Check(answerContext?.Evidence?.UiTopic == "army_maintenance" && source.Text == "Odpowiedź OpenAI",
             "the cloud's authorship does not replace the campaign evidence or the interface topic");
+        Check(client.SpokenText == answerBox.Text && voice.Plays > 0, "the connected client reads the spoken answer");
+        client.PendingAudio = new();
+        int plays = voice.Plays;
+        RunTurn(game, token =>
+        {
+            SpeakWhenFocused("Stara odpowiedź", game, token);
+            return Task.CompletedTask;
+        }).GetAwaiter().GetResult();
+        OnDockGameFocusLost(game.Window);
+        Check(client.SpeechToken.IsCancellationRequested, "losing focus cancels pending speech");
+        client.PendingAudio.SetResult([0]);
+        Application.DoEvents();
+        Check(voice.Plays == plays, "delayed audio cannot play after focus was lost");
+        string retainedAnswer = answerBox.Text;
+        client.PendingAudio = new();
+        client.PendingAudio.SetException(new InvalidOperationException("Synthetic unavailable speech service"));
+        RunTurn(game, token =>
+        {
+            SpeakWhenFocused(retainedAnswer, game, token);
+            return Task.CompletedTask;
+        }).GetAwaiter().GetResult();
+        Check(answerBox.Text == retainedAnswer && dock.State.Source?.Contains("Głos niedostępny") == true &&
+            luna == client, "a speech outage preserves the answer and the online conversation");
+        client.PendingAudio = null;
         dock.ClickOnDock(LunaDockAction.Record);
         dock.ClickOnDock(LunaDockAction.Send);
         client.LastDictation!.Finish("Pokaż mi tę pozycję");

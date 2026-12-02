@@ -93,7 +93,7 @@ internal sealed partial class WaveInput(int maxSeconds) : IDisposable
         }
     }
 
-    internal static byte[] EncodeWav(ReadOnlySpan<byte> pcm)
+    internal static byte[] EncodeWav(ReadOnlySpan<byte> pcm, int sampleRate = SampleRate)
     {
         using var output = new MemoryStream(44 + pcm.Length);
         using var writer = new BinaryWriter(output);
@@ -103,8 +103,8 @@ internal sealed partial class WaveInput(int maxSeconds) : IDisposable
         writer.Write(16);
         writer.Write((ushort)1);
         writer.Write(Channels);
-        writer.Write(SampleRate);
-        writer.Write(BytesPerSecond);
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * BlockAlign);
         writer.Write(BlockAlign);
         writer.Write(BitsPerSample);
         writer.Write("data"u8);

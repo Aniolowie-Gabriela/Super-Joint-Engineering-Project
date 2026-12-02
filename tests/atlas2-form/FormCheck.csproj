@@ -12,6 +12,7 @@
     <Compile Include="../../tools/atlas2/CoachDock.cs" Link="CoachDock.cs" />
     <Compile Include="../../tools/atlas2/CoachCompose.cs" Link="CoachCompose.cs" />
     <Compile Include="../../tools/atlas2/CoachView.cs" Link="CoachView.cs" />
+    <Compile Include="../../tools/atlas2/LunaTheme.cs" Link="LunaTheme.cs" />
     <Compile Include="../../tools/atlas2/CoachSaveChoices.cs" Link="CoachSaveChoices.cs" />
     <Compile Include="../../tools/atlas2/LunaLesson.cs" Link="LunaLesson.cs" />
     <Compile Include="../../tools/atlas2/LunaCredentials.cs" Link="LunaCredentials.cs" />

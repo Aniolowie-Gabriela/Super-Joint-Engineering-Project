@@ -13,8 +13,8 @@ internal sealed record LunaDockEditResult(LunaDockEditMode Mode, LunaDockEditRea
 
 internal sealed class LunaDockEditor : Form
 {
-    private static readonly Color Surface = Color.FromArgb(35, 35, 38);
-    private static readonly Color Ink = Color.FromArgb(248, 247, 244);
+    private static readonly Color Surface = LunaTheme.Surface;
+    private static readonly Color Ink = LunaTheme.Ink;
     private readonly LunaDockTextBox input = new(passive: false);
     private readonly Button discard = Action("×", "Porzuć pytanie");
     private readonly Button send = Action("Wyślij", "Wyślij pytanie");
@@ -43,7 +43,7 @@ internal sealed class LunaDockEditor : Form
         discard.BackColor = Surface;
         discard.ForeColor = Ink;
         discard.FlatAppearance.MouseOverBackColor = Color.FromArgb(64, 59, 55);
-        send.BackColor = Ink;
+        send.BackColor = LunaTheme.Gold;
         send.ForeColor = Surface;
         send.FlatAppearance.MouseOverBackColor = Color.FromArgb(231, 203, 163);
         tips.SetToolTip(discard, discard.AccessibleName);
@@ -117,7 +117,7 @@ internal sealed class LunaDockEditor : Form
     private void UpdateSend()
     {
         send.Enabled = !string.IsNullOrWhiteSpace(input.Text);
-        send.BackColor = send.Enabled ? Ink : Color.FromArgb(71, 68, 67);
+        send.BackColor = send.Enabled ? LunaTheme.Gold : LunaTheme.Border;
         hint.Visible = input.TextLength == 0;
     }
 
@@ -150,8 +150,8 @@ internal sealed class LunaDockEditor : Form
         base.OnPaint(e);
         if (Width < 2 || Height < 2) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var border = new Pen(Color.FromArgb(103, 89, 73));
-        using GraphicsPath outline = LunaDockView.Capsule(new Rectangle(0, 0, Width - 1, Height - 1), ScalePixels(24));
+        using var border = new Pen(LunaTheme.Border);
+        using GraphicsPath outline = LunaTheme.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), ScalePixels(24));
         e.Graphics.DrawPath(border, outline);
     }
 
@@ -160,7 +160,7 @@ internal sealed class LunaDockEditor : Form
     private static void ApplyRegion(Control control, int radius)
     {
         if (control.Width < 2 || control.Height < 2) return;
-        using GraphicsPath path = LunaDockView.Capsule(control.ClientRectangle, radius);
+        using GraphicsPath path = LunaTheme.Rounded(control.ClientRectangle, radius);
         control.Region = new Region(path);
     }
 
@@ -204,8 +204,8 @@ internal sealed class LunaDockTextBox : RichTextBox
         WordWrap = true;
         DetectUrls = false;
         ScrollBars = RichTextBoxScrollBars.None;
-        BackColor = Color.FromArgb(35, 35, 38);
-        ForeColor = Color.FromArgb(248, 247, 244);
+        BackColor = passive ? LunaTheme.Field : LunaTheme.Surface;
+        ForeColor = LunaTheme.Ink;
         MaxLength = 2000;
         AccessibleName = passive ? "Szkic pytania. Kliknij tekst, aby go poprawić." : "Pytanie do Luny";
         if (passive) SetStyle(ControlStyles.Selectable, false);

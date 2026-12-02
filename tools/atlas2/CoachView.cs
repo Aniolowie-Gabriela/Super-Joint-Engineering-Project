@@ -5,12 +5,11 @@ namespace Atlas2;
 
 internal sealed partial class CoachForm
 {
-    private static readonly Color Background = Color.FromArgb(24, 24, 27);
-    private static readonly Color Surface = Color.FromArgb(35, 35, 39);
-    private static readonly Color Outline = Color.FromArgb(78, 74, 75);
-    private static readonly Color Ink = Color.FromArgb(249, 246, 240);
-    private static readonly Color Muted = Color.FromArgb(203, 198, 192);
-    private static readonly Color Gold = Color.FromArgb(230, 186, 118);
+    private static readonly Color Background = LunaTheme.Canvas;
+    private static readonly Color Surface = LunaTheme.Surface;
+    private static readonly Color Ink = LunaTheme.Ink;
+    private static readonly Color Muted = LunaTheme.Muted;
+    private static readonly Color Gold = LunaTheme.Gold;
 
     private readonly TextBox questionBox = Input("Pytanie do Luny");
     private readonly RichTextBox answerBox = new()
@@ -31,6 +30,7 @@ internal sealed partial class CoachForm
     private readonly ColumnStyle pointColumn = new(SizeType.Absolute, 0);
     private readonly Label status = Caption("");
     private readonly Label topic = Caption("Odpowiedź Luny");
+    private readonly Label resultHeadline = Caption("");
     private readonly TableLayoutPanel welcomeCard = Stack(1);
     private readonly TableLayoutPanel replyCard = Stack(1);
     private readonly FlowLayoutPanel examples = Inline();
@@ -51,8 +51,15 @@ internal sealed partial class CoachForm
     private readonly Button conversation = ActionButton("Rozmowa");
     private readonly TableLayoutPanel conversationPanel = Stack(1);
     private readonly FlowLayoutPanel lessonActions = Inline();
-    private readonly System.Windows.Forms.Timer replyTransition = new() { Interval = 16 };
-    private long replyChangedAt;
+    private Button? firstSuggestion;
+    private readonly System.Windows.Forms.Timer visualTimer = new() { Interval = 16 };
+    private Control? animatedCard;
+    private Control? activityField;
+    private Icon? windowIcon;
+    private IReadOnlySet<string>? answerWebLinks;
+    private long cardChangedAt;
+    private bool activityVisible;
+    private const int CardMotionMs = 320;
 
     private void BuildView()
     {
@@ -60,11 +67,16 @@ internal sealed partial class CoachForm
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
-        ClientSize = new Size(700, 514);
         MinimumSize = new Size(530, 495);
+        ClientSize = new Size(750, 540);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Background;
         ForeColor = Ink;
+        DoubleBuffered = true;
+        using (var logo = typeof(CoachForm).Assembly.GetManifestResourceStream("Atlas2.Luna.ico"))
+        {
+            if (logo is not null) Icon = windowIcon = new Icon(logo);
+        }
 
         var main = Stack(1);
         main.Dock = DockStyle.Fill;
@@ -75,13 +87,13 @@ internal sealed partial class CoachForm
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Margin = new Padding(0, 0, 0, 12);
-        var mark = new Panel { Size = new Size(42, 42), Margin = new Padding(0, 0, 10, 0), Anchor = AnchorStyles.Left };
+        header.Margin = new Padding(0, 0, 0, 15);
+        var mark = new Panel { Size = new Size(48, 48), Margin = new Padding(0, 0, 13, 0), Anchor = AnchorStyles.Left };
         mark.Paint += PaintMoon;
         header.Controls.Add(mark, 0, 0);
         header.Controls.Add(new Label
         {
-            Text = "Luna", AutoSize = true, ForeColor = Ink, Font = new Font("Segoe UI Semibold", 24),
+            Text = "Luna", AutoSize = true, ForeColor = Ink, Font = new Font("Segoe UI Semibold", 27),
             Margin = Padding.Empty, AccessibleName = "Luna, rozmowa o kampanii EU4", Anchor = AnchorStyles.Left
         }, 1, 0);
         connectionMode.Anchor = AnchorStyles.Right;
@@ -103,16 +115,13 @@ internal sealed partial class CoachForm
         conversation.AccessibleRole = onlineSettings.AccessibleRole = AccessibleRole.PageTab;
         StyleTab(conversation, selected: true);
         StyleTab(onlineSettings, selected: false);
-        conversation.Paint += DrawTabSelection;
-        onlineSettings.Paint += DrawTabSelection;
         tabs.Controls.AddRange([conversation, onlineSettings]);
         AddRow(main, tabs);
 
         status.AccessibleRole = AccessibleRole.StatusBar;
         status.Visible = false;
-        status.Margin = new Padding(0, 0, 0, 8);
+        status.Margin = new Padding(0, 0, 0, 10);
         status.TextChanged += (_, _) => UpdateStatusVisibility();
-        AddRow(main, status);
 
         conversationPanel.Dock = DockStyle.Fill;
         var content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -129,10 +138,13 @@ internal sealed partial class CoachForm
         composer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         composer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         composer.Margin = new Padding(0, 0, 0, 12);
-        questionBox.PlaceholderText = "np. Ile mam dukatów?";
+        questionBox.PlaceholderText = "np. Co mogę teraz zrobić?";
         questionBox.MaxLength = 2000;
         var questionField = FieldFrame(questionBox);
+        activityField = questionField;
+        questionField.Paint += PaintActivity;
         questionField.Margin = new Padding(0, 0, 8, 0);
+        ask.MinimumSize = new Size(130, 42);
         ask.Margin = Padding.Empty;
         ask.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         composer.Controls.Add(questionField, 0, 0);
@@ -153,25 +165,14 @@ internal sealed partial class CoachForm
         anchorControls.Controls.AddRange([selection, removeAnchor]);
         anchorControls.Visible = false;
         AddRow(conversationPanel, anchorControls);
+        AddRow(conversationPanel, status);
 
         var card = replyCard;
         card.Dock = DockStyle.Fill;
         card.Margin = new Padding(0, 2, 0, 10);
-        card.Padding = new Padding(15, 12, 15, 11);
+        card.Padding = new Padding(23, 18, 23, 15);
         card.BackColor = Surface;
         card.Paint += PaintCardOutline;
-        card.Paint += (_, e) =>
-        {
-            if (!replyTransition.Enabled) return;
-            double remaining = Math.Clamp(1 - (Environment.TickCount64 - replyChangedAt) / 180.0, 0, 1);
-            using var accent = new Pen(Color.FromArgb((int)(180 * remaining), Gold));
-            e.Graphics.DrawLine(accent, 1, 1, Math.Min(card.ClientSize.Width - 2, card.Padding.Left + topic.Width), 1);
-        };
-        replyTransition.Tick += (_, _) =>
-        {
-            if (Environment.TickCount64 - replyChangedAt >= 180) replyTransition.Stop();
-            card.Invalidate();
-        };
         topic.ForeColor = Gold;
         topic.Font = new Font("Segoe UI Semibold", 12);
         topic.Margin = new Padding(0, 0, 0, 6);
@@ -180,21 +181,32 @@ internal sealed partial class CoachForm
         lessonProgressLabel.Visible = false;
         AddRow(card, lessonProgressLabel);
         AddRow(card, topic);
-        welcomeCard.Padding = new Padding(15, 13, 15, 14);
+        resultHeadline.Font = new Font("Segoe UI Semibold", 18);
+        resultHeadline.ForeColor = Ink;
+        resultHeadline.Margin = new Padding(0, 0, 0, 8);
+        resultHeadline.Visible = false;
+        AddRow(card, resultHeadline);
+        welcomeCard.Dock = DockStyle.Fill;
+        welcomeCard.Padding = new Padding(23, 26, 23, 14);
         welcomeCard.BackColor = Surface;
+        welcomeCard.Paint += PaintWelcome;
         welcomeCard.Paint += PaintCardOutline;
-        var starterHeading = Caption("Przykładowe pytania");
-        starterHeading.Font = new Font("Segoe UI Semibold", 12);
+        var starterHeading = Caption("Twoje pierwsze kroki w EU4");
+        starterHeading.Font = new Font("Segoe UI Semibold", 21);
         starterHeading.ForeColor = Ink;
-        starterHeading.Margin = new Padding(0, 0, 0, 4);
+        starterHeading.BackColor = Color.Transparent;
+        starterHeading.Margin = new Padding(0, 0, 0, 8);
         AddRow(welcomeCard, starterHeading);
-        var starterHint = Caption("Luna sprawdza dane z gry lub zapisu. Może też pokazać Ci miejsce na mapie.");
-        starterHint.Margin = new Padding(0, 0, 0, 9);
+        var starterHint = Caption("Zapytaj, co zrobić dalej albo gdzie znaleźć coś w grze.");
+        starterHint.BackColor = Color.Transparent;
+        starterHint.Margin = new Padding(0, 0, 0, 16);
         AddRow(welcomeCard, starterHint);
         examples.Margin = Padding.Empty;
+        examples.BackColor = Color.Transparent;
         foreach (string prompt in new[] { "Od czego zacząć?", "Ile mam dukatów?", "Gdzie jest gospodarka?" })
         {
             var example = ActionButton(prompt);
+            firstSuggestion ??= example;
             example.Click += async (_, _) =>
             {
                 questionBox.Text = prompt;
@@ -203,13 +215,15 @@ internal sealed partial class CoachForm
             examples.Controls.Add(example);
         }
         AddRow(welcomeCard, examples);
+        welcomeCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        welcomeCard.RowCount++;
         answerBox.Font = new Font("Segoe UI", 11);
-        answerBox.TextChanged += (_, _) =>
+        answerBox.TextChanged += (_, _) => AnimateCard(card);
+        answerBox.LinkClicked += (_, e) =>
         {
-            if (!card.Visible || !LunaDock.UiAnimationEnabled()) return;
-            replyChangedAt = Environment.TickCount64;
-            replyTransition.Start();
-            card.Invalidate();
+            if (!LunaWebAnswer.TryLink(e.LinkText ?? "", out var url) || answerWebLinks?.Contains(url.AbsoluteUri) != true) return;
+            try { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception) { Report("Nie udało się otworzyć linku w przeglądarce."); }
         };
         answerBox.Margin = new Padding(0, 0, 0, 4);
         answerReading.Dock = DockStyle.Fill;
@@ -257,6 +271,8 @@ internal sealed partial class CoachForm
         AddRow(main, gameFooter);
 
         BuildConnectionPage(content);
+        visualTimer.Tick += (_, _) => AdvanceVisuals();
+        VisibleChanged += (_, _) => AdvanceVisuals();
 
         main.Layout += (_, _) =>
         {
@@ -264,10 +280,21 @@ internal sealed partial class CoachForm
             LimitWidth(status, width);
             LimitWidth(selection, width);
             LimitWidth(topic, width - card.Padding.Horizontal);
+            LimitWidth(resultHeadline, width - card.Padding.Horizontal);
             LimitWidth(lessonProgressLabel, width - card.Padding.Horizontal);
             LimitWidth(source, width - card.Padding.Horizontal);
             LimitWidth(starterHint, width - welcomeCard.Padding.Horizontal);
             LimitWidth(shortcutHint, Math.Max(100, width - play.PreferredWidth - 22));
+        };
+        main.SizeChanged += (_, _) =>
+        {
+            bool compact = main.ClientSize.Height < 510 * DeviceDpi / 96;
+            main.Padding = compact ? ScaledPadding(19, 12, 19, 10) : ScaledPadding(24, 18, 24, 14);
+            header.Margin = ScaledPadding(0, 0, 0, compact ? 9 : 15);
+            tabs.Margin = ScaledPadding(0, 0, 0, compact ? 8 : 14);
+            composer.Margin = ScaledPadding(0, 0, 0, compact ? 8 : 12);
+            card.Padding = compact ? ScaledPadding(17, 12, 17, 10) : ScaledPadding(23, 18, 23, 15);
+            resultHeadline.Visible = !compact && resultHeadline.Text.Length > 0;
         };
         conversation.Click += (_, _) =>
         {
@@ -291,6 +318,11 @@ internal sealed partial class CoachForm
         ActiveControl = questionBox;
     }
 
+    private Padding ScaledPadding(int left, int top, int right, int bottom) =>
+        new(Scale(left), Scale(top), Scale(right), Scale(bottom));
+
+    private int Scale(int pixels) => (int)Math.Round(pixels * DeviceDpi / 96d);
+
     private void SetLessonProgress(string? caption)
     {
         lessonProgressLabel.Text = caption ?? "";
@@ -308,17 +340,96 @@ internal sealed partial class CoachForm
             showInGame.Visible && showInGame.Enabled ? showInGame :
             takeOver.Visible && takeOver.Enabled ? takeOver : null;
         StyleAction(ask, guidance is null && ask.Enabled && cancelSaveChoice is null);
+        if (firstSuggestion is { } starter) StyleAction(starter, !ask.Enabled && turn is null);
         StyleAction(resume, guidance == resume);
         StyleAction(next, guidance == next);
         StyleAction(showInGame, guidance == showInGame);
         StyleAction(takeOver, guidance == takeOver);
     }
 
-    private static void PaintCardOutline(object? sender, PaintEventArgs e)
+    private void PaintCardOutline(object? sender, PaintEventArgs e)
     {
         if (sender is not Control card || card.ClientSize.Width < 2 || card.ClientSize.Height < 2) return;
-        using var stroke = new Pen(Outline);
-        e.Graphics.DrawRectangle(stroke, 0, 0, card.ClientSize.Width - 1, card.ClientSize.Height - 1);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var shape = LunaTheme.Rounded(Rectangle.Inflate(card.ClientRectangle, -1, -1), 15 * DeviceDpi / 96);
+        double glow = ReferenceEquals(card, animatedCard)
+            ? 1 - LunaMotion.EaseOut(Environment.TickCount64 - cardChangedAt, CardMotionMs) : 0;
+        Color border = SystemInformation.HighContrast ? SystemColors.WindowText : LunaTheme.Mix(LunaTheme.Border, Gold, .54 * glow);
+        using var stroke = new Pen(border);
+        e.Graphics.DrawPath(stroke, shape);
+    }
+
+    private static void PaintWelcome(object? sender, PaintEventArgs e)
+    {
+        if (SystemInformation.HighContrast || sender is not Control card || card.Width < 300 || card.Height < 75) return;
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var frame = LunaTheme.Rounded(Rectangle.Inflate(card.ClientRectangle, -1, -1), 15 * card.DeviceDpi / 96);
+        var state = g.Save();
+        g.SetClip(frame, CombineMode.Intersect);
+        int size = Math.Min(card.Height, card.Width / 2);
+        var moon = new Rectangle(card.Width - size - size / 13, card.Height - size + size / 7, size, size);
+        using var halo = new GraphicsPath();
+        halo.AddEllipse(Rectangle.Inflate(moon, size / 3, size / 3));
+        using var light = new PathGradientBrush(halo)
+        {
+            CenterColor = Color.FromArgb(52, 179, 132, 83), SurroundColors = [Color.Transparent]
+        };
+        g.FillPath(light, halo);
+        using var orbit = new Pen(Color.FromArgb(42, Gold));
+        for (int ring = 1; ring <= 3; ring++)
+            g.DrawEllipse(orbit, Rectangle.Inflate(moon, size * ring / 13, size * ring / 13));
+        float shiftX = size * .24f, shiftY = size * .10f;
+        float axis = (float)(Math.Atan2(shiftY, shiftX) * 180 / Math.PI);
+        float angle = (float)(Math.Acos(Math.Sqrt(.24 * .24 + .10 * .10)) * 180 / Math.PI);
+        using var crescent = new GraphicsPath();
+        crescent.AddArc(moon, axis + 180 + angle, 360 - 2 * angle);
+        crescent.AddArc(new RectangleF(moon.X - shiftX, moon.Y - shiftY, size, size), axis + angle, -2 * angle);
+        crescent.CloseFigure();
+        using var rim = new LinearGradientBrush(moon, Color.FromArgb(5, Gold), Color.FromArgb(78, Gold), 38f);
+        g.FillPath(rim, crescent);
+        g.Restore(state);
+    }
+
+    private void AnimateCard(Control card)
+    {
+        if (!card.Visible || !LunaMotion.Enabled) return;
+        animatedCard?.Invalidate();
+        cardChangedAt = Environment.TickCount64;
+        animatedCard = card;
+        visualTimer.Start();
+        card.Invalidate();
+    }
+
+    private void SetActivityAppearance()
+    {
+        bool busy = turn is not null;
+        if (activityVisible == busy) return;
+        activityVisible = busy;
+        activityField?.Invalidate();
+        if (busy && Visible && !onlineSettingsOpen && LunaMotion.Enabled) visualTimer.Start();
+    }
+
+    private void PaintActivity(object? sender, PaintEventArgs e)
+    {
+        if (!activityVisible || sender is not Control field) return;
+        LunaTheme.Progress(e.Graphics, ActivityBand(field), Environment.TickCount64, visualTimer.Enabled, Gold);
+    }
+
+    private static Rectangle ActivityBand(Control field) => new(8, field.Height - 4, Math.Max(0, field.Width - 16), 2);
+
+    private void AdvanceVisuals()
+    {
+        if (Disposing || IsDisposed) return;
+        if (animatedCard is { } card)
+        {
+            if (!Visible || !card.Visible || Environment.TickCount64 - cardChangedAt >= CardMotionMs)
+                animatedCard = null;
+            card.Invalidate();
+        }
+        bool busy = Visible && !onlineSettingsOpen && activityVisible;
+        if (busy && activityField is { } field) field.Invalidate(ActivityBand(field));
+        if (!busy && animatedCard is null) visualTimer.Stop();
     }
 
     private static void PaintMoon(object? sender, PaintEventArgs e)
@@ -326,7 +437,7 @@ internal sealed partial class CoachForm
         if (sender is not Control mark) return;
         float size = Math.Min(mark.Width, mark.Height);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var halo = new SolidBrush(Color.FromArgb(51, 42, 34));
+        using var halo = new SolidBrush(Color.FromArgb(49, 42, 39));
         using var ink = new SolidBrush(Gold);
         e.Graphics.FillEllipse(halo, 0, 0, size - 1, size - 1);
         e.Graphics.FillEllipse(ink, size * .24f, size * .24f, size * .49f, size * .49f);
@@ -342,8 +453,8 @@ internal sealed partial class CoachForm
     private static TableLayoutPanel FieldFrame(TextBox input)
     {
         var frame = Stack(1);
-        frame.Padding = new Padding(10, 8, 10, 8);
-        frame.BackColor = Color.FromArgb(29, 29, 33);
+        frame.Padding = new Padding(13, 11, 13, 11);
+        frame.BackColor = LunaTheme.Field;
         input.BackColor = frame.BackColor;
         input.Font = new Font("Segoe UI", 11);
         input.BorderStyle = BorderStyle.None;
@@ -352,8 +463,11 @@ internal sealed partial class CoachForm
         AddRow(frame, input);
         frame.Paint += (_, e) =>
         {
-            using var pen = new Pen(input.Focused ? Gold : Outline);
-            e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
+            if (frame.Width < 4 || frame.Height < 4) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var pen = new Pen(input.Focused ? Gold : LunaTheme.Border);
+            using var shape = LunaTheme.Rounded(Rectangle.Inflate(frame.ClientRectangle, -1, -1), 10 * frame.DeviceDpi / 96);
+            e.Graphics.DrawPath(pen, shape);
         };
         frame.Click += (_, _) => input.Focus();
         input.GotFocus += (_, _) => frame.Invalidate();
@@ -374,54 +488,26 @@ internal sealed partial class CoachForm
 
     private static Button ActionButton(string text, bool primary = false)
     {
-        var button = new Button
+        var button = new LunaButton
         {
-            Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat,
-            Padding = new Padding(9, 3, 9, 3),
-            Margin = new Padding(0, 0, 7, 3), UseVisualStyleBackColor = false
+            Text = text, AutoSize = true, MinimumSize = new Size(40, 35),
+            Padding = new Padding(13, 5, 13, 5),
+            Margin = new Padding(0, 0, 8, 4)
         };
         StyleAction(button, primary);
-        button.Paint += PaintDisabledAction;
         return button;
-    }
-
-    private static void PaintDisabledAction(object? sender, PaintEventArgs e)
-    {
-        if (sender is not Button { Enabled: false } button || SystemInformation.HighContrast) return;
-        var bounds = Rectangle.Inflate(button.ClientRectangle, -2, -2);
-        using var fill = new SolidBrush(Surface);
-        e.Graphics.FillRectangle(fill, bounds);
-        var alignment = button.TextAlign == ContentAlignment.MiddleLeft
-            ? TextFormatFlags.Left | TextFormatFlags.WordBreak : TextFormatFlags.HorizontalCenter;
-        if (button.TextAlign == ContentAlignment.MiddleLeft) bounds.Inflate(-button.Padding.Left, 0);
-        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, bounds, Color.FromArgb(166, 160, 155),
-            alignment | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private static void StyleAction(Button button, bool primary)
     {
-        button.BackColor = primary ? Gold : Surface;
-        button.ForeColor = primary ? Background : Ink;
-        button.FlatAppearance.BorderColor = primary ? Gold : Outline;
-        button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(248, 208, 146) : Outline;
+        if (button is LunaButton styled) styled.Appearance = primary ? LunaButtonStyle.Primary : LunaButtonStyle.Quiet;
     }
 
     private static void StyleTab(Button button, bool selected)
     {
-        button.BackColor = selected ? Surface : Background;
-        button.ForeColor = selected ? Ink : Muted;
-        button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = Surface;
+        if (button is LunaButton styled) styled.Appearance = selected ? LunaButtonStyle.SelectedTab : LunaButtonStyle.Tab;
         button.AccessibleDescription = selected ? "Bieżąca karta" : null;
         button.Invalidate();
-    }
-
-    private void DrawTabSelection(object? sender, PaintEventArgs e)
-    {
-        if (sender is not Button button || (button == onlineSettings) != onlineSettingsOpen) return;
-        using var brush = new SolidBrush(Gold);
-        int height = Math.Max(2, button.DeviceDpi / 48);
-        e.Graphics.FillRectangle(brush, 0, button.Height - height, button.Width, height);
     }
 
     private static TableLayoutPanel Stack(int columns) => new()
@@ -461,7 +547,8 @@ internal sealed partial class CoachForm
     {
         if (disposing)
         {
-            replyTransition.Dispose();
+            visualTimer.Dispose();
+            windowIcon?.Dispose();
             var previousImage = pointPreview.Image;
             pointPreview.Image = null;
             previousImage?.Dispose();

@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Luna.ico</ApplicationIcon>
     <AssemblyName>Atlas-Polska</AssemblyName>
     <RootNamespace>Atlas2</RootNamespace>
     <Product>Atlas EU4</Product>
@@ -14,6 +15,7 @@
     <Description>Luna, doradczyni kampanii w Europa Universalis IV</Description>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Luna.ico" LogicalName="Atlas2.Luna.ico" />
     <None Update="START.md" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Compile Include="../../sources/eu4/advisor/capture/CaptureCommand.cs;../../sources/eu4/advisor/capture/WindowCapture.cs"
              Link="Capture/%(Filename)%(Extension)" />

@@ -62,6 +62,9 @@ for line in sys.stdin:
             assert arguments == {"question": "Jaka jest data?", "expected_pid": 42, "save": "Ładny zapis.eu4"}
             result = {"handled": True, "available": True, "message": "Jest 17 marca 1719 roku.",
                       "source": "save", "game_date": "1719.3.17", "save": "Ładny zapis.eu4"}
+    elif name == "eu4_luna_situation":
+        send({"id": request["id"], "error": {"code": -32601, "message": "Unsupported tool in this version"}})
+        continue
     elif name == "eu4_luna_navigation_probe":
         if arguments.get("hang"):
             time.sleep(60)

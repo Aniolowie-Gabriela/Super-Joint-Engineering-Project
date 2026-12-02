@@ -40,6 +40,7 @@ internal sealed class Overlay : IDisposable
 
         screenBounds = bounds;
         window.Bounds = bounds;
+        window.BeginEntrance();
         window.Show();
         if (!window.Visible || window.Bounds != bounds || !GameWindow.IsCurrent(frame) || !canShow())
         {
@@ -65,6 +66,7 @@ internal sealed class Overlay : IDisposable
         targetLifetime?.Dispose();
         targetLifetime = null;
         verifyCampaignOrWidget = null;
+        window.EndEntrance();
         window.Hide();
         if (hadTarget) TargetHidden?.Invoke();
     }
@@ -145,9 +147,12 @@ internal sealed class Overlay : IDisposable
     private sealed class BorderWindow : Form
     {
         private static readonly Color ClearColor = Color.FromArgb(255, 0, 255);
-        private static readonly Color HighlightColor = Color.FromArgb(255, 220, 60);
+        private static readonly Color HighlightColor = LunaTheme.Gold;
+        private readonly UiTimer motion = new() { Interval = 16 };
         private Rectangle target;
         private Point[] arrow = [];
+        private long entranceStart;
+        private int arrowDirection, travel;
 
         public BorderWindow()
         {
@@ -159,6 +164,11 @@ internal sealed class Overlay : IDisposable
             BackColor = ClearColor;
             TransparencyKey = ClearColor;
             DoubleBuffered = true;
+            motion.Tick += (_, _) =>
+            {
+                if (Environment.TickCount64 - entranceStart >= 310) motion.Stop();
+                Invalidate();
+            };
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -179,7 +189,11 @@ internal sealed class Overlay : IDisposable
                 direction = -direction;
                 length = size;
             }
-            int shoulder = size / 2;
+            int shoulder = length / 2;
+            travel = Math.Min(size / 3, direction > 0 ? frame.ClientBounds.Right - (tipX + length) - 3 :
+                tipX - length - frame.ClientBounds.Left - 2);
+            travel = Math.Max(0, travel);
+            arrowDirection = direction;
             Point[] screen = [
                 new(tipX, y), new(tipX + shoulder * direction, y - size / 3),
                 new(tipX + shoulder * direction, y - size / 7), new(tipX + length * direction, y - size / 7),
@@ -188,12 +202,28 @@ internal sealed class Overlay : IDisposable
             ];
             var pointer = Rectangle.FromLTRB(screen.Min(p => p.X) - 2, screen.Min(p => p.Y) - 2,
                 screen.Max(p => p.X) + 3, screen.Max(p => p.Y) + 3);
+            if (direction > 0) pointer.Width += travel;
+            else pointer = new Rectangle(pointer.Left - travel, pointer.Top, pointer.Width + travel, pointer.Height);
             Rectangle bounds = Rectangle.Intersect(frame.ClientBounds, Rectangle.Union(targetBounds, pointer));
             target = targetBounds;
             target.Offset(-bounds.Left, -bounds.Top);
             arrow = screen.Select(p => new Point(p.X - bounds.Left, p.Y - bounds.Top)).ToArray();
             Invalidate();
             return bounds;
+        }
+
+        internal void BeginEntrance()
+        {
+            entranceStart = Environment.TickCount64;
+            if (LunaMotion.Enabled) motion.Start();
+        }
+
+        internal void EndEntrance() => motion.Stop();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) motion.Dispose();
+            base.Dispose(disposing);
         }
 
         protected override void WndProc(ref Message message)
@@ -227,23 +257,23 @@ internal sealed class Overlay : IDisposable
             if (outer.Width < 4 || outer.Height < 4)
                 return;
 
-            using var highlight = new SolidBrush(HighlightColor);
-            args.Graphics.FillRectangle(Brushes.Black, outer);
-            outer.Inflate(-1, -1);
-            args.Graphics.FillRectangle(highlight, outer);
-            int stroke = Math.Min(3, (Math.Min(outer.Width, outer.Height) - 1) / 2);
-            outer.Inflate(-stroke, -stroke);
-            args.Graphics.FillRectangle(Brushes.Black, outer);
-            outer.Inflate(-1, -1);
+            var g = args.Graphics;
+            // The layered window uses a color key. Opaque edges avoid magenta fringes over the map.
+            g.SmoothingMode = SmoothingMode.None;
+            double remaining = motion.Enabled ? 1 - LunaMotion.EaseOut(Environment.TickCount64 - entranceStart, 310) : 0;
+            using var outline = new Pen(Color.FromArgb(13, 19, 27), 4);
+            using var edge = new Pen(HighlightColor, 2);
+            outer.Inflate(-2, -2);
             if (outer.Width > 0 && outer.Height > 0)
             {
-                using var clear = new SolidBrush(ClearColor);
-                args.Graphics.FillRectangle(clear, outer);
+                g.DrawRectangle(outline, outer);
+                g.DrawRectangle(edge, outer);
             }
-            using var outline = new Pen(Color.FromArgb(16, 22, 28), 3) { LineJoin = LineJoin.Round };
-            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            args.Graphics.FillPolygon(highlight, arrow);
-            args.Graphics.DrawPolygon(outline, arrow);
+            if (arrow.Length == 0) return;
+            using var fill = new SolidBrush(HighlightColor);
+            g.TranslateTransform((float)(arrowDirection * travel * remaining), 0);
+            g.DrawPolygon(outline, arrow);
+            g.FillPolygon(fill, arrow);
         }
     }
 

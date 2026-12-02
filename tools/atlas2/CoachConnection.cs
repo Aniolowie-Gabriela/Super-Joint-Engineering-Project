@@ -23,12 +23,12 @@ internal sealed partial class CoachForm
         onlinePanel.Padding = new Padding(18, 15, 18, 16);
         onlinePanel.BackColor = Surface;
         onlinePanel.Paint += PaintCardOutline;
-        var heading = Caption("Rozmowa online i mikrofon");
+        var heading = Caption("Rozmowa i głos Luny");
         heading.Font = new Font("Segoe UI Semibold", 15);
         heading.ForeColor = Ink;
         heading.Margin = new Padding(0, 0, 0, 4);
         AddRow(onlinePanel, heading);
-        var scope = Caption("Jeden klucz włącza dyktowanie pytań i odpowiedzi AI w rozmowie. Dane kampanii i zapisy Luna odczytuje także bez klucza.");
+        var scope = Caption("Ten sam klucz włącza rozmowę online, mikrofon i głos Luny. Gdy zapytasz głosem, Luna przeczyta odpowiedź po polsku.");
         scope.Margin = new Padding(0, 0, 0, 14);
         AddRow(onlinePanel, scope);
         onlineSource.AccessibleRole = AccessibleRole.StatusBar;
@@ -45,7 +45,7 @@ internal sealed partial class CoachForm
         keyHint.Margin = new Padding(0, 5, 0, 10);
         AddRow(keyEditor, keyHint);
         AddRow(onlinePanel, keyEditor);
-        connectionFeedback.ForeColor = Color.FromArgb(255, 190, 164);
+        connectionFeedback.ForeColor = LunaTheme.Red;
         connectionFeedback.Margin = new Padding(0, 0, 0, 8);
         connectionFeedback.AccessibleRole = AccessibleRole.Alert;
         connectionFeedback.Visible = false;
@@ -54,7 +54,7 @@ internal sealed partial class CoachForm
         var actions = Inline();
         actions.Controls.AddRange([saveOpenAiKey, useAvailableKey, changeOpenAiKey, cancelKeyEdit, turnOffOpenAi]);
         AddRow(onlinePanel, actions);
-        var privacy = Caption("Podczas dyktowania OpenAI otrzymuje głos. Przy odpowiedzi online może otrzymać pytanie, dane widoczne dla gracza, wskazany obraz gry i ostatnią wymianę zdań.");
+        var privacy = Caption("OpenAI otrzymuje nagranie przy dyktowaniu i tekst odpowiedzi przy czytaniu na głos. Rozlicza obie usługi na Twoim koncie API. Przy odpowiedzi online może otrzymać pytanie, widoczne dane gry, wskazany obraz i ostatnią wymianę zdań. Do wyszukiwania trafia samo pytanie.");
         privacy.Margin = new Padding(0, 13, 0, 0);
         AddRow(onlinePanel, privacy);
         onlinePanel.SizeChanged += (_, _) =>
@@ -148,7 +148,7 @@ internal sealed partial class CoachForm
 
     private void ReportConnectionFeedback(string message, bool error = true)
     {
-        connectionFeedback.ForeColor = error ? Color.FromArgb(255, 190, 164) : Gold;
+        connectionFeedback.ForeColor = error ? LunaTheme.Red : Gold;
         connectionFeedback.Text = message;
         connectionFeedback.Visible = true;
         Report(message);
@@ -179,6 +179,7 @@ internal sealed partial class CoachForm
         StyleTab(onlineSettings, open);
         UpdateOnlineSettings();
         UpdateStatusVisibility();
+        AnimateCard(open ? onlinePanel : replyCard.Visible ? replyCard : welcomeCard);
     }
 
     private void FocusOnlineSettings()

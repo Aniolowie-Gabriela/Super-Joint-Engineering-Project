@@ -2,16 +2,19 @@
 
 **[Pobierz Lunę 2.0 preview 3 dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.3/Luna-EU4-Windows-x64.zip)**. Rozpakuj cały ZIP i uruchom `Atlas-Polska.exe`. Do odczytu mapy na żywo potrzebujesz EU4 1.37.5 z Anvil i Tongs. Instrukcja drużyny prowadzi od instalacji do pierwszego pytania i pokazuje, gdzie zmienić poszczególne części aplikacji. [Luna dla drużyny](docs/luna-dla-zespolu.md)
 
-Uruchom `Atlas-Polska.exe`. Możesz od razu zapytać o kampanię albo wybrać jedno z przykładowych pytań. Klucz OpenAI włącza dwie dodatkowe funkcje — odpowiedzi online i dyktowanie. W zakładce **Połączenie z OpenAI** wklej klucz i wybierz **Zapisz i włącz**. Na pasku w grze **Napisz** otwiera pole tekstowe, a **Nagraj pytanie** uruchamia mikrofon. Przy wyłączonym mikrofonie pasek pokazuje **Napisz do Luny** i **Ustaw mikrofon**.
+Uruchom `Atlas-Polska.exe`. Możesz od razu zapytać o kampanię albo wybrać jedno z przykładowych pytań. W zakładce **Połączenie z OpenAI** wklej klucz i wybierz **Zapisz i włącz**. Jeden klucz obsługuje odpowiedzi online, dyktowanie i czytanie na głos. Na pasku w grze **Napisz** otwiera pole tekstowe, a **Nagraj pytanie** uruchamia mikrofon. Przy wyłączonym mikrofonie pasek pokazuje **Napisz do Luny** i **Ustaw mikrofon**.
 
 Podczas dyktowania na pasku pojawia się tekst. **Zatrzymaj** kończy nagranie i zostawia tekst do poprawy. Kliknij słowo albo wybierz **Popraw tekst**. **Wyślij** przekazuje pytanie Lunie. W edytorze **Enter** wysyła, **Esc** zachowuje szkic, a **×** go porzuca. Po odpowiedzi możesz napisać kolejne pytanie lub wybrać **Dopytaj głosem**, gdy mikrofon jest włączony.
 
 Na mapie **F7** zapamiętuje wskazane miejsce i otwiera pole tekstowe. Po włączeniu głosu możesz przytrzymać **F8** nad wybranym obiektem i puścić klawisz, żeby zapytać o niego. Podczas pokazu złota strzałka Luny wskazuje cel, a Ty możesz swobodnie korzystać z myszy. **Esc** lub **Teraz ja** kończy pokaz. **F9** wstrzymuje prowadzenie do wznowienia lekcji.
 
+W bieżącym kodzie nakładkę przeniesiesz za uchwyt z kropek. Przycisk **−** zwija ją do przycisku **Luna**, który przywraca szkic lub odpowiedź. Po pytaniu głosowym tekst czyta głos OpenAI po polsku na tym samym kluczu API. Odsłuch jest płatny według taryfy API. Kliknij **Napisz** lub **Dopytaj tekstem**, aby zadać następne pytanie z klawiatury.
+
 Zacznij własnymi słowami, na przykład „Pierwszy raz widzę tę mapę. Co mogę teraz zrobić?”. Luna może odczytać kraj, stolicę, datę, skarbiec, własne armie i otwarte wydarzenia. Przy połączeniu online wykorzystuje te dane i ostatnią wymianę zdań, by pomóc wybrać następny krok. W trybie lokalnym pokazuje sytuację państwa i podpowiada, gdzie sprawdzić miesięczny bilans. Przycisk **Pokaż w grze** prowadzi do omawianego miejsca, jeśli Luna potrafi je wskazać.
 
 - „Ile mam dukatów?” korzysta z odczytu kampanii. Przy odpowiedzi z zapisu Luna podaje nazwę pliku i datę w grze. Konkretny plik możesz wskazać słowami „z zapisu «Polska.eu4»”.
 - „Ile wydaję na utrzymanie armii?” pokazuje koszt z Gospodarki albo z ostatniego rozliczenia w zapisie. Wybierz **Dopytaj tekstem** lub **Dopytaj głosem** i poproś „Pokaż mi tę pozycję”, żeby Luna wskazała wiersz na ekranie Gospodarki.
+- „Wyszukaj w internecie, jak działa agresywna ekspansja w EU4” wysyła pytanie do wyszukiwarki OpenAI. Linki znajdziesz w pełnej odpowiedzi. Wyszukiwanie wymaga włączonego połączenia z OpenAI.
 - „Porównaj «przed.eu4» z «po.eu4»” pokazuje różnice między plikami tej samej kampanii, między innymi zmianę skarbca i długu.
 - „Pokaż, gdzie zaciąga się pożyczkę” kieruje Lunę do przycisku w Gospodarce. „Oprowadź mnie po gospodarce” rozpoczyna lekcję. Zbyszek przechodzi do następnego kroku albo wybiera „Teraz ja”.
 

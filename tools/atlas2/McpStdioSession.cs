@@ -6,6 +6,7 @@ using System.Text.Json;
 namespace Atlas2;
 
 internal sealed class CampaignBackendStartException(string message) : IOException(message);
+internal sealed class CampaignRequestException() : IOException("Serwer kampanii odrzucił odczyt. Jeśli problem wraca, zaktualizuj Lunę.");
 
 // One outstanding request at a time. Discard the stream after an interrupted request.
 internal sealed class McpStdioSession(Func<ProcessStartInfo> configure, TimeSpan requestTimeout) : IDisposable
@@ -70,7 +71,7 @@ internal sealed class McpStdioSession(Func<ProcessStartInfo> configure, TimeSpan
                 timeout.Token.ThrowIfCancellationRequested();
                 return result;
             }
-            catch
+            catch (Exception error) when (error is not CampaignRequestException)
             {
                 lock (lifecycle)
                     StopProcess();
@@ -86,6 +87,11 @@ internal sealed class McpStdioSession(Func<ProcessStartInfo> configure, TimeSpan
             throw new TimeoutException("Lokalny serwer kampanii nie odpowiedział na czas. Spróbuj ponownie.");
         }
         catch (CampaignBackendStartException)
+        {
+            token.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (CampaignRequestException)
         {
             token.ThrowIfCancellationRequested();
             throw;
@@ -182,7 +188,7 @@ internal sealed class McpStdioSession(Func<ProcessStartInfo> configure, TimeSpan
     {
         int id = ++requestId;
         await SendAsync(server, new { jsonrpc = "2.0", id, method, @params = parameters }, token).ConfigureAwait(false);
-        while (await server.StandardOutput.ReadLineAsync().WaitAsync(token).ConfigureAwait(false) is { } line)
+        while (await server.StandardOutput.ReadLineAsync(token).ConfigureAwait(false) is { } line)
         {
             using var response = JsonDocument.Parse(line);
             var root = response.RootElement;
@@ -191,7 +197,14 @@ internal sealed class McpStdioSession(Func<ProcessStartInfo> configure, TimeSpan
                 continue;
 
             var result = McpJson.GetProperty(root, "result");
-            if (McpJson.GetString(root, "jsonrpc") != "2.0" || result.ValueKind != JsonValueKind.Object)
+            if (McpJson.GetString(root, "jsonrpc") != "2.0")
+                throw new IOException("Nieprawidłowa odpowiedź MCP.");
+            var error = McpJson.GetProperty(root, "error");
+            if (method == "tools/call" && result.ValueKind == JsonValueKind.Undefined &&
+                McpJson.GetProperty(error, "code") is { ValueKind: JsonValueKind.Number } code &&
+                code.TryGetInt32(out _) && McpJson.GetString(error, "message") is not null)
+                throw new CampaignRequestException();
+            if (result.ValueKind != JsonValueKind.Object || error.ValueKind != JsonValueKind.Undefined)
                 throw new IOException("Nieprawidłowa odpowiedź MCP.");
             return result.Clone();
         }

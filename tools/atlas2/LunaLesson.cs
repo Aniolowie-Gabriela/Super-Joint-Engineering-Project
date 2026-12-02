@@ -4,6 +4,13 @@ using System.Text.RegularExpressions;
 
 namespace Atlas2;
 
+internal sealed record LunaWebAnswer(string Message, string LinkedMessage, IReadOnlySet<string> Links)
+{
+    internal static bool TryLink(string value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Uri? uri) =>
+        Uri.TryCreate(value, UriKind.Absolute, out uri) && uri.Scheme is "http" or "https" &&
+        uri.HostNameType == UriHostNameType.Dns && uri.Host.Contains('.') && !uri.IsLoopback && uri.UserInfo.Length == 0;
+}
+
 internal sealed record LessonStep(string Tab, string? Selector, string Title, string Explanation)
 {
     public bool ShowInGame { get; init; }
@@ -280,6 +287,10 @@ internal sealed class LunaLesson
     // A standalone lookup can be answered exactly by the local reader. Interpreting a decision needs the whole question.
     internal static bool IsDirectLookup(string question) => Regex.IsMatch(Normalize(question),
         @"^(?:ile|ilu|jaki(?:e|ego)? (?:jest|sa|mam)|jaka (?:jest|mam)|ktory|kiedy jest|czy (?:mam|jest|sa)|gdzie (?:stoi|sa|jest))\b");
+
+    internal static bool IsWebSearchRequest(string question) => Regex.IsMatch(Normalize(question),
+        @"^(?:luna )?(?:prosze )?(?:(?:czy )?mozesz )?(?:(?:wyszukaj|wyszukac|wygoogluj)\b|(?:poszukaj|sprawdz(?:ic)?|znajdz|znalezc)\b.*\b(?:w (?:sieci|internecie)|online)\b)",
+        RegexOptions.CultureInvariant);
 
     internal static string WithoutTextOnlyConstraint(string normalizedQuestion) =>
         Regex.Replace(NoNavigation.Replace(normalizedQuestion, " ").Trim(), " +", " ");

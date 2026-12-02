@@ -15,6 +15,7 @@ internal static class DictationChecks
     internal static async Task RunAsync()
     {
         TestPcm();
+        await ReadAloudAsync();
         await LivePartialAndFinalAsync();
         await StopDuringConnectAsync();
         await CancelDuringConnectAsync();
@@ -26,6 +27,36 @@ internal static class DictationChecks
         await RecordingLimitAsync();
         await QueueOverflowAsync();
         Console.WriteLine("OK: live Polish dictation, exact PCM and level, silence, pending and final frames, cancellation, limits, and errors.");
+    }
+
+    private static async Task ReadAloudAsync()
+    {
+        using var socket = new FakeSocket();
+        const string text = "Masz 42 dukaty.";
+        var reading = RealtimeSpeech.ReadAsync(socket, text, default);
+        using var request = await socket.NextRequestAsync();
+        var response = request.RootElement.GetProperty("response");
+        Equal("none", response.GetProperty("conversation").GetString()!, "No shared conversation for speech");
+        Equal(text, response.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString()!,
+            "Speech receives the answer text");
+        Equal(24000, response.GetProperty("audio").GetProperty("output").GetProperty("format").GetProperty("rate").GetInt32(),
+            "Playback sampling rate");
+        socket.Reply("""{"type":"session.created"}""");
+        socket.Reply("""{"type":"response.output_audio.delta","delta":"AQI="}""", fragmented: true);
+        socket.Reply("""{"type":"response.output_audio.delta","delta":"AwQ="}""");
+        socket.Reply("""{"type":"response.done","response":{"status":"completed"}}""");
+        var wav = await reading.WaitAsync(WaitLimit);
+        Equal(24000, BinaryPrimitives.ReadInt32LittleEndian(wav.AsSpan(24)), "24 kHz WAV header");
+        Check(wav.AsSpan(44).SequenceEqual(new byte[] { 1, 2, 3, 4 }), "Every audio frame plays once in order");
+        var incomplete = RealtimeSpeech.ReadAsync(socket, text, default);
+        socket.Reply("""{"type":"response.done","response":{"status":"incomplete"}}""");
+        try { await incomplete.WaitAsync(WaitLimit); throw new Exception("Incomplete audio accepted."); }
+        catch (InvalidDataException) { }
+        using var cancel = new CancellationTokenSource();
+        var pending = RealtimeSpeech.ReadAsync(socket, text, cancel.Token);
+        cancel.Cancel();
+        await ExpectCancellationAsync(pending);
+        Console.WriteLine("OK: OpenAI read-aloud request, audio frames, WAV, incomplete response and cancellation.");
     }
 
     private static void TestPcm()
@@ -229,7 +260,7 @@ internal static class DictationChecks
         Check(!rig.Socket.HasOutbound, "An incomplete recording must not commit.");
     }
 
-    private static async Task ExpectCancellationAsync(Task<string> task)
+    private static async Task ExpectCancellationAsync(Task task)
     {
         try { await task.WaitAsync(WaitLimit); }
         catch (OperationCanceledException) { return; }

@@ -18,6 +18,8 @@ Na mapie **F7** zapamiętuje miejsce pod kursorem i otwiera pole do pisania. Naj
 
 ### Podłącz mikrofon i odpowiedzi online
 
+W bieżącej wersji ten sam klucz służy też do czytania odpowiedzi na pytania głosowe. Luna wysyła do modelu `gpt-realtime-2.1-mini` treść gotowej odpowiedzi i odtwarza polski głos. Przełączenie okna lub rozpoczęcie następnego pytania zatrzymuje odsłuch. Pytania tekstowe pozostają ciche. [Odczyt odpowiedzi](../tools/atlas2/RealtimeSpeech.cs)
+
 Jeśli przy odpowiedzi widać klawiaturę i **Dopytaj tekstem**, Luna czeka na wpisane pytanie. Kliknij **Głos wyłączony · Włącz mikrofon** na tej samej nakładce. W ustawieniach wybierz **Włącz ponownie** przy działającym zapisanym kluczu albo **Zmień klucz** i **Zapisz i włącz**, jeśli OpenAI odrzuciło klucz. Po włączeniu głosu wróć na mapę i przytrzymaj **F8**, aż skończysz mówić.
 
 Pytania o dane kampanii i istniejące zapisy działają lokalnie. Jeden klucz OpenAI włącza dyktowanie i odpowiedzi modelu online. W zakładce **Połączenie z OpenAI** wklej klucz. Kropki ukrywają jego treść, a licznik pod polem pokazuje, ile znaków zostało wpisanych. Naciśnij **Zapisz i włącz** lub **Enter**.

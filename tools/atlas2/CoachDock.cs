@@ -9,6 +9,7 @@ internal sealed partial class CoachForm
     private DockError? dockError;
     private bool dockAnswerVisible;
     private bool dockPauseVisible;
+    private bool dockMinimized;
     private bool editingDockDraft;
     private bool dockTurn;
     private int dockActionEpoch;
@@ -59,6 +60,7 @@ internal sealed partial class CoachForm
     {
         if (SameGame(dockGame, game)) return;
         dockGame = game;
+        dockMinimized = false;
         campaignBeforeCapture = null;
         EndGuidance("Okno gry się zmieniło. Pokaż miejsce ponownie.");
         guidanceNotice = null;
@@ -119,8 +121,7 @@ internal sealed partial class CoachForm
         }
         if (speakingGame?.Window == window)
         {
-            speakingGame = null;
-            voice.StopSpeaking();
+            StopSpeech();
         }
     }
 
@@ -128,6 +129,12 @@ internal sealed partial class CoachForm
     {
         if (closed || !GameWindow.IsForeground(game)) return;
         RememberDockGame(game);
+        if (action is LunaDockAction.Minimize or LunaDockAction.Restore)
+        {
+            dockMinimized = action == LunaDockAction.Minimize;
+            RefreshDock();
+            return;
+        }
         guidanceNotice = null;
         game = game with { CursorClient = null };
         switch (action)
@@ -137,6 +144,11 @@ internal sealed partial class CoachForm
                 break;
             case LunaDockAction.Write:
                 BeginDockEdit(game, LunaDockEditMode.Question);
+                break;
+            case LunaDockAction.WriteReply:
+                if (answerContext is { } prior && SameGame(prior.Game, game))
+                    BeginDockEdit(game, LunaDockEditMode.FollowUp, context: prior);
+                else BeginDockEdit(game, LunaDockEditMode.Question);
                 break;
             case LunaDockAction.FollowUp when answerContext is { } context && SameGame(context.Game, game):
                 if (luna is not null) StartDictation(game, fromHotkey: false, context);
@@ -430,6 +442,7 @@ internal sealed partial class CoachForm
                     : active.Transcript + "\nKończę rozpoznawanie…")
                 : new(LunaDockMode.Recording, active.Transcript.Length == 0 ? "Mów teraz. Tu pojawi się tekst." : active.Transcript,
                     LunaDockAction.Send, LunaDockAction.Stop,
+                    Headline: "Nagrywam",
                     Source: active.FromHotkey ? "Puść F8, aby wysłać pytanie." : "Zatrzymaj nagranie, aby sprawdzić tekst.");
         }
         else if (guiding && guidanceSearch is not null)
@@ -438,7 +451,7 @@ internal sealed partial class CoachForm
         }
         else if (turn is not null && !guiding && guidanceNotice is null && SameGame(turnGame, dockGame))
         {
-            state = new(LunaDockMode.Waiting, "Szukam odpowiedzi…");
+            state = new(LunaDockMode.Waiting, status.Text == SearchingWeb ? SearchingWeb : "Szukam odpowiedzi…");
         }
         else if (saveChoiceRequest is { } request && SameGame(request.Game, dockGame))
         {
@@ -452,7 +465,7 @@ internal sealed partial class CoachForm
         else if (dockDraft is { } draft && SameGame(draft.Point.Game, dockGame))
         {
             state = new(LunaDockMode.Draft, draft.Text, LunaDockAction.Send, LunaDockAction.EditText,
-                Headline: draft.Context is null ? null : "Dopytanie");
+                Headline: draft.Context is null ? "Sprawdź pytanie" : "Sprawdź dopytanie");
         }
         else if (dockAnswerVisible && SameGame(answerGame, dockGame))
         {
@@ -500,8 +513,13 @@ internal sealed partial class CoachForm
         if (!canUseVoice && state.Mode is LunaDockMode.Answer or LunaDockMode.Lesson)
             voiceSetup = savedCredential?.AuthenticationRejected == true
                 ? "Brak dostępu do OpenAI · Ustaw głos" : "Głos wyłączony · Włącz mikrofon";
-        dock.SetState(state with { CanUseVoice = canUseVoice, CanCollapse = !guiding,
-            Source = cancelHint ?? state.Source, VoiceSetup = voiceSetup });
+        if (guiding || state.Mode is LunaDockMode.Recording or LunaDockMode.Transcribing or LunaDockMode.Waiting)
+            dockMinimized = false;
+        dock.SetState(dockMinimized ? new(LunaDockMode.Minimized) : state with
+        {
+            CanUseVoice = canUseVoice, CanCollapse = !guiding,
+            Source = cancelHint ?? speechNotice ?? state.Source, VoiceSetup = voiceSetup
+        });
     }
 
     private static string FirstLine(string text)

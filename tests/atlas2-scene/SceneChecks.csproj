@@ -14,11 +14,16 @@
     <Compile Include="../../tools/atlas2/LiveDictation.cs" Link="LiveDictation.cs" />
     <Compile Include="../../tools/atlas2/LunaClient.cs" Link="LunaClient.cs" />
     <Compile Include="../../tools/atlas2/LunaLesson.cs" Link="LunaLesson.cs" />
+    <Compile Include="../../tools/atlas2/LunaDock.cs" Link="LunaDock.cs" />
+    <Compile Include="../../tools/atlas2/LunaDockPlacement.cs" Link="LunaDockPlacement.cs" />
+    <Compile Include="../../tools/atlas2/LunaDockEditor.cs" Link="LunaDockEditor.cs" />
+    <Compile Include="../../tools/atlas2/LunaTheme.cs" Link="LunaTheme.cs" />
     <Compile Include="../../tools/atlas2/LunaNavigator.cs" Link="LunaNavigator.cs" />
     <Compile Include="../../tools/atlas2/McpStdioSession.cs" Link="McpStdioSession.cs" />
     <Compile Include="../../tools/atlas2/SaveChoice.cs" Link="SaveChoice.cs" />
     <Compile Include="../../tools/atlas2/TongsDateClient.cs" Link="TongsDateClient.cs" />
     <Compile Include="../../tools/atlas2/Voice.cs" Link="Voice.cs" />
+    <Compile Include="../../tools/atlas2/RealtimeSpeech.cs" Link="RealtimeSpeech.cs" />
     <Compile Include="../../tools/atlas2/WaveInput.cs" Link="WaveInput.cs" />
     <Compile Include="../../tools/atlas2/WaveInput.LiveCapture.cs" Link="WaveInput.LiveCapture.cs" />
     <Compile Include="../../tools/atlas2/WindowCapture.cs" Link="WindowCapture.cs" />

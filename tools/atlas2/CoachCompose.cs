@@ -104,18 +104,28 @@ internal sealed partial class CoachForm
             question = new DockQuestion("", point, FromVoice: false, context);
         }
         dockError = null;
+        StopSpeech();
         StopGuidance();
         var edit = new DockEdit(mode, question);
         dockEdit = edit;
-        if (dock.BeginEdit(mode, question.Text))
+        bool opened = false;
+        try
         {
-            ReleaseShortcuts();
+            opened = dock.BeginEdit(mode, question.Text);
+            if (opened) ReleaseShortcuts();
         }
-        else if (ReferenceEquals(dockEdit, edit))
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.ExternalException)
         {
-            dockEdit = null;
-            ReportDockError(game, "Kliknij pole pytania ponownie.", question.Text.Length == 0
-                ? context is null ? LunaDockAction.Write : LunaDockAction.FollowUp : LunaDockAction.EditText);
+            // The main conversation can accept the same draft if Windows refuses the inline editor.
+        }
+        finally
+        {
+            if (!opened && ReferenceEquals(dockEdit, edit)) dockEdit = null;
+        }
+        if (!opened && GameWindow.IsForeground(game))
+        {
+            dockDraft = question;
+            OpenConversation(game, rememberPointer: false);
         }
     }
 
