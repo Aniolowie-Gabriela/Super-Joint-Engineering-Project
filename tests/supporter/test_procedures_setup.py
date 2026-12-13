@@ -1,0 +1,1065 @@
+"""Procedury „Ustaw kraj” (eu4_supporter.game.country_setup) na atrapie Tongs.
+
+Atrapa naśladuje to, co zmierzono na żywo 2026-12-10: indeks [n] w selektorze bez all liczy tylko
+widoczne wiersze, listy przewijają się przyciskami (wiersz na klik) albo kółkiem, część kliknięć
+w tor suwaka nie trafia, herb kraju czasem tylko „gasi” zapamiętany widok, a błąd rejestru
+widżetów Tongs jest trwały.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Callable
+from typing import Any
+
+import jsonschema
+import pytest
+
+from eu4_supporter.game.country_setup import Slider, _visible_rank_selector
+from eu4_supporter.game.procedures import MSG_REGISTRY, PROCEDURE_NAMES, GameProcedures
+from eu4_supporter.game.setup_specs import SETUP_NAMES, SETUP_SPECS
+from tests.supporter.test_procedures import FakeTongs, _label, text, w
+
+REGISTRY = {"ok": False, "error": "registry", "message": "the widget registry is unreadable"}
+
+
+class SetupTongs(FakeTongs):
+    """FakeTongs plus: index semantics of Tongs, rect hit-testing, events, wheel, registry error."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict[str, Any]] = []
+        self.on_scroll: Callable[[int, int, int], None] = lambda steps, x, y: None
+        self.registry_broken = False
+        self.break_after: str | None = None  # a ui_click selector after which the registry breaks
+
+    def match(self, selector: str, everything: bool = False) -> list[dict[str, Any]]:
+        """Like Tongs: "name[n]" is the n-th match among the nodes the read includes (without all:
+        only visible ones), so an all=true path index is not a click selector after a scroll."""
+        self._paths()
+        steps: list[tuple[bool, str]] = []
+        desc = False
+        for token in selector.split("/"):
+            if token == "":
+                desc = True
+                continue
+            steps.append((desc, token))
+            desc = False
+
+        def below(node: dict[str, Any]) -> list[dict[str, Any]]:
+            out = []
+            for child in node["children"]:
+                if child["visible"] or everything:
+                    out.append(child)
+                    out += below(child)
+            return out
+
+        current = [{"children": self.windows, "visible": True, "name": ""}]
+        for desc, pattern in steps:
+            found: list[dict[str, Any]] = []
+            base, _, rest = pattern.partition("[")
+            for node in current:
+                pool = below(node) if desc else [c for c in node["children"] if c["visible"] or everything]
+                if rest:
+                    if everything:
+                        hits = [c for c in pool if _label(c).lower() == pattern.lower()]
+                    else:
+                        same = [c for c in pool if fnmatch.fnmatchcase(c["name"].lower(), base.lower())]
+                        n = int(rest.rstrip("]"))
+                        hits = same[n - 1:n]
+                else:
+                    hits = [c for c in pool if fnmatch.fnmatchcase(c["name"].lower(), base.lower())]
+                found += [c for c in hits if all(c is not f for f in found)]
+            current = found
+        return current
+
+    def node_at(self, point: tuple[int, int] | None) -> dict[str, Any] | None:
+        hit = super().node_at(point)
+        if hit is not None or point is None:
+            return hit
+        best = None
+        stack = [(n, 0) for n in self.windows]
+        while stack:
+            node, depth = stack.pop()
+            stack += [(c, depth + 1) for c in node["children"]]
+            r = node.get("rect")
+            if r and r["x"] <= point[0] < r["x"] + r["w"] and r["y"] <= point[1] < r["y"] + r["h"]:
+                if best is None or depth >= best[1]:
+                    best = (node, depth)
+        return best[0] if best else None
+
+    async def __call__(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self.registry_broken and name in ("tongs_ui_tree", "tongs_ui_find", "tongs_ui_click"):
+            self.calls.append((name, dict(args)))
+            return dict(REGISTRY)
+        match name:
+            case "tongs_event_list":
+                self.calls.append((name, dict(args)))
+                return {"ok": True, "events": list(self.events)}
+            case "tongs_scroll":
+                self.calls.append((name, dict(args)))
+                self.on_scroll(args["steps"], args.get("x"), args.get("y"))
+                return {"ok": True}
+            case "tongs_player":
+                self.calls.append((name, dict(args)))
+                return {"ok": True, "tag": self.player, "date": "1445.1.1"}
+        answer = await super().__call__(name, args)
+        if name == "tongs_ui_click" and self.break_after and args.get("selector") == self.break_after and answer.get("ok"):
+            self.registry_broken = True
+        return answer
+
+
+def run_procs(fake: SetupTongs) -> GameProcedures:
+    async def sleep(seconds: float) -> None:
+        fake.calls.append(("sleep", {"seconds": seconds}))
+
+    return GameProcedures(fake, sleep=sleep)
+
+
+class ScrollRows:
+    """A list showing ``page`` rows from ``offset``: down/up buttons move one row, the wheel by steps."""
+
+    def __init__(self, rows: list[dict[str, Any]], page: int) -> None:
+        self.rows, self.page, self.offset = rows, page, 0
+        self.refresh()
+
+    def refresh(self) -> None:
+        for i, row in enumerate(self.rows):
+            row["visible"] = self.offset <= i < self.offset + self.page
+
+    def move(self, by: int) -> None:
+        self.offset = max(0, min(max(0, len(self.rows) - self.page), self.offset + by))
+        self.refresh()
+
+    def slider(self) -> dict[str, Any]:
+        return w("standardlistbox_slider", w("downButton", on_click=lambda: self.move(1)),
+                 w("upButton", on_click=lambda: self.move(-1)), kind="other")
+
+
+# --------------------------------------------------------------------------- the scene
+
+TABS = ("court", "diplomacy", "economy", "estates", "military")
+VIEW_NAMES = {"court": "countrycourtview", "diplomacy": "countrydiplomacyview", "economy": "countryeconomyview",
+              "estates": "countryestatesview", "military": "countrymilitaryview"}
+TRACK = {"x": 462, "w": 276, "h": 24}
+
+
+class Game:
+    """Poland on 1 January 1445 as measured: topbar, alerts, the country view and its tabs."""
+
+    def __init__(self, fake: SetupTongs, *, mil: str = "48", shield_misses: int = 0) -> None:
+        self.fake = fake
+        self.tab = "court"
+        self.mil = mil
+        self.shield_misses = shield_misses
+        self.advisors = ["Jan Judycki", "No Advisor", "No Advisor"]
+        self.rivals: list[str | None] = [None, None, None]
+        self.candidates = [("TEU", "Teutonic Order", "-152", "-27%", "No navy"), ("HUN", "Hungary", "-20", "+40%", "No navy"),
+                           ("LIT", "Lithuania", "+50", "-10%", "No navy"), ("BOH", "Bohemia", "0", "+5%", "No navy"),
+                           ("DAN", "Denmark", "-5", "-60%", "+300%"), ("HAB", "Austria", "-10", "+20%", "No navy")]
+        self.candidate_page = 6
+        self.select_rivals_open = False
+        self.estates = [{"name": "Clergy", "loyalty": "49%", "influence": "18%", "privileges": 0},
+                        {"name": "Szlachta", "loyalty": "50%", "influence": "56%", "privileges": 1},
+                        {"name": "Burghers", "loyalty": "49%", "influence": "14%", "privileges": 0}]
+        self.crown = 30
+        self.crown_enabled = {"sell_titles": True, "summon_diet": True, "seize_land": True}
+        self.hidden_estates: set[int] = set()   # estate rows scrolled out of the list (visible false)
+        self.hidden_crown: set[str] = set()     # crown land action rows with visible false
+        self.privileges = [("Burghers Land Rights", "-5%", True), ("Land of Commerce", "-10%", True),
+                           ("Burghers in the Admiralty", "0%", False), ("Patronage of the Arts", "0%", True),
+                           ("Burghers Crown Possessions", "-5%", True), ("Commercial Advisory Board", "0%", True)]
+        self.privilege_rows: ScrollRows | None = None
+        self.sliders = {"Colonial Maintenance": 100.0, "Missionaries Maintenance": 100.0,
+                        "Root Out Corruption": 10.0, "Army Maintenance": 100.0, "Fleet Maintenance": 100.0}
+        self.slider_misses = 0
+        self.leaders: list[str] = []
+        self.issues = [("Appropriate Land for the State", "Will Increase Base Tax by 1."),
+                       ("Fund Expansion of Universities", "Gain 50 Administrative Power.\nTechnology Cost: -5.0%"),
+                       ("Fund Expansion of Bureaucracy", "Advisor Costs: -10.0%"),
+                       ("Grant Concessions to the Clergy", "The Clergy Estate gains 20 loyalty."),
+                       ("Guarantee Religious Minorities", "Tolerance of Heretics: +1.00"),
+                       ("Treason Act", "National Unrest: -2.00"), ("Quartering of Troops", "Land Maintenance: -10%")]
+        self.issue_rows: ScrollRows | None = None
+        self.current_issue = ""
+        self.alert_frames = [5, 43, 50, 51, 110, 111, 112]
+        self.confirm_misses = 0
+        self.diplomacy_of = "POL"  # measured: the Diplomacy tab shows the last country viewed
+        fake.countries["POL"] = {"capital": 262, "diplomacy": {"rivals": []}}
+        self.topbar()
+        self.alerts()
+        fake.open(w("outliner", kind="window"))
+
+    # ---- windows
+
+    def topbar(self) -> None:
+        texts = {"text_gold": "46", "text_manpower": "9,140", "text_stability": "+0", "text_prestige": "+6",
+                 "text_corruption": "1", "text_ADM": "50", "text_DIP": "48", "text_MIL": self.mil,
+                 "text_diplomats": "2/3", "text_merchants": "0/2", "text_leg": "100"}
+        kids = [w(k, text=v, kind="text") for k, v in texts.items()]
+        kids.append(w("text_rep", text="0", kind="text", visible=False))
+        kids.append(w("player_shield", on_click=self.shield))
+        self.fake.open(w("topbar", *kids, kind="window"))
+
+    def alerts(self) -> None:
+        def alert(i: int, frame: int) -> dict[str, Any]:
+            on_click = self.open_parliament if frame in (50, 51) else self.rivals_alert if frame == 43 else None
+            return w("alerticon_window", w("alerticon_banner", sprite="GFX_alerticon_banner_low", kind="icon"),
+                     w("alerticon", sprite="GFX_alerticons", frame=frame, kind="icon"),
+                     index=i, visible=False, on_click=on_click)
+
+        self.fake.open(w("alerts_parent", *[alert(i, f) for i, f in enumerate(self.alert_frames, 1)], kind="window"))
+
+    def rivals_alert(self) -> None:
+        self.diplomacy_of = "POL"
+        self.close_country()
+        self.tab = "diplomacy"
+        self.open_country()
+
+    def shield(self) -> None:
+        if self.fake.window("countryview"):
+            self.close_country()
+        elif self.shield_misses:
+            self.shield_misses -= 1  # measured: the shield only toggled a remembered view off
+        else:
+            self.open_country()
+
+    def open_country(self) -> None:
+        tabs = [w(f"tab_{t}", on_click=lambda t=t: self.show(t)) for t in TABS]
+        self.fake.open(w("countryview", w("countryview_tabs", *tabs, kind="window"), kind="window"))
+        self.show(self.tab)
+
+    def close_country(self) -> None:
+        self.fake.close("countryview", *VIEW_NAMES.values(), "estate_privileges_window")
+
+    def show(self, tab: str) -> None:
+        self.fake.close(*VIEW_NAMES.values())
+        self.tab = tab
+        self.fake.open(getattr(self, f"view_{tab}")())
+
+    def refresh(self) -> None:
+        if self.fake.window(VIEW_NAMES[self.tab]):
+            self.fake.close(VIEW_NAMES[self.tab])
+            self.fake.open(getattr(self, f"view_{self.tab}")())
+
+    def close(self) -> dict[str, Any]:
+        return w("close_button", text="Close", on_click=self.close_country)
+
+    def confirm(self, title: str, desc: str, on_ok: Callable[[], Any]) -> None:
+        def agree() -> None:
+            if self.confirm_misses:
+                self.confirm_misses -= 1  # measured: the first Ok right after the dialog shows can fail
+                return
+            self.fake.close("DefaultConfirm")
+            on_ok()
+
+        self.fake.open(w("DefaultConfirm", w("Title", text=title, kind="text"), w("Description", text=desc, kind="text"),
+                         w("AgreeButton", text="Ok", on_click=agree),
+                         w("DeclineButton", text="Cancel", on_click=lambda: self.fake.close("DefaultConfirm")),
+                         kind="window"))
+
+    # ---- views
+
+    def view_court(self) -> dict[str, Any]:
+        items = [w("countrycourtview_abilitylistitem", w("advisor_name", text=name, kind="text"), index=i, kind="window")
+                 for i, name in enumerate(self.advisors, 1)]
+        return w("countrycourtview", self.close(), w("abilities_listbox", *items, kind="listbox"), kind="window")
+
+    def view_diplomacy(self) -> dict[str, Any]:
+        slots = []
+        for k, tag in enumerate(self.rivals, 1):
+            extra = {"flag": tag} if tag else {}
+            slots.append(w("countrydiplomacyview_shielditem_rival",
+                           w("shield", on_click=self.open_select, visible=False, **extra), index=k, kind="window"))
+        rows = []
+        for i, (tag, name, opinion, army, navy) in enumerate(self.candidates, 1):
+            rows.append(w("possible_rival_entry", w("button_action", on_click=lambda t=tag, n=name: self.pick_rival(t, n)),
+                          w("flag", flag=tag), w("name", text=name, kind="text"), w("opinion", text=opinion, kind="text"),
+                          w("army", text=army, kind="text"), w("navy", text=navy, kind="text"), index=i, kind="window"))
+        self.candidate_rows = ScrollRows(rows, self.candidate_page)
+        select = w("select_rivals_window", w("list", *rows, self.candidate_rows.slider(), kind="listbox"),
+                   w("back", text="Back", on_click=self.close_select), visible=self.select_rivals_open, kind="window")
+        if self.diplomacy_of != "POL":
+            slots = [w("countrydiplomacyview_shielditem_rival", w("shield", flag=t), index=k, kind="window")
+                     for k, t in enumerate(("DAN", "HUN", "GOL"), 1)]  # Lithuania's rivals (measured)
+        return w("countrydiplomacyview", self.close(), w("countryshield", flag=self.diplomacy_of),
+                 w("rivals_box", *slots, kind="listbox"), select, kind="window")
+
+    def open_select(self) -> None:
+        self.select_rivals_open = True
+        self.refresh()
+
+    def close_select(self) -> None:
+        self.select_rivals_open = False
+        self.refresh()
+
+    def pick_rival(self, tag: str, name: str) -> None:
+        def ok() -> None:
+            self.rivals[self.rivals.index(None)] = tag
+            self.fake.countries["POL"]["diplomacy"]["rivals"] = [{"first": "POL", "second": t} for t in self.rivals if t]
+            self.candidates = [c for c in self.candidates if c[0] != tag]
+            self.candidates.reverse()  # measured: the list reorders after each pick
+            self.select_rivals_open = False
+            self.refresh()
+
+        self.confirm("Confirm Rival", f"Do you want to declare {name} a rival?", ok)
+
+    def view_economy(self) -> dict[str, Any]:
+        rows = [w("countryeconomyview_listitem", w("name", text="Advisors", kind="text"), index=1, kind="window")]
+        for k, (label, percent) in enumerate(self.sliders.items(), 1):
+            rows.append(w("countryeconomyview_listitem", w("name", text=label, kind="text"), index=k + 1, kind="window"))
+            y = 580 + 50 * k
+            knob_x = TRACK["x"] + percent / 100 * (TRACK["w"] - 24)
+            rows.append(w("countryeconomyview_listitem_slider", w(
+                "slider", w("SliderButton", rect={"x": round(knob_x), "y": y, "w": 24, "h": 24}),
+                w("TrackButton", rect={"x": TRACK["x"], "y": y, "w": TRACK["w"], "h": 24}),
+                rect={"x": 435, "y": y, "w": 330, "h": 27}, kind="other"), index=k, kind="window"))
+        return w("countryeconomyview", self.close(), w("expenses_listbox", *rows, kind="listbox"), kind="window")
+
+    def slider_click(self, x: int, y: int, button: str) -> None:
+        if self.tab != "economy" or button != "left":
+            return
+        for k, label in enumerate(self.sliders, 1):
+            top = 580 + 50 * k
+            if top <= y < top + 24 and TRACK["x"] <= x < TRACK["x"] + TRACK["w"]:
+                if self.slider_misses:
+                    self.slider_misses -= 1  # measured: about one click in three does not take
+                    return
+                centre = min(max(x, TRACK["x"] + 12), TRACK["x"] + TRACK["w"] - 12)
+                self.sliders[label] = (centre - 12 - TRACK["x"]) / (TRACK["w"] - 24) * 100
+                self.refresh()
+
+    def view_estates(self) -> dict[str, Any]:
+        items = []
+        for i, e in enumerate(self.estates, 1):
+            # measured 2026-12-10: a granted privilege's icon (privilege_button) lies over its slot's frame,
+            # which says enabled; a click on that frame is refused as covered and opens nothing
+            slots = [w("estate_privilege_item", w("privilege_frame_button", on_click=lambda: None),
+                       w("privilege_button", kind="button"), index=n, kind="window")
+                     for n in range(1, e["privileges"] + 1)]
+            slots.append(w("estate_privilege_item", w("privilege_frame_button", on_click=lambda i=i: self.open_privileges(i)),
+                           index=len(slots) + 1, kind="window"))
+            items.append(w("estate_item", w("name", text=e["name"], kind="text"), w("loyalty", text=e["loyalty"], kind="text"),
+                           w("influence", text=e["influence"], kind="text"),
+                           w("privileges_count", text=f"{e['privileges']} / 6", kind="text"),
+                           w("privileges_list", *slots, kind="listbox"), index=i, kind="window",
+                           visible=i not in self.hidden_estates))
+        shares = [w("estate_dev_share_item", w("estate_icon", sprite="GFX_estates_icons_colour-stroke", frame=i, kind="icon"),
+                    w("dev_share_text", text="20%", kind="text"), index=i, kind="window") for i in (1, 2, 3)]
+        shares.append(w("estate_dev_share_item", w("estate_icon", sprite="GFX_crownland", kind="icon"),
+                        w("dev_share_text", text=f"{self.crown}%", kind="text"), index=4, kind="window"))
+        actions = [w("crown_land_interaction_item", w("interaction_button", sprite=sprite, enabled=self.crown_enabled[key],
+                                                      on_click=lambda k=key: self.crown_action(k)), index=n, kind="window",
+                         visible=key not in self.hidden_crown)
+                   for n, (key, sprite) in enumerate((("sell_titles", "GFX_sale_of_titles"), ("summon_diet", "GFX_summon_the_diet"),
+                                                      ("seize_land", "GFX_seize_land")), 1)]
+        gridbox = w("estate_items_gridbox", *items, kind="listbox")
+        return w("countryestatesview", self.close(), w("estates_dev_share_gridbox", *shares, kind="listbox"),
+                 w("crown_land_interactions", *actions, kind="listbox"),
+                 w("estates_listbox", w("estate_gridbox_proxy", gridbox, kind="window"), kind="listbox"), kind="window")
+
+    def crown_action(self, key: str) -> None:
+        def ok() -> None:
+            if key == "summon_diet":
+                for e in self.estates:
+                    e["loyalty"] = f"{int(e['loyalty'].rstrip('%')) + 5}%"
+                self.fake.events.append({"number": 1, "id": "estate_privileges_and_agendas_events.3",
+                                         "title": "The Agenda of the Diet",
+                                         "options": [{"number": 1, "text": "The Proposal of the Clergy", "enabled": True},
+                                                     {"number": 2, "text": "The Proposal of the Szlachta", "enabled": True}]})
+            elif key == "seize_land":
+                self.crown += 5
+            self.refresh()
+
+        titles = {"sell_titles": "Confirm Sale of Titles", "summon_diet": "Confirm Summon the Diet",
+                  "seize_land": "Confirm Seize Land"}
+        self.confirm(titles[key], "Do you want to make the following changes to your Crown Lands:\nAll Estates will gain 5 loyalty.", ok)
+
+    def open_privileges(self, i: int) -> None:
+        estate = self.estates[i - 1]
+        rows = []
+        for n, (title, land, enabled) in enumerate(self.privileges, 1):
+            rows.append(w("estate_privilege_entry", w("title", text=title, kind="text"),
+                          w("modifiers", text="Modifiers:\nGoverning Capacity: +100", kind="text"),
+                          w("effects", text="Effects:\nHas no effects upon being granted.", kind="text"),
+                          w("loyalty_entry", w("loyalty", text="5%", kind="text"), kind="window"),
+                          w("influence_entry", w("influence", text="5%", kind="text"), kind="window"),
+                          w("landshare_entry", w("landshare", text=land, kind="text"), kind="window"),
+                          w("max_absolutism_entry", w("max_absolutism", text="-5", kind="text"), kind="window"),
+                          w("privilege_button", enabled=enabled, on_click=lambda t=title, e=estate: self.grant(e, t)),
+                          index=n, kind="window"))
+        self.privilege_rows = ScrollRows(rows, 3)
+        self.fake.on_scroll = lambda steps, x, y: self.privilege_rows.move(-steps) if self.privilege_rows else None
+        self.fake.open(w("estate_privileges_window", w("label", text=f"Grant {estate['name']} privileges", kind="text"),
+                         w("close_button", text="Close", on_click=lambda: self.fake.close("estate_privileges_window")),
+                         w("privileges_listbox", *rows, self.privilege_rows.slider(), kind="listbox"), kind="window"))
+
+    def grant(self, estate: dict[str, Any], title: str) -> None:
+        def ok() -> None:
+            estate["privileges"] += 1
+            estate["influence"] = f"{int(estate['influence'].rstrip('%')) + 5}%"
+            self.granted = title
+            self.fake.close("estate_privileges_window")
+            self.refresh()
+
+        self.confirm("Grant Privilege", f"Grant {title} to the {estate['name']}?", ok)
+
+    def view_military(self) -> dict[str, Any]:
+        entries = [w("leader_list_entry", w("leader_name", text=n, kind="text"), w("leader_assignment", text="---", kind="text"),
+                     index=i, kind="window") for i, n in enumerate(self.leaders, 1)]
+        return w("countrymilitaryview", self.close(),
+                 w("button_recruit_general", enabled=int(self.mil) >= 50, on_click=self.recruit),
+                 w("leaderlist_window", w("army_label", text=f"Army: {len(self.leaders)}/2", kind="text"),
+                   w("leaderlist", *entries, kind="listbox"), kind="window"), kind="window")
+
+    def recruit(self) -> None:
+        def agree() -> None:
+            self.fake.close("ConfirmAndNameLeaderDialog")
+            self.leaders.append("Oskar Mycielski")
+            self.mil = str(int(self.mil) - 50)
+            self.topbar()
+            self.refresh()
+
+        self.fake.open(w("ConfirmAndNameLeaderDialog", w("Title", text="Confirm new leader", kind="text"),
+                         w("Description", text="This will cost 50 mil", kind="text"),
+                         w("AgreeButton", text="Ok", on_click=agree),
+                         w("DeclineButton", on_click=lambda: self.fake.close("ConfirmAndNameLeaderDialog")),
+                         kind="window"))
+
+    # ---- Sejm
+
+    def open_parliament(self) -> None:
+        rows = [w("new_issue_entry", w("name", text=n, kind="text"), w("effect", text=e, kind="text"),
+                  w("select_button", text="Select", on_click=lambda n=n: self.debate(n)), index=i, kind="window")
+                for i, (n, e) in enumerate(self.issues, 1)]
+        self.issue_rows = ScrollRows(rows, 5)
+        select = w("select_new_issue_window", w("list", *rows, self.issue_rows.slider(), kind="listbox"),
+                   w("back", text="Back", on_click=lambda: self.set_visible("parliament_window/select_new_issue_window", False)),
+                   visible=False, kind="window")
+        debating = bool(self.current_issue)
+        self.fake.open(w("parliament_window", w("title", text="Polish Sejm", kind="text"),
+                         w("num_seats", text="Seats (2)", kind="text"),
+                         w("current_issue", text=f"Debated Issue: {self.current_issue}", kind="text", visible=debating),
+                         w("current_issue_effect", text=dict(self.issues).get(self.current_issue, ""), kind="text",
+                           visible=debating),
+                         w("chance_to_win", text="0%", kind="text", visible=debating),
+                         w("chance_to_end", text="0%", kind="text", visible=debating),
+                         w("start_issue", text="Start Debate", visible=not debating,
+                           on_click=lambda: self.set_visible("parliament_window/select_new_issue_window", True)),
+                         w("close_button", text="Close", on_click=self.close_parliament),
+                         select, kind="window"))
+
+    def close_parliament(self) -> None:
+        # measured 2026-12-10: the issue list's background lies over the Sejm's Close button
+        if self.fake.hidden_too("parliament_window/select_new_issue_window").get("visible") is False:
+            self.fake.close("parliament_window")
+
+    def set_visible(self, path: str, shown: bool) -> None:
+        self.fake.hidden_too(path)["visible"] = shown
+
+    def debate(self, name: str) -> None:
+        self.current_issue = name
+        self.fake.close("parliament_window")
+        self.open_parliament()
+
+
+@pytest.fixture
+def fake() -> SetupTongs:
+    return SetupTongs()
+
+
+def calls_named(fake: SetupTongs, name: str) -> list[dict[str, Any]]:
+    return [a for n, a in fake.calls if n == name]
+
+
+# --------------------------------------------------------------------------- specs and helpers
+
+def test_setup_specs_are_wired_with_plain_schemas() -> None:
+    assert SETUP_NAMES <= PROCEDURE_NAMES
+    kinds = {s.name: s.kind for s in SETUP_SPECS}
+    assert kinds == {
+        "game_country_overview": "read", "game_rival_candidates": "read", "game_rivals_set": "act",
+        "game_sejm_issues": "read", "game_sejm_debate": "act", "game_estates": "read",
+        "game_estate_privileges": "read", "game_estate_privilege_grant": "act", "game_crown_land": "act",
+        "game_budget_set": "act", "game_general_recruit": "act",
+    }
+    for spec in SETUP_SPECS:
+        jsonschema.Draft202012Validator.check_schema(spec.input_schema)
+        schema = spec.input_schema
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert "anyOf" not in str(schema) and "oneOf" not in str(schema)
+
+
+def test_visible_rank_selector_counts_only_visible_rows() -> None:
+    path = "estate_privileges_window/privileges_listbox/estate_privilege_entry[6]/privilege_button"
+    assert _visible_rank_selector(path, 6, [4, 5, 6]) == \
+        "estate_privileges_window/privileges_listbox/estate_privilege_entry[3]/privilege_button"
+    assert _visible_rank_selector("a/list/e[2]/b", 2, [1, 2, 3]) == "a/list/e[2]/b"
+    assert _visible_rank_selector("a/list/e/b", 1, [1]) == "a/list/e/b"
+
+
+def test_slider_percent_and_click_points() -> None:
+    s = Slider("root_out_corruption", "Root Out Corruption", "x/slider", (462, 684, 276, 24), (486, 684, 24, 24))
+    assert round(s.percent, 1) == 9.5  # measured knob at x 486
+    assert s.x_for(0) == 470 and s.x_for(100) == 730  # clicks past the knob's half width reach the ends
+    assert s.x_for(50) == 600 and s.y == 696
+
+
+async def test_bad_arguments_are_refused_before_any_call(fake: SetupTongs) -> None:
+    procs = run_procs(fake)
+    for name, args in (("game_budget_set", {"slider": "army_maintenance", "percent": 120}),
+                       ("game_rivals_set", {"tags": []}), ("game_crown_land", {"action": "burn"}),
+                       ("game_general_recruit", {"assign_to": "x", "extra": 1})):
+        out = await procs.call(name, args)
+        assert out.is_error and "Złe dane" in text(out)
+    assert fake.calls == []
+
+
+# --------------------------------------------------------------------------- overview
+
+async def test_overview_reports_everything_and_closes(fake: SetupTongs) -> None:
+    Game(fake)
+    fake.countries["POL"]["diplomacy"]["rivals"] = ["DAN"]  # measured: a list of tags
+    fake.events.append({"title": "Herald", "options": [{"number": 1, "text": "Fine", "enabled": True}]})
+    out = await run_procs(fake).call("game_country_overview", {})
+    body = text(out)
+    assert not out.is_error, body
+    assert out.summary == "Sprawdziłem stan kraju"
+    assert "złoto 46" in body and "legitymizacja 100" in body and "tradycja" not in body
+    assert "ADM 50 / DIP 48 / MIL 48" in body and "dyplomaci 2/3, kupcy 0/2" in body
+    assert "Za mało rywali" in body and "Masz wolne miejsce na doradcę" in body
+    assert "Rywale: DAN (Dania); wolne miejsca: 2 z 3." in body
+    assert "Doradcy: wolne miejsca: DIP, MIL" in body
+    assert "Sejm: brak debaty; za mało miejsc w Sejmie." in body
+    assert "Clergy (duchowieństwo): lojalność 49%, wpływ 18%, przywileje 0 / 6" in body
+    assert "Ziemie korony: 30%" in body and "zwołanie sejmiku stanów (dostępna)" in body
+    assert "Root Out Corruption 10%" in body and "Army Maintenance 100%" in body
+    assert "Generałowie: Army: 0/2; rekrutacja generała (50 MIL): niedostępna." in body
+    assert "„Herald” — opcje: 1. Fine" in body
+    assert not fake.window("countryview") and "Zostały otwarte" not in body
+    assert calls_named(fake, "tongs_ui_click")[0] == {"selector": "topbar/player_shield"}
+    # no hover: alert titles come from the frame table
+    assert not [a for a in calls_named(fake, "tongs_ui_find") if a.get("selector") == "ToolTip"]
+
+
+async def test_overview_unknown_alert_and_shield_that_only_toggles(fake: SetupTongs) -> None:
+    game = Game(fake, shield_misses=1)
+    game.alert_frames = [77]
+    game.alerts()
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert not out.is_error, text(out)
+    assert "nieznany alert (ikona 77)" in text(out)
+    assert "Sejm: brak alertów Sejmu" in text(out)
+    assert [a["selector"] for a in calls_named(fake, "tongs_ui_click")][:2] == ["topbar/player_shield"] * 2
+
+
+async def test_overview_infers_a_running_debate(fake: SetupTongs) -> None:
+    """e2e 2026-12-10: during a debate the game shows only „Too few Seats”; the overview said just
+    „za mało miejsc w Sejmie”, as if nothing were debated."""
+    game = Game(fake)
+    game.alert_frames = [5, 51]
+    game.alerts()
+    out = await run_procs(fake).call("game_country_overview", {})
+    body = text(out)
+    assert not out.is_error, body
+    assert "Sejm: za mało miejsc w Sejmie; debata zapewne trwa" in body
+
+
+async def test_overview_without_country_view_still_reports_the_topbar(fake: SetupTongs) -> None:
+    Game(fake, shield_misses=5)
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert not out.is_error
+    assert "złoto 46" in text(out) and "Nie odczytałem: widok kraju" in text(out)
+
+
+# --------------------------------------------------------------------------- rivals
+
+async def test_rival_candidates_lists_and_closes(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_rival_candidates", {})
+    assert not out.is_error, text(out)
+    assert "1. TEU Teutonic Order: opinia o nas -152, armia -27%, flota No navy" in text(out)
+    assert "wolne miejsca: 3 z 3" in text(out)
+    assert not fake.window("countryview")
+
+
+async def test_rivals_set_by_flag_reports_missing_and_verifies(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.confirm_misses = 1
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["TEU", "XXX", "dan"]})
+    assert not out.is_error, text(out)
+    assert game.rivals == ["TEU", "DAN", None]
+    assert "Ustawiłem rywali: TEU (Zakon Krzyżacki), DAN (Dania)." in text(out)
+    assert "Nie ma na liście kandydatów (gra nie pozwala ich wybrać): XXX" in text(out)
+    assert out.summary == "Ustawiłem rywali: Zakon Krzyżacki, Dania"
+    assert not fake.window("countryview")
+
+
+async def test_rivals_set_scrolls_a_hidden_candidate_and_clicks_its_visible_rank(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.candidate_page = 3  # TEU HUN LIT shown, DAN (5th) hidden
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["DAN"]})
+    assert not out.is_error, text(out)
+    assert game.rivals == ["DAN", None, None]
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert any(c.endswith("standardlistbox_slider/downButton") for c in clicks)
+    assert "countrydiplomacyview/select_rivals_window/list/possible_rival_entry[3]/button_action" in clicks
+
+
+async def test_rivals_set_reaches_our_diplomacy_through_the_alert(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.diplomacy_of = "LIT"
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["TEU", "HUN", "DAN"]})
+    assert not out.is_error, text(out)
+    assert game.rivals == ["TEU", "HUN", "DAN"] and game.diplomacy_of == "POL"
+    assert "Rywale przed: brak; teraz: TEU, HUN, DAN." in text(out)
+
+
+async def test_overview_takes_rivals_from_the_game_not_from_the_diplomacy_tab(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.diplomacy_of = "LIT"
+    fake.countries["POL"]["diplomacy"]["rivals"] = [{"first": "POL", "second": "TEU"}, {"first": "MOS", "second": "POL"}]
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert "Rywale: TEU (Zakon Krzyżacki); wolne miejsca: 2 z 3." in text(out)
+    assert "GOL" not in text(out)
+    assert {"selector": "countryview/countryview_tabs/tab_diplomacy"} not in calls_named(fake, "tongs_ui_click")
+
+
+async def test_rivals_set_refuses_another_countrys_diplomacy_without_the_alert(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.diplomacy_of = "LIT"
+    game.alert_frames = [5]
+    game.alerts()
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["TEU"]})
+    assert out.is_error and "Widok dyplomacji pokazuje inny kraj (LIT)" in text(out)
+    assert game.rivals == [None, None, None]
+
+
+async def test_rivals_set_without_free_slot(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.rivals = ["DAN", "HUN", "GOL"]
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["HUN", "TEU"]})
+    assert out.is_error
+    assert "Już byli rywalami: HUN (Węgry)" in text(out) and "Zabrakło wolnych miejsc na: TEU" in text(out)
+
+
+
+async def test_full_rival_slots_are_answered_from_the_game_without_windows(fake: SetupTongs) -> None:
+    # measured live: 7 s of clicks to see full slots; and with Lithuania's diplomacy remembered and no
+    # "Too few rivals" alert, the old path failed although tongs_country knew the rivals
+    game = Game(fake)
+    game.diplomacy_of = "LIT"
+    game.alert_frames = [5]
+    game.alerts()
+    game.rivals = ["TEU", "HUN", "DAN"]
+    fake.countries["POL"]["diplomacy"]["rivals"] = ["TEU", "HUN", "DAN"]
+    procs = run_procs(fake)
+    out = await procs.call("game_rival_candidates", {})
+    assert not out.is_error, text(out)
+    assert "Obecni rywale: TEU (Zakon Krzyżacki), HUN (Węgry), DAN (Dania); wolne miejsca: 0 z 3." in text(out)
+    out = await procs.call("game_rivals_set", {"tags": ["TEU", "BOH"]})
+    assert out.is_error
+    assert "Już byli rywalami: TEU (Zakon Krzyżacki)" in text(out) and "Zabrakło wolnych miejsc na: BOH" in text(out)
+    out = await procs.call("game_rivals_set", {"tags": ["hun", "DAN"]})
+    assert not out.is_error and out.summary == "Sprawdziłem rywali: bez zmian"
+    assert not calls_named(fake, "tongs_ui_click") and not fake.window("countryview")
+
+
+async def test_rivals_already_set_need_no_window_even_with_free_slots(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.rivals = ["TEU", None, None]
+    fake.countries["POL"]["diplomacy"]["rivals"] = ["TEU"]
+    out = await run_procs(fake).call("game_rivals_set", {"tags": ["TEU"]})
+    assert not out.is_error and "Ci rywale już są ustawieni." in text(out)
+    assert not calls_named(fake, "tongs_ui_click")
+
+
+# --------------------------------------------------------------------------- Sejm
+
+async def test_sejm_issues_and_debate(fake: SetupTongs) -> None:
+    Game(fake)
+    procs = run_procs(fake)
+    out = await procs.call("game_sejm_issues", {})
+    assert not out.is_error, text(out)
+    assert "2. Fund Expansion of Universities — Gain 50 Administrative Power. Technology Cost: -5.0%" in text(out)
+    assert "7. Quartering of Troops" in text(out) and not fake.window("parliament_window")
+    out = await procs.call("game_sejm_debate", {"issue": "universities"})
+    assert not out.is_error, text(out)
+    assert out.summary == "Rozpocząłem debatę w Sejmie: Fund Expansion of Universities"
+    assert ("Trwa debata — Debated Issue: Fund Expansion of Universities (szansa wygranej 0%, szansa zakończenia 0%). "
+            "Efekt po wygranej: Gain 50 Administrative Power. Technology Cost: -5.0%") in text(out)
+    out = await procs.call("game_sejm_debate", {"issue": "Treason Act"})
+    assert out.is_error and "trwa już debata" in text(out)
+
+
+async def test_sejm_debate_on_a_hidden_issue_uses_its_visible_rank(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Quartering of Troops"})
+    assert not out.is_error, text(out)
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert "parliament_window/select_new_issue_window/list/new_issue_entry[5]/select_button" in clicks  # 7th row, 5th shown
+
+
+async def test_sejm_ambiguous_issue_and_no_sejm(fake: SetupTongs) -> None:
+    game = Game(fake)
+    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Fund Expansion"})
+    assert out.is_error and "Kilka pozycji pasuje" in text(out)
+    game.alert_frames = [5]
+    game.alerts()
+    out = await run_procs(fake).call("game_sejm_issues", {})
+    assert out.is_error and "ten kraj nie ma Sejmu" in text(out)
+
+
+# --------------------------------------------------------------------------- estates
+
+async def test_estates_read(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_estates", {})
+    assert not out.is_error, text(out)
+    assert "- Burghers (mieszczanie): lojalność 49%, wpływ 14%, przywileje 0 / 6" in text(out)
+    assert "sprzedaż tytułów (dostępna)" in text(out)
+
+
+async def test_estate_privileges_scrolls_with_the_wheel(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_estate_privileges", {"estate": "mieszczanie"})
+    assert not out.is_error, text(out)
+    body = text(out)
+    assert "1. Burghers Land Rights | lojalność 5%, wpływ 5%, ziemia korony -5%" in body
+    assert "3. Burghers in the Admiralty" in body and "można nadać: nie" in body
+    assert "6. Commercial Advisory Board" in body and "nie sprawdziłem" not in body
+    assert calls_named(fake, "tongs_scroll")
+    assert not fake.window("estate_privileges_window") and not fake.window("countryview")
+
+
+async def test_privilege_grant_on_a_scrolled_row(fake: SetupTongs) -> None:
+    game = Game(fake)
+    out = await run_procs(fake).call("game_estate_privilege_grant", {"estate": "Burghers", "privilege": "Commercial Advisory"})
+    assert not out.is_error, text(out)
+    assert game.granted == "Commercial Advisory Board"
+    assert "Przywileje: 0 / 6 → 1 / 6" in text(out)
+    assert out.summary == "Nadałem przywilej „Commercial Advisory Board” stanowi: mieszczanie"
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert "estate_privileges_window/privileges_listbox/estate_privilege_entry[3]/privilege_button" in clicks
+
+
+async def test_privilege_grant_refuses_a_disabled_privilege(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.granted = ""
+    out = await run_procs(fake).call("game_estate_privilege_grant", {"estate": "Burghers", "privilege": "Admiralty"})
+    assert out.is_error and "Gra nie pozwala nadać przywileju „Burghers in the Admiralty”" in text(out)
+    assert game.granted == "" and not fake.window("DefaultConfirm")
+
+
+async def test_crown_land_summon_diet_lists_the_event_without_choosing(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_crown_land", {"action": "summon_diet"})
+    assert not out.is_error, text(out)
+    assert out.summary == "Zwołałem sejmik stanów"
+    assert "„The Agenda of the Diet” — opcje: 1. The Proposal of the Clergy | 2. The Proposal of the Szlachta" in text(out)
+    assert "opcji NIE wybrałem" in text(out)
+    assert not calls_named(fake, "tongs_event_choose")
+
+
+async def test_crown_land_disabled_action(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.crown_enabled["seize_land"] = False
+    out = await run_procs(fake).call("game_crown_land", {"action": "seize_land"})
+    assert out.is_error and "Gra nie pozwala teraz na: zajęcie ziemi stanów" in text(out)
+    assert not fake.window("countryview")
+
+
+# --------------------------------------------------------------------------- budget
+
+async def test_budget_set_clicks_the_track_and_repeats_a_missed_click(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.slider_misses = 1
+    fake.on_point_click = game.slider_click
+    out = await run_procs(fake).call("game_budget_set", {"slider": "root_out_corruption", "percent": 0})
+    assert not out.is_error, text(out)
+    assert game.sliders["Root Out Corruption"] == 0
+    assert out.summary == "Ustawiłem suwak budżetu: zwalczanie korupcji 0%"
+    assert [a["x"] for a in calls_named(fake, "tongs_click_point")] == [470, 470]
+    out = await run_procs(fake).call("game_budget_set", {"slider": "root_out_corruption", "percent": 60})
+    assert not out.is_error and abs(game.sliders["Root Out Corruption"] - 60) <= 5
+
+
+async def test_budget_set_leaves_a_slider_already_there(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_budget_set", {"slider": "army_maintenance", "percent": 100})
+    assert not out.is_error and "już stał na 100%" in text(out)
+    assert not calls_named(fake, "tongs_click_point")
+
+
+async def test_budget_set_gives_up_when_clicks_never_take(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.slider_misses = 99
+    fake.on_point_click = game.slider_click
+    out = await run_procs(fake).call("game_budget_set", {"slider": "colonial", "percent": 0})
+    assert out.is_error and "stoi na 100%, a miał na 0%" in text(out)
+    assert len(calls_named(fake, "tongs_click_point")) == 4
+
+
+# --------------------------------------------------------------------------- generals
+
+def unit_scene(fake: SetupTongs) -> None:
+    fake.units = [{"id": 455, "kind": "army", "name": "Armia z Kraków", "location": 262, "leader": None}]
+
+    def give() -> None:
+        fake.units[0]["leader"] = 77
+        fake.close("leader_selection_panel")
+
+    def leader_panel() -> None:
+        entries = [w("leader_entry", w("leader_name", text="Oskar Mycielski", kind="text"),
+                     w("leader_entry_button", on_click=give), index=1, kind="window")]
+        fake.open(w("leader_selection_panel", w("leaderlist", *entries, kind="listbox"),
+                    w("back_button", on_click=lambda: fake.close("leader_selection_panel")), kind="window"))
+
+    def select() -> None:
+        fake.open(w("single_unitpanel", kind="window"))
+        fake.open(w("multi_unitpanel", w("unitlist", w("unitpanel", w("actual", w("leader_button", on_click=leader_panel),
+                                                                               kind="window"), kind="window"), kind="window"),
+                    w("deselect_all", on_click=lambda: fake.close("single_unitpanel", "multi_unitpanel")), kind="window"))
+
+    fake.open(w("outliner", w("outliner_unit_entry", w("entry_text", text="Armia z Kraków", kind="text"),
+                              w("outliner_standard", on_click=select), index=1, kind="window"), kind="window"))
+
+
+async def test_general_recruit_and_assign(fake: SetupTongs) -> None:
+    game = Game(fake, mil="51")
+    unit_scene(fake)
+    out = await run_procs(fake).call("game_general_recruit", {"assign_to": "Kraków"})
+    assert not out.is_error, text(out)
+    assert game.leaders == ["Oskar Mycielski"] and fake.units[0]["leader"] == 77
+    assert out.summary == "Zatrudniłem generała: Oskar Mycielski, dowodzi: Armia z Kraków"
+    assert "Punkty MIL: 51 → 1; generałowie: Army: 0/2 → Army: 1/2." in text(out)
+    assert not fake.window("multi_unitpanel") and not fake.window("countryview")
+    assert "multi_unitpanel/deselect_all" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert not [a for a in calls_named(fake, "tongs_ui_click") if "disband" in a["selector"]]
+
+
+async def test_general_recruit_refused_without_mil(fake: SetupTongs) -> None:
+    game = Game(fake, mil="48")
+    out = await run_procs(fake).call("game_general_recruit", {})
+    assert out.is_error and "masz 48 punktów MIL, a generał kosztuje 50" in text(out)
+    assert game.leaders == [] and not fake.window("countryview")
+
+
+# --------------------------------------------------------------------------- registry error
+
+async def test_registry_error_stops_at_once_with_one_message(fake: SetupTongs) -> None:
+    Game(fake)
+    fake.registry_broken = True
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert out.is_error and text(out) == MSG_REGISTRY
+    ui = [n for n, _ in fake.calls if n.startswith("tongs_ui_")]
+    assert len(ui) <= 2  # the two parallel first reads, nothing after them
+
+
+async def test_registry_error_mid_procedure_burns_no_more_steps(fake: SetupTongs) -> None:
+    Game(fake)
+    fake.break_after = "topbar/player_shield"
+    out = await run_procs(fake).call("game_estates", {})
+    assert out.is_error and text(out) == MSG_REGISTRY
+    names = [n for n, _ in fake.calls]
+    after = names[names.index("tongs_ui_click") + 1:]
+    assert len([n for n in after if n.startswith("tongs_ui_")]) == 1 and after[-1] == "tongs_release"
+
+
+async def test_registry_error_in_an_old_procedure_too(fake: SetupTongs) -> None:
+    Game(fake)
+    fake.registry_broken = True
+    out = await run_procs(fake).call("game_alerts", {})
+    assert out.is_error and text(out) == MSG_REGISTRY
+    assert len([n for n, _ in fake.calls if n.startswith("tongs_ui_")]) == 1
+
+
+# --------------------------------------------------------------------------- review fixes
+
+async def test_privilege_slot_of_a_scrolled_estate_list_is_clicked_by_visible_rank(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.estates.append({"name": "Cossacks", "loyalty": "40%", "influence": "10%", "privileges": 0})
+    game.hidden_estates = {1}  # Clergy scrolled out: Burghers (all-row 3) is the 2nd visible row
+    out = await run_procs(fake).call("game_estate_privilege_grant", {"estate": "Burghers", "privilege": "Commercial Advisory"})
+    assert not out.is_error, text(out)
+    assert game.granted == "Commercial Advisory Board" and game.estates[2]["privileges"] == 1
+    assert game.estates[3]["privileges"] == 0  # the all-row index [3] would have been the Cossacks' slot
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert any("estate_item[2]/privileges_list/estate_privilege_item[1]/privilege_frame_button" in c for c in clicks)
+    assert not any("estate_item[3]/privileges_list" in c for c in clicks)
+
+
+async def test_a_granted_privilege_slot_is_not_taken_for_a_free_one(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.estates[0]["privileges"] = 1  # Clergy: slot 1 holds a privilege, slot 2 is free
+    out = await run_procs(fake).call("game_estate_privileges", {"estate": "clergy"})
+    assert not out.is_error, text(out)
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert any("estate_item[1]/privileges_list/estate_privilege_item[2]/privilege_frame_button" in c for c in clicks)
+    assert not any("estate_privilege_item[1]/privilege_frame_button" in c for c in clicks)
+
+
+async def test_privileges_of_another_estate_are_never_granted(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.granted = ""
+    right = game.open_privileges
+    game.open_privileges = lambda i: right(1)  # a slot click that opened the Clergy's privileges
+    game.privileges = [("Commercial Advisory Board", "0%", True), ("Clerical Advisory Council", "0%", True)]
+    out = await run_procs(fake).call("game_estate_privilege_grant", {"estate": "Burghers", "privilege": "Advisory"})
+    assert out.is_error and "Otworzyły się przywileje innego stanu (Clergy)" in text(out)
+    assert game.granted == "" and not fake.window("DefaultConfirm") and not fake.window("estate_privileges_window")
+
+
+async def test_crown_land_hidden_row_and_a_dialog_for_another_action(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.hidden_crown = {"sell_titles"}
+    out = await run_procs(fake).call("game_crown_land", {"action": "seize_land"})
+    assert not out.is_error, text(out)
+    assert game.crown == 35
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert any(c.endswith("crown_land_interaction_item[2]/interaction_button") for c in clicks)
+
+    fake.calls.clear()
+    game.hidden_crown = set()
+    right = game.crown_action
+    game.crown_action = lambda key: right("sell_titles")  # the click hit another action's button
+    out = await run_procs(fake).call("game_crown_land", {"action": "seize_land"})
+    assert out.is_error and "Gra pyta o inną akcję (sprzedaż tytułów)" in text(out)
+    assert game.crown == 35 and not fake.window("DefaultConfirm")
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert "DefaultConfirm/DeclineButton" in clicks and "DefaultConfirm/AgreeButton" not in clicks
+
+
+async def test_assign_needs_a_new_commander_not_the_old_one(fake: SetupTongs) -> None:
+    Game(fake, mil="51")
+    unit_scene(fake)
+    fake.units[0]["leader"] = 77  # the army already had this commander: the pick changes nothing
+    out = await run_procs(fake).call("game_general_recruit", {"assign_to": "Kraków"})
+    assert out.is_error and "nie podaje jej nowego dowódcy" in text(out)
+    assert "Dowodzi teraz" not in text(out)
+
+
+async def test_cleanup_cut_short_does_not_claim_everything_closed(fake: SetupTongs) -> None:
+    from eu4_supporter.game.procedures import CLEANUP_RESERVE, CLEANUP_UNKNOWN, _Run
+
+    Game(fake)
+    procs = run_procs(fake)
+    run = _Run(fake, procs.sleep, cap=0)
+    run.steps = CLEANUP_RESERVE  # the procedure used its steps and the whole reserve
+    assert await procs._close_views(run, ("countryview",)) == [CLEANUP_UNKNOWN]
+
+
+# --------------------------------------------------------------------------- keys, keep_open, fast closes
+
+def with_keys(game: Game, paused: bool = True) -> None:
+    """Measured 1.37: F1 toggles the country view; 1/3/4/k show court/diplomacy/economy/estates (the
+    military tab has no key); Return agrees in DefaultConfirm."""
+    fake = game.fake
+
+    def tab(t: str) -> Callable[[], None]:
+        return lambda: game.show(t) if fake.window("countryview") else None
+
+    fake.keys.update({"f1": game.shield, "1": tab("court"), "3": tab("diplomacy"), "4": tab("economy"),
+                      "k": tab("estates")})
+    fake.paused = paused
+
+
+def keys_pressed(fake: SetupTongs) -> list[str]:
+    return [a["name"] for a in calls_named(fake, "tongs_key")]
+
+
+async def test_setup_sequence_with_keep_open_reuses_one_country_view(fake: SetupTongs) -> None:
+    game = Game(fake)
+    with_keys(game)
+    procs = run_procs(fake)
+    out = await procs.call("game_country_overview", {"keep_open": True})
+    body = text(out)
+    assert not out.is_error, body
+    assert "Clergy (duchowieństwo)" in body and "Army Maintenance 100%" in body and "Army: 0/2" in body
+    assert "zostawiłem otwarty" in body and fake.window("countryview")
+    # the only widget click: the military tab (no key); F1 opened, k and 4 switched
+    assert [a["selector"] for a in calls_named(fake, "tongs_ui_click")] == ["countryview/countryview_tabs/tab_military"]
+    assert keys_pressed(fake) == ["f1", "k", "4"]
+
+    fake.calls.clear()
+    out = await procs.call("game_estates", {"keep_open": True})
+    assert not out.is_error and "Burghers (mieszczanie)" in text(out), text(out)
+    assert keys_pressed(fake) == ["k"] and not calls_named(fake, "tongs_ui_click")
+    assert not calls_named(fake, "tongs_move")  # the kept view is trusted, not probed
+
+    fake.calls.clear()
+    out = await procs.call("game_budget_set", {"slider": "army_maintenance", "percent": 100, "keep_open": True})
+    assert not out.is_error and "już stał na 100%" in text(out), text(out)
+    assert keys_pressed(fake) == ["4"]
+
+    fake.calls.clear()
+    out = await procs.call("game_close_windows", {})
+    assert not out.is_error, text(out)
+    assert keys_pressed(fake) == ["f1"] and not calls_named(fake, "tongs_ui_click")
+    assert not fake.window("countryview") and not fake.window("countryeconomyview")
+
+
+async def test_without_keep_open_a_step_closes_with_f1(fake: SetupTongs) -> None:
+    game = Game(fake)
+    with_keys(game)
+    out = await run_procs(fake).call("game_estates", {})
+    assert not out.is_error, text(out)
+    assert keys_pressed(fake) == ["f1", "k", "f1"]
+    assert not fake.window("countryview") and "Widok stanów zamknąłem" in text(out)
+
+
+async def test_a_tab_key_that_does_not_take_falls_back_to_the_tab_button(fake: SetupTongs) -> None:
+    game = Game(fake)
+    with_keys(game)
+    fake.keys["k"] = lambda: None  # e.g. another key binding
+    out = await run_procs(fake).call("game_estates", {})
+    assert not out.is_error, text(out)
+    assert "countryview/countryview_tabs/tab_estates" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+
+
+async def test_sejm_closes_its_window_by_point_when_paused(fake: SetupTongs) -> None:
+    game = Game(fake)
+    with_keys(game)
+    out = await run_procs(fake).call("game_sejm_issues", {})
+    assert not out.is_error, text(out)
+    assert not fake.window("parliament_window") and "Okno Sejmu zamknąłem" in text(out)
+    # Start Debate, the list's Back and the close button by point; no widget click at all
+    assert not calls_named(fake, "tongs_ui_click")
+    assert len(calls_named(fake, "tongs_click_point")) == 4  # the alert, Start Debate, Back, Close
+
+    fake.calls.clear()
+    game.open_parliament()  # already up: no alert click
+    back, close = (fake.hidden_too(f"parliament_window/{p}")["click_point"]
+                   for p in ("select_new_issue_window/back", "close_button"))
+    out = await run_procs(fake).call("game_sejm_issues", {})
+    assert not out.is_error and not fake.window("parliament_window"), text(out)
+    points = [(a["x"], a["y"]) for a in calls_named(fake, "tongs_click_point")]
+    # Start Debate, Back (the list lies over Close, measured), Close
+    assert points[1:] == [(back["x"], back["y"]), (close["x"], close["y"])], points
+
+
+async def test_sejm_without_pause_closes_with_its_close_button(fake: SetupTongs) -> None:
+    game = Game(fake)
+    out = await run_procs(fake).call("game_sejm_issues", {})
+    assert not out.is_error, text(out)
+    clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert clicks[-2:] == ["parliament_window/select_new_issue_window/back", "parliament_window/close_button"]
+    assert not fake.window("parliament_window") and "Okno Sejmu zamknąłem" in text(out)
+
+
+async def test_sejm_during_a_debate_closes_without_back(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.current_issue = "Fund Expansion of Universities"
+    with_keys(game)
+    out = await run_procs(fake).call("game_sejm_issues", {})
+    assert not out.is_error and "Trwa debata" in text(out), text(out)
+    assert len(calls_named(fake, "tongs_click_point")) == 2  # the alert, Close: no list, no Back
+    assert not fake.window("parliament_window")
+
+
+async def test_sejm_debate_failing_with_the_list_up_leaves_through_back(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Fund Expansion"})  # two issues match
+    assert out.is_error and "Kilka pozycji pasuje" in text(out)
+    assert "parliament_window/select_new_issue_window/back" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+    assert not fake.window("parliament_window")

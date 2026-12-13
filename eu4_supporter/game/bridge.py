@@ -1,0 +1,979 @@
+"""TongsGameBridge: the Supporter's only way into the running game.
+
+Tongs' MCP server is used in process (no stdio): ``server.list_tools()`` gives the tools,
+``server.call_tool()`` sends one pipe command. Our own tools (screenshot as JPEG, game file
+search/read, compact interface reads: game_ui_read / game_ui_windows / game_tooltip, see
+``ui_reader``) sit next to them. Journal lines (``ToolOutcome.summary``) never name widgets
+or tools. Nothing here raises for a game problem: callers get ``ToolOutcome(is_error=True)``
+or a ``GameStatus`` with the reason.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+
+from eu4_supporter.contracts import GameBridge, GameStatus, ToolKind, ToolOutcome, ToolSpec
+from eu4_supporter.game.files import READ_SPEC, READ_TOOL, SEARCH_SPEC, SEARCH_TOOL, GameFileError, GameFiles
+from eu4_supporter.game.install import find_game_dir, read_tongs_settings
+from eu4_supporter.game.screenshot import png_to_jpeg
+from eu4_supporter.game import ui_reader
+from eu4_supporter.game.procedures import (
+    MSG_REGISTRY,
+    PROCEDURE_NAMES,
+    PROCEDURE_SPECS,
+    GameProcedures,
+    ScreenRead,
+    probe_windows,
+    raw_from_bridge,
+    registry_broken,
+)
+
+log = logging.getLogger(__name__)
+
+MAX_TEXT_CHARS = 24_000
+SCREENSHOT_TOOL = "game_screenshot"
+UI_READ_TOOL = "game_ui_read"
+UI_WINDOWS_TOOL = "game_ui_windows"
+TOOLTIP_TOOL = "game_tooltip"
+
+# Tongs tools the model never gets: cheats, save loading, the escape hatch, long waits and
+# plumbing the bridge handles itself; tongs_screenshot is replaced by game_screenshot and
+# tongs_ui_tree by game_ui_read / game_ui_windows.
+EXCLUDED_TOOLS = frozenset({
+    "tongs_console", "tongs_save_load", "tongs_raw", "tongs_run_until", "tongs_wait_until",
+    "tongs_cancel", "tongs_release", "tongs_journal", "tongs_threads", "tongs_frames",
+    "tongs_ready", "tongs_screenshot", "tongs_ui_tree",
+})
+
+UI_TREE_DEPTH = 32
+UI_TREE_LIMIT = 5000
+TOOLTIP_DELAY_S = 0.6  # after the wiggle, before the cursor and ToolTip reads (measured live)
+TOOLTIP_TRIES = 3
+
+SCREENSHOT_SPEC = ToolSpec(
+    name=SCREENSHOT_TOOL,
+    kind="read",
+    description=(
+        "Take a screenshot of the EU4 game window (works while it is covered) and see it as a JPEG "
+        "image, scaled to at most 1568 px on the long side. Use it to see what the player sees: open "
+        "windows, the map, tooltips, dialogs. Prefer the typed reads (tongs_state, tongs_province, "
+        "tongs_country, tongs_ui_find...) for exact numbers; the answer says how to convert image "
+        "pixels to click coordinates."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+UI_READ_SPEC = ToolSpec(
+    name=UI_READ_TOOL,
+    kind="read",
+    description=(
+        "Read the game's interface as short plain lines, one per useful widget: buttons (with their "
+        "text, [wyłączony] when disabled), texts, edit boxes and check boxes; icons, backgrounds, rects "
+        "and map icons are left out. Each line starts with the widget kind and the widget's FULL path, "
+        "which is a selector you can pass to tongs_ui_click as it is. A row of a list (path ending in "
+        "[n]) with one button is one line: the button, then the row's texts after ' — '. Without a "
+        "selector it reads every open window (long); pass a window or part of one, e.g. \"topbar\" "
+        "for gold, manpower, stability, monarch points and envoys, \"countrycourtview\", "
+        "\"countrydiplomacyview//diploaction_list\", \"DefaultConfirm\". Selector grammar as in "
+        "tongs_ui_find. Use game_ui_windows first to see which windows are open."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "selector": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Start from the widgets this selector matches (a window name or a path); "
+                "leave out for all open windows.",
+            },
+            "include_hidden": {
+                "type": "boolean",
+                "default": False,
+                "description": "Also show widgets whose visible flag is false (marked [ukryty]). The game still "
+                "draws some of them (rival slots, alerts); tongs_ui_click refuses them, game_tooltip works.",
+            },
+            "max_lines": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": ui_reader.MAX_MAX_LINES,
+                "default": ui_reader.DEFAULT_MAX_LINES,
+                "description": f"Most lines to return (default {ui_reader.DEFAULT_MAX_LINES}).",
+            },
+        },
+        "additionalProperties": False,
+    },
+)
+UI_WINDOWS_SPEC = ToolSpec(
+    name=UI_WINDOWS_TOOL,
+    kind="read",
+    description=(
+        "Names of the game's open top-level windows (e.g. topbar, outliner, countryview, "
+        "countrycourtview, provinceview, DefaultConfirm, menu), without map icons, and the current "
+        "tooltip text when one is shown. Only windows actually on screen: the game keeps closed views "
+        "in its widget tree, so it checks them with the pointer (\"(niepewne)\": the player's mouse "
+        "had it, unsure). Cheap: use it to see what is open before game_ui_read."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+TOOLTIP_SPEC = ToolSpec(
+    name=TOOLTIP_TOOL,
+    kind="read",
+    description=(
+        "Hover the game's pointer over a widget or a point and return the game's tooltip there (full "
+        "text), e.g. why a button is disabled or what a number is made of. Give `selector` (a widget "
+        "path from game_ui_read) or client pixel `x` and `y`. Answers 'brak podpowiedzi' when the game "
+        "shows none. It moves only the game's pointer, nothing is clicked."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "selector": {"type": "string", "minLength": 1, "description": "The widget to hover (one match)."},
+            "x": {"type": "integer", "minimum": 0, "description": "Client x in pixels (with y)."},
+            "y": {"type": "integer", "minimum": 0, "description": "Client y in pixels (with x)."},
+        },
+        "additionalProperties": False,
+    },
+)
+OWN_SPECS = (SCREENSHOT_SPEC, SEARCH_SPEC, READ_SPEC, UI_READ_SPEC, UI_WINDOWS_SPEC, TOOLTIP_SPEC)
+
+MSG_OK = "Gra połączona."
+MSG_NO_GAME = "Uruchom EU4 przez Anvil, a potem kliknij Połącz ponownie."
+MSG_NO_ANSWER = "Gra nie odpowiada. Poczekaj chwilę i kliknij Połącz ponownie."
+MSG_MENU = "Wczytaj kampanię w EU4."
+MSG_NO_INPUT = (
+    "Włącz w panelu Anvil (Ctrl+Shift+F12) opcję „Polecenia klawiatury, myszy i nawigacji” "
+    "(Keyboard, mouse and navigation commands) i uruchom grę ponownie."
+)
+MSG_SUSPENDED = "W ironmanie i grze wieloosobowej Anvil blokuje Supportera; zezwól na niego w ustawieniach Anvila."
+
+ServerFactory = Callable[[], Any]
+Sleep = Callable[[float], Awaitable[Any]]
+CommandTypes = Callable[[], Mapping[str, str]]
+GameDirFinder = Callable[[], Path | None]
+
+
+def _default_server() -> Any:
+    from tongs_mcp.server import build_server
+
+    return build_server()
+
+
+def _default_command_types() -> Mapping[str, str]:
+    from tongs_mcp.server import tool_commands
+
+    return {name: commands.type for name, commands in tool_commands().items()}
+
+
+# --------------------------------------------------------------------------- result conversion
+
+def text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def error_outcome(message: str) -> ToolOutcome:
+    return ToolOutcome(content=[text_block(message)], is_error=True)
+
+
+def truncate(text: str, limit: int = MAX_TEXT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[ucięto {len(text) - limit} znaków]"
+
+
+def compact_json(text: str) -> str:
+    """JSON answers re-dumped on one line without \\u escapes; other text unchanged."""
+    stripped = text.strip()
+    if not stripped or stripped[0] not in "{[":
+        return text
+    try:
+        value = json.loads(stripped)
+    except ValueError:
+        return text
+    return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+
+
+def _field(item: Any, *names: str) -> Any:
+    for name in names:
+        if isinstance(item, Mapping):
+            if name in item:
+                return item[name]
+        elif hasattr(item, name):
+            return getattr(item, name)
+    return None
+
+
+def _convert_item(item: Any) -> tuple[str | None, dict[str, Any] | None]:
+    """One MCP content item -> (text, None) or (None, Anthropic image block)."""
+    kind = _field(item, "type")
+    if kind == "text":
+        return compact_json(str(_field(item, "text") or "")), None
+    if kind == "image":
+        source = _field(item, "source")
+        if isinstance(source, Mapping):
+            return None, {"type": "image", "source": dict(source)}
+        data = _field(item, "data")
+        mime = _field(item, "mime_type", "mimeType") or "image/png"
+        if isinstance(data, str):
+            return None, {"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
+    if isinstance(item, (Mapping, list)):
+        return json.dumps(item, ensure_ascii=False, separators=(", ", ": "), default=str), None
+    dump = getattr(item, "model_dump", None)
+    if callable(dump):
+        return json.dumps(dump(mode="json", exclude_none=True), ensure_ascii=False, separators=(", ", ": ")), None
+    return str(item), None
+
+
+def to_outcome(result: Any) -> ToolOutcome:
+    """CallToolResult / content list / plain dict -> ToolOutcome (text merged and truncated)."""
+    is_error = bool(_field(result, "is_error", "isError"))
+    if isinstance(result, Mapping) and isinstance(result.get("content"), list):
+        items: list[Any] = result["content"]
+    elif isinstance(result, Mapping):
+        items = [result]
+        is_error = is_error or result.get("ok") is False
+    elif isinstance(result, list):
+        items = result
+    elif hasattr(result, "content"):
+        items = list(result.content or [])
+    else:
+        items = [result]
+    texts: list[str] = []
+    images: list[dict[str, Any]] = []
+    for item in items:
+        text, image = _convert_item(item)
+        if image is not None:
+            images.append(image)
+        elif text:
+            texts.append(text)
+    content = [text_block(truncate("\n".join(texts)))] if texts else []
+    content += images
+    return ToolOutcome(content=content or [text_block("(no output)")], is_error=is_error)
+
+
+def answer_data(result: Any) -> dict[str, Any] | None:
+    """The plugin's JSON answer as a dict (structured content, else the first text item)."""
+    structured = _field(result, "structured_content", "structuredContent")
+    if isinstance(structured, dict):
+        return structured
+    if isinstance(result, Mapping) and "content" not in result:
+        return dict(result)
+    for item in _field(result, "content") or (result if isinstance(result, list) else []):
+        if _field(item, "type") == "text":
+            try:
+                value = json.loads(str(_field(item, "text")))
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+def _error_text(data: Mapping[str, Any]) -> str:
+    error = data.get("error")
+    if isinstance(error, str) and error:
+        message = data.get("message")
+        return f"{error}: {message}" if isinstance(message, str) and message else error
+    return json.dumps(dict(data), ensure_ascii=False, default=str)[:500]
+
+
+# --------------------------------------------------------------------------- journal lines
+
+MAP_MODES_PL = {
+    "political": "polityczny", "terrain": "terenu", "trade": "handlu", "religion": "religii",
+    "diplomatic": "dyplomacji", "culture": "kultur", "development": "rozwoju", "trade_goods": "towarów",
+    "region": "regionów", "area": "obszarów", "supply": "zaopatrzenia", "climate": "klimatu",
+}
+
+TABS_PL = {
+    "court": "Dwór", "gov": "Rząd", "government": "Rząd", "diplomacy": "Dyplomacja",
+    "economy": "Gospodarka", "trade": "Handel", "technology": "Technologia", "ideas": "Idee",
+    "missions": "Misje", "decisions": "Decyzje", "stability": "Stabilność i ekspansja",
+    "religion": "Religia", "military": "Wojsko", "subjects": "Poddani", "estates": "Stany",
+}
+
+KEYS_PL = {
+    "escape": "Escape", "return": "Enter", "kp_enter": "Enter", "space": "spację", "tab": "Tab",
+    "backspace": "Backspace", "delete": "Delete", "minus": "klawisz minus", "equals": "klawisz =",
+    "grave": "klawisz tyldy", "kp_plus": "plus", "kp_minus": "minus", "up": "strzałkę w górę",
+    "down": "strzałkę w dół", "left": "strzałkę w lewo", "right": "strzałkę w prawo", "home": "Home",
+    "end": "End", "page_up": "Page Up", "page_down": "Page Down", "shift": "Shift", "ctrl": "Ctrl",
+    "control": "Ctrl", "alt": "Alt",
+}
+_MODIFIERS_PL = {"ctrl": "Ctrl", "control": "Ctrl", "alt": "Alt", "shift": "Shift"}
+
+# Teksty przycisków, które same nic graczowi nie mówią: wtedy wygrywa opis ze ścieżki.
+GENERIC_BUTTON_TEXTS = frozenset({
+    "ok", "confirm", "cancel", "close", "back", "yes", "no", "accept", "decline", "x", "done",
+})
+
+CLICK_FALLBACK = "Kliknąłem w oknie gry"
+
+
+def _clip(text: Any, limit: int = 60) -> str:
+    value = " ".join(str(text).split())
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def key_phrase(name: Any) -> str:
+    """'escape' -> 'Nacisnąłem Escape', 'ctrl+s' -> 'Nacisnąłem Ctrl+S', 'f1' -> 'Nacisnąłem F1'."""
+    parts = [p for p in str(name or "").lower().split("+") if p]
+    if not parts:
+        return "Nacisnąłem klawisz"
+    *mods, key = parts
+    if re.fullmatch(r"f\d{1,2}|[a-z0-9]", key):
+        label = key.upper()
+    else:
+        label = KEYS_PL.get(key, "klawisz")
+    if mods:
+        if label.startswith("strzałkę "):
+            return "Nacisnąłem " + "+".join(_MODIFIERS_PL.get(m, m.title()) for m in mods) + " i " + label
+        label = "+".join([*(_MODIFIERS_PL.get(m, m.title()) for m in mods), label.removeprefix("klawisz ")])
+    return f"Nacisnąłem {label}"
+
+
+def known_click(path: Any) -> str | None:
+    """Polski opis kliknięcia dobrze znanego widżetu po jego ścieżce/selektorze, albo None."""
+    names = ui_reader.path_names(path)
+    if not names:
+        return None
+    last = names[-1]
+    if last in ("agreebutton", "agree_button", "okbutton"):
+        if "defaultdiplomacydialog" in names:
+            return "Potwierdziłem akcję dyplomatyczną"
+        if "confirmandnameleaderdialog" in names:
+            return "Potwierdziłem nowego dowódcę"
+        return "Potwierdziłem w okienku gry"
+    if last in ("declinebutton", "decline_button", "cancelbutton"):
+        return "Anulowałem okienko gry"
+    if last in ("close_button", "closebutton", "close"):
+        return "Zamknąłem okno"
+    if last in ("back_button", "backbutton"):
+        return "Wróciłem do poprzedniej listy"
+    if last.startswith("tab_"):
+        tab = TABS_PL.get(last.removeprefix("tab_"))
+        return f"Otworzyłem zakładkę: {tab}" if tab else "Otworzyłem zakładkę w oknie kraju"
+    if last == "player_shield":
+        return "Otworzyłem widok kraju"
+    if last == "continue_game_button":
+        return "Wczytałem ostatni zapis"
+    if last == "advisor_button":
+        if "advisor_selection_entry" in names:
+            return "Wybrałem kandydata na doradcę"
+        return "Otworzyłem listę kandydatów na doradcę"
+    if last == "outliner_standard":
+        return "Zaznaczyłem jednostkę"
+    if last == "button_diploaction" and "provinceview" in names:
+        return "Otworzyłem dyplomację z krajem"
+    return None
+
+
+def _answer_widget_text(answer: Mapping[str, Any] | None) -> tuple[str, str | None]:
+    """(tekst klikniętego widżetu, jego ścieżka) z odpowiedzi tongs_ui_click, jeśli je podała.
+
+    Opis narzędzia w tongs-mcp 0.37 nie wymienia tekstu w odpowiedzi, więc sprawdzamy kilka
+    rozsądnych miejsc (text/path na górze albo w widget/clicked/match/target)."""
+    if not isinstance(answer, Mapping):
+        return "", None
+    places: list[Mapping[str, Any]] = [answer]
+    places += [answer[k] for k in ("widget", "clicked", "match", "target") if isinstance(answer.get(k), Mapping)]
+    text, path = "", None
+    for place in places:
+        if not text:
+            text = ui_reader.clean_text(place.get("text"))
+        if path is None and isinstance(place.get("path"), str) and place["path"]:
+            path = place["path"]
+    return text, path
+
+
+def click_summary(
+    selector: Any,
+    answer: Mapping[str, Any] | None = None,
+    widget_text: Callable[[str], str | None] | None = None,
+) -> str:
+    """Opis kliknięcia bez nazw widżetów: tekst przycisku, znany opis albo ogólnik."""
+    text, path = _answer_widget_text(answer)
+    if not text and widget_text is not None:
+        for key in (path, str(selector or "")):
+            found = widget_text(key) if key else None
+            if found:
+                text = ui_reader.clean_text(found)
+                break
+    known = known_click(path) or known_click(selector)
+    if text and (known is None or text.lower().strip(" .!") not in GENERIC_BUTTON_TEXTS):
+        return f"Kliknąłem „{_clip(text)}”"
+    return known or CLICK_FALLBACK
+
+
+def act_summary(
+    name: str,
+    args: Mapping[str, Any],
+    province_name: Callable[[Any], str | None] | None = None,
+    *,
+    answer: Mapping[str, Any] | None = None,
+    widget_text: Callable[[str], str | None] | None = None,
+) -> str:
+    """One Polish past-tense line for the action journal, never with widget or tool names."""
+
+    def province() -> str:
+        pid = args.get("province_id")
+        found = province_name(pid) if province_name and pid is not None else None
+        return found or f"nr {pid}"
+
+    match name:
+        case "tongs_ui_click":
+            return click_summary(args.get("selector", ""), answer, widget_text)
+        case "tongs_key":
+            return key_phrase(args.get("name", ""))
+        case "tongs_text":
+            return "Wpisałem tekst"
+        case "tongs_event_choose":
+            if args.get("option") is not None:
+                return f"Wybrałem opcję {args['option']} w wydarzeniu"
+            return f"Wybrałem opcję „{_clip(args.get('option_text', ''), 40)}” w wydarzeniu"
+        case "tongs_unit_split":
+            return "Podzieliłem armię"
+        case "tongs_unit_merge":
+            return "Połączyłem armie"
+        case "tongs_unit_drill":
+            return "Włączyłem musztrę armii" if args.get("start") else "Wyłączyłem musztrę armii"
+        case "tongs_province_open":
+            return f"Otworzyłem prowincję {province()}"
+        case "tongs_province_goto":
+            return f"Pokazałem prowincję {province()}"
+        case "tongs_map_mode":
+            pl = MAP_MODES_PL.get(str(args.get("mode", "")).lower())
+            return f"Przełączyłem mapę na tryb {pl}" if pl else "Przełączyłem tryb mapy"
+        case "tongs_pause":
+            return "Zatrzymałem grę"
+        case "tongs_resume":
+            return "Wznowiłem grę"
+        case "tongs_speed":
+            return f"Ustawiłem prędkość gry na {args.get('speed', '')}".strip()
+        case "tongs_click_point":
+            which = "prawym przyciskiem " if args.get("button") == "right" else ""
+            return f"Kliknąłem {which}w punkt na ekranie gry"
+        case "tongs_move":
+            return "Przesunąłem kursor w grze"
+        case "tongs_scroll":
+            return "Przewinąłem kółkiem myszy"
+    return "Wykonałem działanie w grze"
+
+
+def province_name_in(answer: Mapping[str, Any] | None, province_id: Any) -> str | None:
+    """Nazwa prowincji z odpowiedzi Tongs (tongs_province albo province {id, name} w odpowiedzi)."""
+    if not isinstance(answer, Mapping):
+        return None
+    for place, need_id in ((answer.get("province"), False), (answer, True)):
+        if not isinstance(place, Mapping):
+            continue
+        name, pid = place.get("name"), place.get("id")
+        if pid is None and need_id:
+            continue
+        if isinstance(name, str) and name.strip() and (pid is None or str(pid) == str(province_id)):
+            return name.strip()
+    return None
+
+
+# --------------------------------------------------------------------------- the bridge
+
+class TongsGameBridge(GameBridge):
+    def __init__(
+        self,
+        server_factory: ServerFactory = _default_server,
+        game_dir: Path | None = None,
+        *,
+        command_types: CommandTypes = _default_command_types,
+        find_dir: GameDirFinder = find_game_dir,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._factory = server_factory
+        self._sleep = sleep
+        self._command_types = command_types
+        self._find_dir = find_dir
+        self._server: Any = None
+        self._server_problem: str | None = None
+        self._game_dir = Path(game_dir) if game_dir is not None else None
+        self._dir_known = game_dir is not None
+        self._files: GameFiles | None = None
+        self._specs: list[ToolSpec] | None = None
+        self._by_name: dict[str, ToolSpec] = {}
+        self._player: tuple[str, str | None, str | None] | None = None  # (date, tag, name)
+        self._paused_by_luna = False
+        self._ui_texts: dict[str, str] = {}  # widget path -> its text, from the last UI reads
+        # Whole player actions (advisor, diplomacy, march, closing windows) with their own journal
+        # line. No country_name: GameFiles gives English names, the procedures' own table Polish.
+        self._procedures = GameProcedures(raw_from_bridge(self), sleep=sleep)
+
+    # ---- lazy parts
+
+    def _get_server(self) -> Any:
+        if self._server is None and self._server_problem is None:
+            try:
+                self._server = self._factory()
+            except Exception as e:  # tongs_mcp missing or broken: no game for us
+                self._server_problem = f"the Tongs MCP server is unavailable ({type(e).__name__}: {e})"
+                log.warning("Tongs server unavailable: %s", e)
+        return self._server
+
+    @property
+    def game_dir(self) -> Path | None:
+        if not self._dir_known:
+            self._dir_known = True
+            try:
+                self._game_dir = self._find_dir()
+            except Exception as e:
+                log.warning("Cannot find the EU4 folder: %s", e)
+        return self._game_dir
+
+    def _game_files(self) -> GameFiles | None:
+        if self._files is None and self.game_dir is not None:
+            self._files = GameFiles(self.game_dir)
+        return self._files
+
+    # ---- tools
+
+    async def tool_specs(self) -> list[ToolSpec]:
+        if self._specs is None:
+            specs = list(OWN_SPECS) + list(PROCEDURE_SPECS) + await self._tongs_specs()
+            specs.sort(key=lambda s: s.name)
+            self._specs = specs
+            self._by_name = {s.name: s for s in specs}
+        return list(self._specs)
+
+    async def _tongs_specs(self) -> list[ToolSpec]:
+        server = self._get_server()
+        if server is None:
+            return []
+        try:
+            tools = await server.list_tools()
+        except Exception as e:
+            log.warning("Tongs list_tools failed: %s", e)
+            return []
+        try:
+            types = dict(self._command_types())
+        except Exception as e:
+            log.warning("Tongs command types unavailable: %s", e)
+            types = {}
+        specs = []
+        for tool in tools:
+            name = str(_field(tool, "name"))
+            if name in EXCLUDED_TOOLS or not name.startswith("tongs_"):
+                continue
+            schema = _field(tool, "input_schema", "inputSchema") or {"type": "object", "properties": {}}
+            specs.append(ToolSpec(
+                name=name,
+                description=str(_field(tool, "description") or ""),
+                input_schema=json.loads(json.dumps(schema)),
+                kind=_kind(types.get(name), _field(tool, "annotations")),
+            ))
+        return specs
+
+    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        outcome = await self._call(name, args)
+        if outcome.is_error and _outcome_registry_broken(outcome):
+            # the interface cannot be read until the game restarts: say it once, plainly
+            log.warning("Tongs widget registry unreadable (tool %s)", name)
+            return error_outcome(MSG_REGISTRY)
+        return outcome
+
+    async def _call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        try:
+            await self.tool_specs()
+            spec = self._by_name.get(name)
+            if spec is None:
+                return error_outcome(f"Unknown tool {name!r}. Use only the tools you were given.")
+            args = dict(args or {})
+            if name == SCREENSHOT_TOOL:
+                return await self._screenshot()
+            if name in (SEARCH_TOOL, READ_TOOL):
+                return await self._files_tool(spec, args)
+            if name in PROCEDURE_NAMES:
+                return await self._procedures.call(name, args)  # sets its own summary; never raises
+            if name in (UI_READ_TOOL, UI_WINDOWS_TOOL, TOOLTIP_TOOL):
+                problem = _schema_problem(spec, args)
+                if problem is not None:
+                    return error_outcome(problem)
+                if name == UI_READ_TOOL:
+                    return await self._ui_read(args)
+                if name == UI_WINDOWS_TOOL:
+                    return await self._ui_windows()
+                return await self._tooltip(args)
+            outcome, data = await self._call_tongs_full(name, args)
+            if name == "tongs_ui_find" and not outcome.is_error and data is not None:
+                self._remember_texts(data.get("matches"))
+            if spec.kind == "act" and not outcome.is_error:
+                if name in ("tongs_pause", "tongs_resume"):
+                    self._paused_by_luna = False  # the model took the pause over; leave it as it set it
+                outcome.summary = await self._summary(name, args, data)
+            return outcome
+        except Exception as e:
+            log.exception("Tool %s failed", name)
+            return error_outcome(f"{name} failed: {type(e).__name__}: {e}")
+
+    async def _call_tongs(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        return (await self._call_tongs_full(name, args))[0]
+
+    async def _call_tongs_full(self, name: str, args: dict[str, Any]) -> tuple[ToolOutcome, dict[str, Any] | None]:
+        """The outcome for the model and the plugin's JSON answer (None when there is none)."""
+        server = self._get_server()
+        if server is None:
+            return error_outcome(self._server_problem or "the game is not reachable"), None
+        try:
+            result = await server.call_tool(name, args)
+        except Exception as e:  # ToolError: pipe missing, bad arguments, timeout...
+            return error_outcome(str(e) or type(e).__name__), None
+        return to_outcome(result), answer_data(result)
+
+    async def _tongs_json(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """(answer, None) for an ok answer, else (answer or None, error text)."""
+        server = self._get_server()
+        if server is None:
+            return None, self._server_problem or "the game is not reachable"
+        try:
+            result = await server.call_tool(name, args)
+        except Exception as e:
+            return None, str(e) or type(e).__name__
+        data = answer_data(result)
+        if data is None:
+            return None, f"{name}: unexpected answer"
+        if data.get("ok") is not True or _field(result, "is_error", "isError"):
+            return data, _error_text(data)
+        return data, None
+
+    async def _summary(self, name: str, args: Mapping[str, Any], answer: Mapping[str, Any] | None) -> str:
+        tongs_name: str | None = None
+        if name in ("tongs_province_open", "tongs_province_goto") and args.get("province_id") is not None:
+            tongs_name = await self._province_name(args["province_id"], answer)
+        files = self._game_files()
+
+        def province_name(pid: Any) -> str | None:
+            return tongs_name or (files.province_name(pid) if files else None)
+
+        return await asyncio.to_thread(
+            act_summary, name, args, province_name, answer=answer, widget_text=self._ui_texts.get
+        )
+
+    async def _province_name(self, province_id: Any, answer: Mapping[str, Any] | None) -> str | None:
+        """The name the game shows (Polish in a Polish campaign): from the answer, else tongs_province."""
+        found = province_name_in(answer, province_id)
+        if found:
+            return found
+        try:
+            data, error = await self._tongs_json("tongs_province", {"province_id": int(province_id)})
+        except (TypeError, ValueError):
+            return None
+        return province_name_in(data, province_id) if error is None else None
+
+    def _remember_texts(self, widgets: Any) -> None:
+        if not isinstance(widgets, list):
+            return
+        for widget in widgets:
+            if isinstance(widget, Mapping) and isinstance(widget.get("path"), str):
+                text = ui_reader.clean_text(widget.get("text"))
+                if text:
+                    self._ui_texts[widget["path"]] = text
+        if len(self._ui_texts) > 4000:
+            self._ui_texts = dict(list(self._ui_texts.items())[-2000:])
+
+    async def _files_tool(self, spec: ToolSpec, args: dict[str, Any]) -> ToolOutcome:
+        problem = _schema_problem(spec, args)
+        if problem is not None:
+            return error_outcome(problem)
+        files = self._game_files()
+        if files is None:
+            return error_outcome("The EU4 install folder was not found, so game files cannot be read.")
+        try:
+            text = await asyncio.to_thread(files.run_tool, spec.name, args)
+        except GameFileError as e:
+            return error_outcome(str(e))
+        return ToolOutcome(content=[text_block(truncate(text))])
+
+    async def _screenshot(self) -> ToolOutcome:
+        data, error = await self._tongs_json("tongs_screenshot", {})
+        if error is not None or data is None:
+            return error_outcome(f"Screenshot failed: {error}")
+        path = data.get("path")
+        if not isinstance(path, str) or not path:
+            return error_outcome("Screenshot failed: the game did not say where the picture is.")
+        try:
+            jpeg = await asyncio.to_thread(png_to_jpeg, path)
+        except Exception as e:
+            return error_outcome(f"Screenshot failed: {e}")
+        note = f"Screenshot of the game window, {jpeg.width}x{jpeg.height} px."
+        if (jpeg.width, jpeg.height) != (jpeg.source_width, jpeg.source_height):
+            scale = jpeg.source_width / jpeg.width
+            note += (
+                f" Scaled from {jpeg.source_width}x{jpeg.source_height}: multiply image x/y by "
+                f"{scale:.3f} for click coordinates."
+            )
+        return ToolOutcome(content=[jpeg.image_block(), text_block(note)])
+
+    # ---- interface reads (game_ui_read, game_ui_windows, game_tooltip)
+
+    async def _ui_tree(
+        self, selector: str | None, *, depth: int, hidden: bool = False
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        args: dict[str, Any] = {"depth": depth, "limit": UI_TREE_LIMIT}
+        if selector:
+            args["selector"] = selector
+        if hidden:
+            args["all"] = True
+        return await self._tongs_json("tongs_ui_tree", args)
+
+    async def _ui_read(self, args: Mapping[str, Any]) -> ToolOutcome:
+        selector = args.get("selector")
+        hidden = bool(args.get("include_hidden", False))
+        max_lines = int(args.get("max_lines", ui_reader.DEFAULT_MAX_LINES))
+        roots: list[Any] = []
+        truncated = False
+        skipped = 0
+        if selector:
+            data, error = await self._ui_tree(selector, depth=UI_TREE_DEPTH, hidden=hidden)
+            if error is not None or data is None:
+                return error_outcome(f"Reading the interface failed: {error}")
+            roots, truncated = _widgets(data), data.get("truncated") is True
+            if not roots:
+                return ToolOutcome(content=[text_block(
+                    f"Nic nie pasuje do selektora {selector!r}: okno jest zamknięte albo ścieżka jest inna "
+                    "(sprawdź game_ui_windows)."
+                )])
+        else:
+            # One tree of everything would carry hundreds of map icons: read the windows one by one.
+            data, error = await self._ui_tree(None, depth=0)
+            if error is not None or data is None:
+                return error_outcome(f"Reading the interface failed: {error}")
+            top = _widgets(data)
+            skipped = sum(
+                1 for w in top if isinstance(w, Mapping) and ui_reader.is_map_icon(ui_reader.widget_name(w))
+            )
+            screen = await self._screen(top)
+            shown = {w.name for w in screen.windows}
+            for window in ui_reader.window_selectors(top):
+                if window not in shown and not ui_reader.is_tooltip(window):
+                    continue  # in the tree, but not drawn
+                part, problem = await self._ui_tree(window, depth=UI_TREE_DEPTH, hidden=hidden)
+                if problem is not None and registry_broken(problem):
+                    return error_outcome(MSG_REGISTRY)
+                if problem is not None or part is None:
+                    log.info("Reading window %s failed: %s", window, problem)
+                    continue
+                roots += _widgets(part)
+                truncated = truncated or part.get("truncated") is True
+        read = ui_reader.flatten(
+            roots,
+            include_hidden=hidden,
+            max_lines=max_lines,
+            keep_map_icons=ui_reader.targets_map_icons(selector),
+            truncated=truncated,
+        )
+        if not selector:
+            read.map_icons += skipped
+        self._ui_texts.update(read.texts())
+        return ToolOutcome(content=[text_block(truncate(read.render()))])
+
+    async def _ui_windows(self) -> ToolOutcome:
+        data, error = await self._ui_tree(None, depth=0)
+        if error is not None or data is None:
+            return error_outcome(f"Reading the interface failed: {error}")
+        roots = _widgets(data)
+        read = ui_reader.top_windows(roots)  # the tooltip and map icons, before the probe moves the pointer
+        screen = await self._screen(roots)
+        read.windows = []
+        for window in screen.windows:
+            if window.name not in read.windows:
+                read.windows.append(window.name)
+        read.unsure = {w.name for w in screen.windows if not w.sure} - {w.name for w in screen.windows if w.sure}
+        read.off_screen = screen.off_screen
+        return ToolOutcome(content=[text_block(truncate(read.render()))])
+
+    async def _screen(self, roots: list[Any]) -> ScreenRead:
+        """The windows of a depth-0 tree actually on screen (``probe_windows``); the pointer is
+        handed back when the probe moved it. Never raises for a game problem (raw never does)."""
+        screen = await probe_windows(self._procedures.raw, roots)
+        if screen.moved:
+            await self._tongs_json("tongs_release", {})
+        return screen
+
+    async def _tooltip(self, args: Mapping[str, Any]) -> ToolOutcome:
+        selector = args.get("selector")
+        x, y = args.get("x"), args.get("y")
+        if selector is not None and (x is not None or y is not None):
+            return error_outcome(f"{TOOLTIP_TOOL}: give selector or x and y, not both.")
+        if selector is not None:
+            # all=true: the game draws many widgets that say visible false (alerts, rival slots)
+            data, error = await self._tongs_json("tongs_ui_find", {"selector": selector, "all": True, "limit": 3})
+            if error is not None or data is None:
+                return error_outcome(f"{TOOLTIP_TOOL}: {error}")
+            matches = [m for m in data.get("matches") or [] if isinstance(m, Mapping)]
+            shown = [m for m in matches if m.get("visible") is not False]
+            if len(matches) > 1 and len(shown) == 1:
+                matches = shown  # one drawn widget and hidden copies of it
+            if len(matches) != 1:
+                what = "no widget matches" if not matches else "more than one widget matches"
+                return error_outcome(f"{TOOLTIP_TOOL}: {what} {selector!r}; give one widget's full path.")
+            point = ui_reader.click_point(matches[0])
+            if point is None:
+                return error_outcome(f"{TOOLTIP_TOOL}: the game gave no point for {selector!r}.")
+            x, y = point
+        elif x is None or y is None:
+            return error_outcome(f"{TOOLTIP_TOOL}: give selector, or both x and y.")
+        x, y = int(x), int(y)
+        text = ""
+        try:
+            # The pointer rule (measured): a tiny wiggle makes the game show the tooltip again, and a
+            # read counts only while Tongs holds the pointer over a widget (or the map).
+            for _ in range(TOOLTIP_TRIES):
+                # one hover with the real mouse blocked (~1.5 s, input_guard): measured 2026-12-10, an
+                # unguarded hover failed while the player moved the mouse in another window
+                with self._procedures.guard.hold():
+                    for point in ((x + 1, y), (x, y)):
+                        _, error = await self._tongs_json("tongs_move", {"x": point[0], "y": point[1]})
+                        if error is not None:
+                            return error_outcome(f"{TOOLTIP_TOOL}: moving the pointer failed: {error}")
+                    await self._sleep(TOOLTIP_DELAY_S)
+                    cursor, error = await self._tongs_json("tongs_cursor", {})
+                    if error is not None or cursor is None or cursor.get("pointer") != "tongs":
+                        continue  # the real mouse has the pointer: what shows is not our tooltip
+                    if not cursor.get("widget") and cursor.get("over_map") is not True:
+                        continue
+                    data, error = await self._tongs_json("tongs_ui_find", {"selector": "ToolTip"})
+                if error is None and data is not None:
+                    text = ui_reader.tooltip_text([m for m in data.get("matches") or [] if isinstance(m, Mapping)])
+                if text:
+                    break
+        finally:
+            await self._tongs_json("tongs_release", {})  # hand the pointer back; its tooltip must not linger
+        return ToolOutcome(content=[text_block(truncate(text or ui_reader.NO_TOOLTIP))])
+
+    # ---- status
+
+    async def status(self) -> GameStatus:
+        try:
+            return await self._status()
+        except Exception:
+            log.exception("Game status failed")
+            return GameStatus("no_game", MSG_NO_ANSWER)
+
+    async def _status(self) -> GameStatus:
+        data, error = await self._tongs_json("tongs_state", {})
+        if error is not None:
+            if "suspend" in error.lower():
+                return GameStatus("suspended", MSG_SUSPENDED)
+            if data is None and ("not there" in error or "Windows only" in error or self._server is None):
+                return GameStatus("no_game", MSG_NO_GAME)
+            return GameStatus("no_game", MSG_NO_ANSWER)
+        assert data is not None
+        in_game = data.get("in_game") is True
+        date = data.get("date") if in_game and isinstance(data.get("date"), str) else None
+        paused = data.get("paused") if in_game and isinstance(data.get("paused"), bool) else None
+        tag = name = None
+        if in_game:
+            tag, name = await self._player_for(date)
+        input_on = True
+        if self.game_dir is not None:
+            settings = await asyncio.to_thread(read_tongs_settings, self.game_dir)
+            input_on = settings.get("input") is True
+        if not input_on:
+            return GameStatus("no_input", MSG_NO_INPUT, date, tag, name, paused)
+        if not in_game:
+            return GameStatus("menu", MSG_MENU)
+        return GameStatus("ok", MSG_OK, date, tag, name, paused)
+
+    async def _player_for(self, date: str | None) -> tuple[str | None, str | None]:
+        if date is not None and self._player is not None and self._player[0] == date:
+            return self._player[1], self._player[2]
+        data, error = await self._tongs_json("tongs_player", {})
+        tag = data.get("tag") if data and error is None and isinstance(data.get("tag"), str) else None
+        name = None
+        files = self._game_files()
+        if tag and files is not None:
+            name = await asyncio.to_thread(files.country_name, tag)
+        if date is not None and error is None:
+            self._player = (date, tag, name)
+        return tag, name
+
+    # ---- pause, release, events
+
+    async def pause_for_agent(self) -> bool:
+        status = await self.status()
+        if status.code != "ok" or status.paused is not False:
+            return False
+        outcome = await self._call_tongs("tongs_pause", {})
+        if outcome.is_error:
+            log.info("Pause refused: %s", outcome.content)
+            return False
+        self._paused_by_luna = True
+        return True
+
+    async def resume_after_agent(self) -> None:
+        if not self._paused_by_luna:
+            return
+        self._paused_by_luna = False
+        outcome = await self._call_tongs("tongs_resume", {})
+        if outcome.is_error:
+            log.info("Resume refused: %s", outcome.content)
+
+    async def stop_input(self) -> None:
+        server = self._get_server()
+        if server is None:
+            return
+        for name in ("tongs_cancel", "tongs_release"):
+            try:
+                await server.call_tool(name, {})
+            except Exception as e:
+                log.debug("%s failed: %s", name, e)
+
+    async def open_events(self) -> list[dict[str, Any]]:
+        data, error = await self._tongs_json("tongs_event_list", {})
+        if error is not None or data is None:
+            return []
+        events = data.get("events")
+        if not isinstance(events, list):
+            events = next((v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+        return [e for e in events if isinstance(e, dict)]
+
+    async def choose_event(self, event_number: int, option_number: int) -> ToolOutcome:
+        return await self.call("tongs_event_choose", {"event": int(event_number), "option": int(option_number)})
+
+    async def event_definition(self, event_id: str) -> str | None:
+        files = self._game_files()
+        if files is None:
+            return None
+        try:
+            return await asyncio.to_thread(files.event_definition, event_id)
+        except Exception:
+            log.exception("Event definition %s failed", event_id)
+            return None
+
+
+def _outcome_registry_broken(outcome: ToolOutcome) -> bool:
+    return any(isinstance(block, Mapping) and block.get("type") == "text" and registry_broken(str(block.get("text") or ""))
+               for block in outcome.content)
+
+
+def _schema_problem(spec: ToolSpec, args: Mapping[str, Any]) -> str | None:
+    problem = next(iter(jsonschema.Draft202012Validator(spec.input_schema).iter_errors(dict(args))), None)
+    return f"{spec.name}: {problem.message}" if problem is not None else None
+
+
+def _widgets(data: Mapping[str, Any]) -> list[Any]:
+    """The widget list of a ui tree / ui find answer."""
+    for key in ("widgets", "matches"):
+        value = data.get(key)
+        if isinstance(value, list):
+            return value
+    return []
+
+
+def _kind(command_type: str | None, annotations: Any) -> ToolKind:
+    if command_type is not None:
+        return "read" if command_type == "read" else "act"
+    read_only = _field(annotations, "read_only_hint", "readOnlyHint") if annotations is not None else None
+    return "read" if read_only is True else "act"

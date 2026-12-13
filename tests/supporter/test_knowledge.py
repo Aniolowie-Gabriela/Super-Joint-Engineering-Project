@@ -1,0 +1,371 @@
+"""Baza wiedzy: notatki na dysku, BM25, narzędzia knowledge_* w pętli agenta, kompakcja."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+from eu4_supporter.agent import claude as claude_mod
+from eu4_supporter.agent.claude import ClaudeClient, to_model_turn
+from eu4_supporter.agent.loop import Agent
+from eu4_supporter.agent.prompts import SYSTEM_PROMPT
+from eu4_supporter.contracts import ActionDone, ModelTurn, Progress, ToolUse, TurnFinished
+from eu4_supporter.knowledge import KNOWLEDGE_NAMES, KnowledgeBase, KnowledgeError, KnowledgeTools, tokenize
+from eu4_supporter.knowledge.search import BM25Retriever, fold, stem
+from eu4_supporter.knowledge.store import SEED_DIR, format_note, normalize_title, parse_note
+from tests.supporter.test_agent_loop import NOW, FakeBridge, FakeModel, text_turn, tool_turn
+
+REDDIT = {"title": "Wątek o doradcach", "url": "https://www.reddit.com/r/eu4/comments/abc/advisors/"}
+
+
+@pytest.fixture
+def kb(tmp_path: Path) -> KnowledgeBase:
+    return KnowledgeBase(tmp_path / "wiedza", seed_dir=None, today=lambda: date(2026, 12, 10))
+
+
+def seed_dir(tmp_path: Path, *notes: tuple[str, str]) -> Path:
+    folder = tmp_path / "seed"
+    folder.mkdir()
+    for note_id, text in notes:
+        (folder / f"{note_id}.md").write_text(text, encoding="utf-8")
+    return folder
+
+
+# --------------------------------------------------------------------------- tokenizacja i BM25
+
+def test_folding_and_light_stemming():
+    assert fold("Doradców Łódź Żółć") == "doradcow lodz zolc"
+    assert tokenize("Doradców") == tokenize("doradcy") == tokenize("doradca")
+    assert tokenize("rywali") == tokenize("rywale") == tokenize("rywalach")
+    assert tokenize("idee") == tokenize("idei")
+    assert stem("advisors") == stem("advisor")
+    assert tokenize("i w na the") == []
+
+
+def test_bm25_prefers_rare_matching_terms():
+    retriever = BM25Retriever()
+    retriever.index([
+        ("a", "doradca administracyjny koszt"),
+        ("b", "armia marsz prowincja armia"),
+        ("c", "doradca wojskowy armia"),
+    ])
+    scores = retriever.scores("armia")
+    assert set(scores) == {"b", "c"} and scores["b"] > scores["c"]
+    assert retriever.scores("zupełnie obce słowa") == {}
+
+
+def test_search_ranks_polish_without_diacritics(kb):
+    kb.save(title="Którego doradcę wziąć na start", kind="strategia", body="Najpierw doradca administracyjny.",
+            tags=["doradcy", "POL"], sources=[REDDIT], confidence="prawdopodobne")
+    kb.save(title="Rywale dla Polski", kind="strategia", body="Rywalizuj z krajami o podobnej sile.",
+            tags=["rywale", "POL"], sources=[REDDIT], confidence="prawdopodobne")
+    kb.save(title="Koszt doradcy z plików", kind="fakt_z_plikow", body="Pensja rośnie z poziomem.",
+            tags=["doradcy"], confidence="pewne")
+    hits = kb.search("doradcow na start")
+    assert hits[0].note.title == "Którego doradcę wziąć na start"
+    assert {h.note.title for h in hits} >= {"Koszt doradcy z plików"}
+    assert [h.note.title for h in kb.search("rywali")] == ["Rywale dla Polski"]
+    assert [h.note.kind for h in kb.search("doradca", kind="fakt_z_plikow")] == ["fakt_z_plikow"]
+    assert [h.note.title for h in kb.search("doradca", tag="pol")] == ["Którego doradcę wziąć na start"]
+    assert kb.search("doradca", limit=1)[0].score > 0 and len(kb.search("doradca", limit=1)) == 1
+
+
+def test_search_counts_uses_and_persists_them(tmp_path, kb):
+    kb.save(title="Sejm w Polsce", kind="jak_w_grze", body="Sejm otwiera się z widoku rządu.",
+            tags=["sejm"], confidence="pewne")
+    kb.search("sejm")
+    kb.search("sejm")
+    assert kb.get("sejm-w-polsce").uses == 2
+    again = KnowledgeBase(tmp_path / "wiedza", seed_dir=None)
+    assert again.get("sejm-w-polsce").uses == 2
+    assert kb.search("sejm", count_use=False) and kb.get("sejm-w-polsce").uses == 2
+
+
+# --------------------------------------------------------------------------- zapis, scalanie, odmowy
+
+def test_save_creates_file_and_reloads(tmp_path, kb):
+    result = kb.save(title="Rywale dla Polski", kind="strategia", body="Weź Krzyżaków i Czechy.",
+                     tags=["POL", "rywale"], sources=[REDDIT], confidence="prawdopodobne")
+    assert result.created and result.note.id == "rywale-dla-polski"
+    path = tmp_path / "wiedza" / "rywale-dla-polski.md"
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("---\n") and "Weź Krzyżaków" in text
+    loaded = KnowledgeBase(tmp_path / "wiedza", seed_dir=None).get("rywale-dla-polski")
+    assert loaded.title == "Rywale dla Polski" and loaded.tags == ("POL", "rywale")
+    assert loaded.sources[0].url == REDDIT["url"] and loaded.created == "2026-12-10"
+
+
+def test_same_title_merges_sources_and_keeps_history(kb):
+    kb.save(title="Rywale dla Polski", kind="strategia", body="Stara rada.", tags=["rywale"],
+            sources=[REDDIT], confidence="do sprawdzenia")
+    wiki = {"title": "Wiki", "url": "https://eu4.paradoxwikis.com/Rival"}
+    result = kb.save(title="  RYWALE dla polski!  ", kind="strategia", body="Nowa rada.", tags=["POL"],
+                     sources=[wiki, REDDIT], confidence="prawdopodobne")
+    assert not result.created
+    note = result.note
+    assert note.id == "rywale-dla-polski" and note.body == "Nowa rada." and note.confidence == "prawdopodobne"
+    assert [s.url for s in note.sources] == [REDDIT["url"], wiki["url"]]
+    assert note.tags == ("rywale", "POL")
+    assert [h["change"] for h in note.history] == ["utworzona", "zaktualizowana"]
+    assert note.history[1]["sources"] == [wiki["url"]]
+    assert len(kb.notes()) == 1
+
+
+def test_title_normalization():
+    assert normalize_title("  Rywale   dla  Polski! ") == normalize_title("rywale dla polski")
+    assert normalize_title("Doradcę") == "doradce"
+
+
+@pytest.mark.parametrize("kwargs, reason", [
+    ({"kind": "strategia", "sources": []}, "bez źródła"),
+    ({"kind": "strategia", "sources": [{"url": "reddit"}]}, "http"),
+    ({"body": "   "}, "Pusta"),
+    ({"body": "x" * 1501}, "limit"),
+    ({"kind": "plotka"}, "rodzaj"),
+    ({"confidence": "na pewno"}, "pewność"),
+    ({"title": "ab"}, "Tytuł"),
+    ({"tags": ["x" * 31]}, "tagów"),
+])
+def test_save_refusals(kb, kwargs, reason):
+    args = {"title": "Rada", "kind": "strategia", "body": "Treść.", "tags": [], "sources": [REDDIT],
+            "confidence": "prawdopodobne", **kwargs}
+    with pytest.raises(KnowledgeError, match=reason):
+        kb.save(**args)
+    assert kb.notes() == []
+
+
+def test_strategy_from_game_files_and_file_facts_default_source(kb):
+    kb.save(title="Idee od technologii", kind="strategia", body="Planuj idee pod technologię.",
+            sources=[{"title": "adm", "url": "gra:common/technologies/adm.txt"}], confidence="pewne")
+    fact = kb.save(title="Pensja doradcy", kind="fakt_z_plikow", body="Rośnie z poziomem.", confidence="pewne")
+    assert fact.note.sources[0].url == "gra"
+
+
+def test_seed_is_read_only_and_shadowed_by_own_note(tmp_path):
+    folder = seed_dir(tmp_path, ("escape", '---\ntitle: Escape dwa razy\nkind: "jak_w_grze"\ntags: ["okna"]\n'
+                                           'confidence: "pewne"\n---\nNie naciskaj dwa razy.\n'))
+    kb = KnowledgeBase(tmp_path / "wiedza", seed_dir=folder, today=lambda: date(2026, 12, 11))
+    seed = kb.get("escape")
+    assert seed.seed and seed.title == "Escape dwa razy" and seed.tags == ("okna",)
+    result = kb.save(title="escape dwa razy", kind="jak_w_grze", body="Lepszy opis.", tags=["klawisze"],
+                     confidence="pewne")
+    assert not result.created and result.note.id == "escape" and not result.note.seed
+    assert (folder / "escape.md").read_text(encoding="utf-8").endswith("Nie naciskaj dwa razy.\n")
+    reloaded = KnowledgeBase(tmp_path / "wiedza", seed_dir=folder)
+    assert reloaded.get("escape").body == "Lepszy opis." and reloaded.get("escape").tags == ("okna", "klawisze")
+
+
+def test_broken_note_files_are_skipped(tmp_path):
+    folder = seed_dir(tmp_path, ("zly", "bez nagłówka"), ("dobry", '---\ntitle: "Dobry"\nkind: "jak_w_grze"\n---\nok'))
+    kb = KnowledgeBase(tmp_path / "wiedza", seed_dir=folder)
+    assert [n.id for n in kb.notes()] == ["dobry"]
+
+
+def test_format_parse_roundtrip(kb):
+    note = kb.save(title="Handel w Bałtyku", kind="strategia", body="Linia 1\nLinia 2", tags=["handel", "POL"],
+                   sources=[REDDIT], confidence="prawdopodobne").note
+    again = parse_note(format_note(note), fallback_id="x")
+    assert (again.id, again.title, again.body, again.tags, again.sources, again.history) == (
+        note.id, note.title, note.body, note.tags, note.sources, note.history)
+
+
+def test_shipped_seed_notes_parse_and_answer_recipes(tmp_path):
+    kb = KnowledgeBase(tmp_path / "wiedza", seed_dir=SEED_DIR)
+    seeds = [n for n in kb.notes() if n.seed]
+    assert len(seeds) == len(list(SEED_DIR.glob("*.md"))) >= 8
+    assert all(n.kind == "jak_w_grze" and n.body and n.confidence == "pewne" for n in seeds)
+    assert not [n for n in seeds if n.kind == "strategia" and not n.sources]
+    assert kb.search("jak zatrudnić doradcę")[0].note.id == "jak-zatrudnic-doradce"
+    assert kb.search("idee technologia administracyjna")[0].note.id == "kiedy-odblokowuja-sie-grupy-idei"
+    assert kb.search("wyślij dyplomatę sojusz")[0].note.id == "jak-wykonac-akcje-dyplomatyczna"
+    assert kb.search("ruszyć armią", tag="armia")[0].note.id == "jak-ruszyc-armia"
+
+
+# --------------------------------------------------------------------------- narzędzia
+
+def payload(outcome) -> dict:
+    return json.loads(outcome.content[0]["text"])
+
+
+def test_tools_search_save_and_tags(kb):
+    tools = KnowledgeTools(kb)
+    assert [s.name for s in tools.specs()] == ["knowledge_search", "knowledge_save", "knowledge_list_tags"]
+    assert all(s.kind == "read" for s in tools.specs())
+    empty = tools.call("knowledge_search", {"query": "rywale"})
+    assert not empty.is_error and payload(empty)["notes"] == [] and "Reddit" in payload(empty)["hint"]
+    saved = tools.call("knowledge_save", {"title": "Rywale dla Polski", "kind": "strategia", "body": "Rada.",
+                                          "tags": ["POL", "rywale"], "sources": [REDDIT], "confidence": "pewne"})
+    assert payload(saved)["status"] == "zapisana"
+    found = payload(tools.call("knowledge_search", {"query": "rywale", "tag": "POL", "limit": 3}))["notes"]
+    assert found[0]["id"] == "rywale-dla-polski" and found[0]["sources"][0]["url"] == REDDIT["url"]
+    assert found[0]["score"] > 0 and found[0]["uses"] == 1
+    tags = payload(tools.call("knowledge_list_tags", {}))
+    assert tags["tags"] == {"POL": 1, "rywale": 1} and tags["kinds"]["strategia"] == 1
+
+
+def test_tool_refusal_is_error_for_model(kb):
+    outcome = KnowledgeTools(kb).call("knowledge_save", {"title": "Rada bez źródła", "kind": "strategia",
+                                                         "body": "Zgaduję.", "tags": [], "confidence": "pewne"})
+    assert outcome.is_error and "bez źródła" in outcome.content[0]["text"]
+    assert kb.notes() == []
+
+
+# --------------------------------------------------------------------------- pętla agenta
+
+def make_agent(turns, kb):
+    events: list = []
+    bridge = FakeBridge()
+    model = FakeModel(turns)
+    tools_seen: list = []
+    stream_turn = model.stream_turn
+
+    async def recording(**kwargs):
+        tools_seen.append([t["name"] for t in kwargs["tools"]])
+        return await stream_turn(**kwargs)
+
+    model.stream_turn = recording
+    agent = Agent(bridge, model, events.append, clock=lambda: NOW, knowledge=kb)
+    return agent, bridge, model, events, tools_seen
+
+
+async def test_agent_handles_knowledge_tools_locally_without_pausing(kb):
+    save = ToolUse("k1", "knowledge_save", {"title": "Rywale dla Polski", "kind": "strategia", "body": "Rada.",
+                                            "tags": ["POL"], "sources": [REDDIT], "confidence": "prawdopodobne"})
+    search = ToolUse("k2", "knowledge_search", {"query": "rywale Polska"})
+    agent, bridge, model, events, tools_seen = make_agent(
+        [tool_turn(save), tool_turn(search), text_turn("Według graczy na Reddicie: Krzyżacy.")], kb)
+    await agent.ask(1, "Kogo wziąć na rywali?")
+    assert isinstance(events[-1], TurnFinished)
+    assert bridge.calls == [] and bridge.pause_calls == 0
+    assert not [e for e in events if isinstance(e, ActionDone)]
+    assert tools_seen[0][-3:] == ["knowledge_search", "knowledge_save", "knowledge_list_tags"]
+    assert tools_seen[0][:3] == ["tongs_player", "tongs_ui_click", "tongs_speed"]
+    saved = model.seen[1][-1]["content"][0]
+    assert saved["tool_use_id"] == "k1" and "is_error" not in saved
+    found = json.loads(model.seen[2][-1]["content"][0]["content"][0]["text"])
+    assert found["notes"][0]["title"] == "Rywale dla Polski"
+    assert any(isinstance(e, Progress) and e.text_pl == "Sprawdzam swoje notatki…" for e in events)
+
+
+async def test_agent_validates_knowledge_input_with_schema(kb):
+    bad = ToolUse("k1", "knowledge_save", {"title": "Rada", "kind": "strategia", "body": "x", "tags": []})
+    agent, _bridge, model, _events, _tools = make_agent([tool_turn(bad), text_turn("ok")], kb)
+    await agent.ask(1, "x")
+    result = model.seen[1][-1]["content"][0]
+    assert result["is_error"] is True and "confidence" in result["content"][0]["text"]
+    assert kb.notes() == []
+
+
+async def test_agent_without_knowledge_has_no_knowledge_tools():
+    model = FakeModel([tool_turn(ToolUse("k1", "knowledge_search", {"query": "rywale"})), text_turn("ok")])
+    agent = Agent(FakeBridge(), model, lambda e: None, clock=lambda: NOW)
+    await agent.ask(1, "x")
+    assert model.seen[1][-1]["content"][0]["is_error"] is True
+
+
+def test_prompt_asks_for_knowledge_before_choices():
+    assert "knowledge_search" in SYSTEM_PROMPT and "knowledge_save" in SYSTEM_PROMPT
+    assert "1.35" in SYSTEM_PROMPT and "game_advisor_hire" in SYSTEM_PROMPT
+    assert set(KNOWLEDGE_NAMES) == {"knowledge_search", "knowledge_save", "knowledge_list_tags"}
+
+
+# --------------------------------------------------------------------------- kompakcja
+
+COMPACTION = {"type": "compaction", "content": "Streszczenie: gracz gra Polską.", "signature": "sig"}
+
+
+async def test_compaction_block_is_kept_in_history_and_sent_back(kb):
+    compacted = ModelTurn(content=[COMPACTION, {"type": "text", "text": "Dalej."}], stop_reason="end_turn",
+                          tool_uses=[], text="Dalej.")
+    agent, _b, model, _events, _tools = make_agent([compacted, text_turn("Druga.")], kb)
+    await agent.ask(1, "Pierwsze")
+    await agent.ask(2, "Drugie")
+    assert agent.messages[1]["content"][0] is COMPACTION
+    assert model.seen[1][1]["content"][0] is COMPACTION
+
+
+def test_compaction_block_survives_turn_conversion():
+    block = NS(type="compaction", content="Streszczenie", signature="sig")
+    turn = to_model_turn(NS(stop_reason="end_turn", content=[block, NS(type="text", text="Ok", citations=None)]))
+    assert turn.content[0] is block and turn.text == "Ok" and turn.tool_uses == []
+
+
+class FakeStream:
+    def __init__(self, events, message) -> None:
+        self.events = events
+        self.message = message
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def __aiter__(self):
+        async def gen():
+            for event in self.events:
+                yield event
+        return gen()
+
+    async def get_final_message(self):
+        return self.message
+
+
+async def test_stream_turn_enables_threshold_compaction():
+    calls: list[dict] = []
+    message = NS(stop_reason="end_turn", model="claude-sonnet-5-5", usage=None,
+                 content=[NS(type="compaction", content="S", signature="sig"), NS(type="text", text="Ok", citations=None)])
+    events = [NS(type="content_block_start", content_block=NS(type="compaction"))]
+
+    def stream(**kwargs):
+        calls.append(kwargs)
+        return FakeStream(events, message)
+
+    client = ClaudeClient(client=NS(beta=NS(messages=NS(stream=stream))))
+    progress: list[str] = []
+    turn = await client.stream_turn(system="s", messages=[{"role": "user", "content": "x"}], tools=[],
+                                    on_progress=progress.append, on_text=lambda t: None)
+    sent = calls[0]
+    assert "compact-2026-01-12" in sent["betas"]
+    edit = sent["context_management"]["edits"][0]
+    assert edit["type"] == "compact_20260112" and edit["trigger"] == {"type": "input_tokens", "value": 150_000}
+    assert claude_mod.COMPACTION_TRIGGER >= 50_000
+    assert turn.content[0].type == "compaction"
+    assert progress == [claude_mod.COMPACTION_NOTE]
+
+
+def test_tag_filter_uses_the_same_normalization_as_saving(kb):
+    kb.save(title="Wolne miejsce doradcy", kind="jak_w_grze", body="Zatrudnij w dworze.",
+            tags=["Wolne miejsce", "POL"], confidence="pewne")
+    assert [h.note.id for h in kb.search("doradcy", tag="wolne miejsce")] == ["wolne-miejsce-doradcy"]
+    assert [h.note.id for h in kb.search("doradcy", tag="pol")] == ["wolne-miejsce-doradcy"]
+    assert kb.search("doradcy", tag="rywale") == []
+
+
+def test_prompt_lists_the_alert_procedures_and_popup_rule():
+    for name in ("game_alerts", "game_alert_open", "game_alert_dismiss"):
+        assert name in SYSTEM_PROMPT
+    assert "DefaultPopup" in SYSTEM_PROMPT and "Go to" in SYSTEM_PROMPT and '"tongs"' in SYSTEM_PROMPT
+
+
+def test_seed_notes_find_pointer_and_popup_recipes(tmp_path):
+    kb = KnowledgeBase(tmp_path / "wiedza", seed_dir=SEED_DIR)
+    assert kb.search("mysz wskaźnik kamera")[0].note.id == "wirtualny-wskaznik-a-mysz"
+    assert kb.search("okienko wiadomość OK DefaultPopup")[0].note.id == "okienka-popup-ok"
+
+
+def test_notes_saved_by_another_process_are_seen_without_restart(tmp_path):
+    from eu4_supporter.knowledge.store import KnowledgeBase
+    app = KnowledgeBase(tmp_path / "wiedza", seed_dir=None)
+    assert app.search("rywale Polski") == []
+    harvest = KnowledgeBase(tmp_path / "wiedza", seed_dir=None)
+    harvest.save(title="Rywale Polski", kind="strategia", body="Zakon i Moskwa.", tags=["POL"],
+                 sources=[{"url": "https://www.reddit.com/r/eu4/comments/abc123/x/"}], confidence="do sprawdzenia")
+    assert [h.note.title for h in app.search("rywale Polski")] == ["Rywale Polski"]
+    again = app.save(title="Rywale Polski", kind="strategia", body="Zakon, Moskwa, Węgry.", tags=["POL"],
+                     sources=[{"url": "https://www.reddit.com/r/eu4/comments/abc123/x/"}], confidence="do sprawdzenia")
+    assert not again.created and len(list((tmp_path / "wiedza").glob("*.md"))) == 1

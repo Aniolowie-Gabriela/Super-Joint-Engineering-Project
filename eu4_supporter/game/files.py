@@ -1,0 +1,423 @@
+"""Read-only access to the game's own text files (scripts, events, localisation).
+
+Everything here is synchronous and may take a moment on a cold disk: callers run it in a
+worker thread. Paths given by the model are relative to the install folder and are checked
+before anything is opened.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from eu4_supporter.contracts import ToolSpec
+
+SEARCH_ROOTS = ("common", "events", "decisions", "missions", "history", "localisation", "map", "interface")
+SUFFIXES = frozenset({".txt", ".yml", ".csv", ".gui", ".gfx", ".lua"})
+
+MAX_FILE_BYTES = 8 * 1024 * 1024        # bigger files are skipped by search
+MAX_SCAN_BYTES = 96 * 1024 * 1024       # one search reads at most this much
+MAX_RESULTS = 200
+DEFAULT_RESULTS = 30
+MAX_LINE_CHARS = 240
+MAX_READ_LINES = 400
+DEFAULT_READ_LINES = 200
+MAX_QUERY_CHARS = 200
+EVENT_BLOCK_CHARS = 8000
+
+SEARCH_TOOL = "game_files_search"
+READ_TOOL = "game_file_read"
+
+
+class GameFileError(ValueError):
+    """A request the model can fix (bad path, bad regex...). The message is for the model."""
+
+
+# --------------------------------------------------------------------------- tool specs
+
+SEARCH_SPEC = ToolSpec(
+    name=SEARCH_TOOL,
+    kind="read",
+    description=(
+        "Search the text files of the installed EU4 game (the game's own data, not the running "
+        "campaign): common/ (buildings, ideas, governments, modifiers, static_modifiers, defines, "
+        "estates, policies, ...), events/, decisions/, missions/, history/ (countries, provinces), "
+        "localisation/ (English only unless path_prefix names another language file), map/ and "
+        "interface/. Use it to find exact costs, modifiers, triggers, conditions and effects instead "
+        "of guessing, and to map ids to names: English localisation lines look like "
+        'KEY:0 "Name" (e.g. "marketplace" under common/buildings, "PROV262:" or "POL:" under localisation/). '
+        "Case-insensitive substring match; set regex=true for a Python regular expression. Returns "
+        "'path:line: text' lines; then read the surrounding block with game_file_read. "
+        "Narrow with path_prefix (e.g. \"events/\", \"common/buildings\") - whole-game searches are slow."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_QUERY_CHARS,
+                "description": "Text to find (case-insensitive), or a regex with regex=true.",
+            },
+            "path_prefix": {
+                "type": "string",
+                "description": "Only files whose relative path starts with this, e.g. \"events/\", "
+                "\"common/buildings\", \"localisation/countries_l_english.yml\".",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_RESULTS,
+                "default": DEFAULT_RESULTS,
+                "description": f"Matching lines to return (default {DEFAULT_RESULTS}).",
+            },
+            "regex": {"type": "boolean", "default": False, "description": "Treat query as a regex."},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+READ_SPEC = ToolSpec(
+    name=READ_TOOL,
+    kind="read",
+    description=(
+        "Read lines of one text file of the installed EU4 game by its relative path, as returned by "
+        "game_files_search (e.g. \"common/buildings/00_buildings.txt\"). Lines come numbered; "
+        f"read at most {MAX_READ_LINES} lines per call and continue with start_line. Use it to see a "
+        "whole definition (a building, an event with its options, a decision with its trigger) once "
+        "search found where it starts."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1, "description": "Relative path inside the game folder."},
+            "start_line": {"type": "integer", "minimum": 1, "default": 1, "description": "First line, from 1."},
+            "max_lines": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_READ_LINES,
+                "default": DEFAULT_READ_LINES,
+                "description": f"Lines to return (default {DEFAULT_READ_LINES}).",
+            },
+        },
+        "required": ["path"],
+        "additionalProperties": False,
+    },
+)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def decode(raw: bytes) -> str:
+    """Localisation is UTF-8 with BOM; scripts are Windows-1252."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+_DRIVE = re.compile(r"^[A-Za-z]:")
+
+
+def normalize_relative(path: str) -> str:
+    """Safe relative POSIX path, or GameFileError. Empty string means the whole game."""
+    text = path.strip().replace("\\", "/")
+    if not text:
+        return ""
+    if text.startswith("/") or _DRIVE.match(text) or "\0" in text:
+        raise GameFileError(f"path must be relative to the game folder, got {path!r}")
+    parts = [p for p in PurePosixPath(text).parts if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise GameFileError(f"path must not contain '..', got {path!r}")
+    if not parts:
+        return ""
+    if parts[0].lower() not in SEARCH_ROOTS:
+        raise GameFileError(f"path must start with one of: {', '.join(SEARCH_ROOTS)}; got {path!r}")
+    normalized = "/".join(parts)
+    return normalized + "/" if text.endswith("/") else normalized
+
+
+@dataclass(frozen=True)
+class _EventLocation:
+    path: str
+    start: int
+    end: int
+
+
+# comment | quoted string | brace | `id = value`
+_EVENT_TOKENS = re.compile(
+    r'(?P<comment>#[^\n]*)|(?P<string>"(?:[^"\\\n]|\\.)*")|(?P<brace>[{}])'
+    r"|(?<![\w.])id\s*=\s*(?P<id>[\w.\-]+)"
+)
+_LOC_LINE = re.compile(r'^\s*([\w.\-]+):\d*\s*"(.*)"\s*(?:#.*)?$')
+
+
+def _line_start(text: str, pos: int) -> int:
+    return text.rfind("\n", 0, pos) + 1
+
+
+def _block_start(text: str, brace: int) -> int:
+    """Start of the line with `key = {`; a lone `{` line takes the line above."""
+    start = _line_start(text, brace)
+    if text[start:brace].strip() == "" and start > 0:
+        start = _line_start(text, start - 1)
+    return start
+
+
+def index_event_blocks(path: str, text: str) -> dict[str, _EventLocation]:
+    """Ids defined at the top level of each block (`country_event = { id = x.1 ... }`)."""
+    found: dict[str, _EventLocation] = {}
+    depth = 0
+    start = 0
+    pending: list[str] = []
+    for match in _EVENT_TOKENS.finditer(text):
+        brace = match.group("brace")
+        if brace == "{":
+            if depth == 0:
+                start = _block_start(text, match.start())
+                pending = []
+            depth += 1
+        elif brace == "}":
+            if depth == 0:
+                continue  # stray brace: ignore, as the game would after an error
+            depth -= 1
+            if depth == 0:
+                for event_id in pending:
+                    found.setdefault(event_id, _EventLocation(path, start, match.end()))
+        elif match.group("id") and depth == 1:
+            pending.append(match.group("id").lower())
+    return found
+
+
+# --------------------------------------------------------------------------- GameFiles
+
+class GameFiles:
+    """The game's text files under one install folder."""
+
+    def __init__(self, game_dir: Path, languages: tuple[str, ...] = ("english",)) -> None:
+        self.game_dir = Path(game_dir)
+        self.languages = languages
+        self._lock = threading.Lock()
+        self._files: list[str] | None = None
+        self._events: dict[str, _EventLocation] | None = None
+        self._event_texts: dict[str, str | None] = {}
+        self._loc: dict[str, dict[str, str]] = {}
+
+    # ---- paths
+
+    def resolve(self, relative: str) -> tuple[str, Path]:
+        rel = normalize_relative(relative).rstrip("/")
+        if not rel:
+            raise GameFileError("give a file path, e.g. \"common/buildings/00_buildings.txt\"")
+        if PurePosixPath(rel).suffix.lower() not in SUFFIXES:
+            raise GameFileError(f"only text files can be read ({', '.join(sorted(SUFFIXES))}); got {relative!r}")
+        root = self.game_dir.resolve()
+        full = (root / rel).resolve()
+        if not full.is_relative_to(root):
+            raise GameFileError(f"path leaves the game folder: {relative!r}")
+        if not full.is_file():
+            raise GameFileError(f"no such file: {rel}; find paths with {SEARCH_TOOL}")
+        return rel, full
+
+    def files(self) -> list[str]:
+        """Relative paths of all text files under the search roots, sorted."""
+        with self._lock:
+            if self._files is None:
+                self._files = self._walk()
+            return self._files
+
+    def _walk(self) -> list[str]:
+        found: list[str] = []
+        for root_name in SEARCH_ROOTS:
+            root = self.game_dir / root_name
+            if not root.is_dir():
+                continue
+            for folder, dirs, names in os.walk(root):
+                dirs.sort()
+                base = Path(folder).relative_to(self.game_dir).as_posix()
+                found.extend(f"{base}/{n}" for n in sorted(names) if Path(n).suffix.lower() in SUFFIXES)
+        return found
+
+    def _wanted(self, rel: str, prefix: str) -> bool:
+        low = rel.lower()
+        if prefix and not low.startswith(prefix):
+            return False
+        if low.startswith("localisation/") and "_l_" not in prefix:
+            return any(f"_l_{lang}" in low for lang in self.languages)
+        return True
+
+    # ---- search / read
+
+    def search(
+        self, query: str, path_prefix: str = "", max_results: int = DEFAULT_RESULTS, regex: bool = False
+    ) -> str:
+        if not query or len(query) > MAX_QUERY_CHARS:
+            raise GameFileError(f"query must have 1-{MAX_QUERY_CHARS} characters")
+        prefix = normalize_relative(path_prefix).lower()
+        limit = max(1, min(int(max_results), MAX_RESULTS))
+        matches = _matcher(query, regex)
+        lines: list[str] = []
+        scanned = files_seen = 0
+        more = budget_hit = False
+        for rel in self.files():
+            if not self._wanted(rel, prefix):
+                continue
+            full = self.game_dir / rel
+            try:
+                size = full.stat().st_size
+                if size > MAX_FILE_BYTES:
+                    continue
+                if scanned + size > MAX_SCAN_BYTES:
+                    budget_hit = True
+                    break
+                text = decode(full.read_bytes())
+            except OSError:
+                continue
+            scanned += size
+            files_seen += 1
+            if not matches(text):
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                if matches(line):
+                    if len(lines) >= limit:
+                        more = True
+                        break
+                    lines.append(f"{rel}:{number}: {_clip(line.strip())}")
+            if more:
+                break
+        where = prefix or "the game files"
+        if not lines:
+            note = f"No matches for {query!r} under {where} ({files_seen} files scanned)."
+            if files_seen == 0:
+                note += " No text files match that path_prefix."
+            lines.append(note)
+        if more:
+            lines.append(f"[showing the first {limit} matches; narrow path_prefix or the query for the rest]")
+        if budget_hit:
+            lines.append(f"[stopped after {scanned // (1024 * 1024)} MB read; narrow path_prefix]")
+        return "\n".join(lines)
+
+    def read(self, path: str, start_line: int = 1, max_lines: int = DEFAULT_READ_LINES) -> str:
+        rel, full = self.resolve(path)
+        start = max(1, int(start_line))
+        count = max(1, min(int(max_lines), MAX_READ_LINES))
+        try:
+            all_lines = decode(full.read_bytes()).splitlines()
+        except OSError as e:
+            raise GameFileError(f"cannot read {rel}: {e}") from None
+        total = len(all_lines)
+        if start > total:
+            return f"{rel} has {total} lines; start_line {start} is past the end."
+        end = min(total, start + count - 1)
+        body = [f"{n}: {all_lines[n - 1][:1000]}" for n in range(start, end + 1)]
+        header = f"{rel} lines {start}-{end} of {total}"
+        footer = [f"[more: start_line={end + 1}]"] if end < total else []
+        return "\n".join([header, *body, *footer])
+
+    def run_tool(self, name: str, args: dict[str, Any]) -> str:
+        if name == SEARCH_TOOL:
+            return self.search(
+                str(args["query"]),
+                str(args.get("path_prefix") or ""),
+                int(args.get("max_results", DEFAULT_RESULTS)),
+                bool(args.get("regex", False)),
+            )
+        if name == READ_TOOL:
+            return self.read(
+                str(args["path"]), int(args.get("start_line", 1)), int(args.get("max_lines", DEFAULT_READ_LINES))
+            )
+        raise GameFileError(f"unknown game files tool {name!r}")
+
+    # ---- events
+
+    def event_definition(self, event_id: str) -> str | None:
+        """Text of the top-level block that defines `event_id` (e.g. 'flavor_pol.5'), cached."""
+        key = event_id.strip().lower()
+        if not key:
+            return None
+        with self._lock:
+            if key in self._event_texts:
+                return self._event_texts[key]
+        location = self._event_index().get(key)
+        text = self._extract(location) if location else None
+        with self._lock:
+            self._event_texts[key] = text
+        return text
+
+    def _event_index(self) -> dict[str, _EventLocation]:
+        if self._events is not None:
+            return self._events
+        index: dict[str, _EventLocation] = {}
+        for rel in self.files():
+            if not rel.lower().startswith("events/") or not rel.lower().endswith(".txt"):
+                continue
+            try:
+                text = decode((self.game_dir / rel).read_bytes())
+            except OSError:
+                continue
+            for event_id, location in index_event_blocks(rel, text).items():
+                index.setdefault(event_id, location)
+        self._events = index
+        return index
+
+    def _extract(self, location: _EventLocation) -> str | None:
+        try:
+            text = decode((self.game_dir / location.path).read_bytes())
+        except OSError:
+            return None
+        block = text[location.start:location.end]
+        if len(block) > EVENT_BLOCK_CHARS:
+            block = block[:EVENT_BLOCK_CHARS] + f"\n# [ucięto {len(block) - EVENT_BLOCK_CHARS} znaków]"
+        return f"# {location.path}\n{block}"
+
+    # ---- localisation (English names for ids)
+
+    def localised(self, file_name: str, key: str) -> str | None:
+        table = self._loc_table(file_name)
+        return table.get(key.lower())
+
+    def country_name(self, tag: str) -> str | None:
+        return self.localised(f"countries_l_{self.languages[0]}.yml", tag)
+
+    def province_name(self, province_id: int | str) -> str | None:
+        return self.localised(f"prov_names_l_{self.languages[0]}.yml", f"PROV{province_id}")
+
+    def _loc_table(self, file_name: str) -> dict[str, str]:
+        with self._lock:
+            cached = self._loc.get(file_name)
+        if cached is not None:
+            return cached
+        table: dict[str, str] = {}
+        try:
+            text = decode((self.game_dir / "localisation" / file_name).read_bytes())
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            match = _LOC_LINE.match(line)
+            if match:
+                table.setdefault(match.group(1).lower(), match.group(2))
+        with self._lock:
+            self._loc[file_name] = table
+        return table
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= MAX_LINE_CHARS else text[:MAX_LINE_CHARS] + "…"
+
+
+def _matcher(query: str, regex: bool):
+    if regex:
+        try:
+            pattern = re.compile(query, re.IGNORECASE | re.MULTILINE)
+        except re.error as e:
+            raise GameFileError(f"bad regex {query!r}: {e}") from None
+        return lambda text: pattern.search(text) is not None
+    needle = query.lower()
+    return lambda text: needle in text.lower()

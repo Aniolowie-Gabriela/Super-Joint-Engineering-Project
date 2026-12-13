@@ -1,0 +1,14 @@
+# EU4 Supporter (pakiet eu4_supporter/). Instalacja: python -m pip install -r requirements.txt
+anthropic==2.19.0
+# klient HTTP dla Reddit Data API (eu4_supporter/reddit); i tak instaluje go anthropic
+httpx2==2.18.1
+mcp==2.3.0
+# Tongs MCP v0.37.0 (EU4 1.37.5, Anvil >= 1.23)
+tongs-mcp @ git+https://github.com/happy-dwarf-team/tongs.git@b549c52010b55f80b27b5e99a85a80ebced38995#subdirectory=mcp
+PySide6==6.12.1
+keyring==25.7.0
+jsonschema==4.26.0
+
+# testy
+pytest==9.2.0
+pytest-asyncio==1.5.0
