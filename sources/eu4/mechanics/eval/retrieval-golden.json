@@ -1,0 +1,3339 @@
+{
+ "version": 1,
+ "game_version": "1.37.5.0",
+ "description": "Złoty zbiór pytań do oceny samego wyszukiwania (bez LLM). Cele sprawdzono w outputs/eu4-gameplay/baseline/knowledge.sqlite3; cele z rodzin budowanych później (mission_series, achievements, provinces, modifier_sources, script_terms, pełne wiki) sprawdzono w plikach gry 1.37.5.0.",
+ "items": [
+  {
+   "id": "mech-ae-coalition",
+   "question": "jak dziala agresywna ekspansja i kiedy robi sie koalicja przeciwko mnie?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:poczatki-agresywna-ekspansja",
+     "grade": 3,
+     "note": "checked card: AE in the peace window"
+    },
+    {
+     "document_id": "rule:poczatki-koalicja",
+     "grade": 3,
+     "note": "checked card: coalition risk after conquest"
+    },
+    {
+     "document_id": "rule:koalicja-czlonkostwo-i-ofensywa",
+     "grade": 2,
+     "note": "checked card: coalition membership conditions"
+    },
+    {
+     "document_id": "game:common/defines.lua:AE_COALITION_THRESHOLD",
+     "grade": 2,
+     "note": "defines.lua: coalitions form below -50 AE opinion"
+    },
+    {
+     "family": "wiki",
+     "title": "Relations",
+     "grade": 2,
+     "note": "baseline wiki article Relations has section 'Aggressive expansion'"
+    },
+    {
+     "family": "wiki",
+     "title": "Aggressive expansion",
+     "grade": 3,
+     "note": "dedicated wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "mech-overextension",
+   "question": "Co dokładnie robi overextension (nadmierna ekspansja)?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:overextension-modifier-and-pulse",
+     "grade": 3,
+     "note": "checked card on overextension penalties and 100% events"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:over_extension",
+     "grade": 3,
+     "note": "static modifier over_extension holds the scaled penalties"
+    },
+    {
+     "document_id": "game:common/defines.lua:OVEREXTENSION_THRESHOLD",
+     "grade": 1,
+     "note": "defines.lua: threshold for overextension events"
+    },
+    {
+     "family": "wiki",
+     "title": "Overextension",
+     "grade": 3,
+     "note": "wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "mech-combat-width",
+   "question": "jak dziala szerokosc frontu w bitwie i kiedy moge sie wycofac",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:bitwa-szerokosc-fazy-odwrot",
+     "grade": 3,
+     "note": "checked card: combat width and retreat"
+    },
+    {
+     "document_id": "rule:szerokosc-walki",
+     "grade": 3,
+     "note": "checked card: combat width and rows"
+    },
+    {
+     "document_id": "game:common/defines.lua:BASE_COMBAT_WIDTH",
+     "grade": 2,
+     "note": "defines.lua BASE_COMBAT_WIDTH = 15"
+    },
+    {
+     "family": "wiki",
+     "title": "Land warfare",
+     "grade": 2,
+     "note": "wiki Land warfare has 'Combat width' and 'Retreat' sections"
+    }
+   ]
+  },
+  {
+   "id": "mech-institutions-spread",
+   "question": "Jak rozprzestrzeniają się instytucje i od czego zależy szybkość?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:institutions-spread-province-development",
+     "grade": 3,
+     "note": "checked card: spread and development"
+    },
+    {
+     "document_id": "rule:institution-embrace-autonomy-threshold",
+     "grade": 2,
+     "note": "checked card: embracing threshold"
+    },
+    {
+     "family": "wiki",
+     "title": "Institutions",
+     "grade": 3,
+     "note": "wiki article Institutions, section 'Spread modifiers'"
+    },
+    {
+     "family": "institutions",
+     "grade": 1,
+     "note": "institution definitions in common/institutions"
+    }
+   ]
+  },
+  {
+   "id": "mech-siege",
+   "question": "jak działa oblężenie fortu, co daje artyleria i kiedy szturmować?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:fort-siege-phases-and-barrage",
+     "grade": 3,
+     "note": "checked card: siege phases, breach, assault"
+    },
+    {
+     "document_id": "rule:artyleria-pod-fortem",
+     "grade": 3,
+     "note": "checked card: artillery at forts"
+    },
+    {
+     "document_id": "rule:fort-wylom-i-szturm",
+     "grade": 3,
+     "note": "checked card: breach and assault"
+    },
+    {
+     "document_id": "rule:poczatki-oblezenie-fortu",
+     "grade": 2,
+     "note": "beginner card on sieges"
+    },
+    {
+     "family": "wiki",
+     "title": "Land warfare",
+     "grade": 2,
+     "note": "wiki Land warfare sections Sieges / Assault"
+    }
+   ]
+  },
+  {
+   "id": "mech-local-autonomy",
+   "question": "autonomia lokalna - co ona zmienia w prowincji?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:local-autonomy-budget",
+     "grade": 3,
+     "note": "checked card: autonomy vs income and unrest"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:local_autonomy",
+     "grade": 3,
+     "note": "static modifier local_autonomy"
+    },
+    {
+     "family": "wiki",
+     "title": "Province",
+     "grade": 2,
+     "note": "wiki Province section Autonomy"
+    }
+   ]
+  },
+  {
+   "id": "mech-inflation",
+   "question": "skad sie bierze inflacja i jak ja zbic?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:inflation-and-spending",
+     "grade": 3,
+     "note": "checked card: inflation causes and reduction"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:inflation",
+     "grade": 2,
+     "note": "static modifier inflation (cost effect)"
+    },
+    {
+     "family": "wiki",
+     "title": "Economy",
+     "grade": 2,
+     "note": "wiki Economy section Inflation"
+    },
+    {
+     "document_id": "rule:gold-mine-income-inflation",
+     "grade": 1,
+     "note": "gold income as an inflation source"
+    }
+   ]
+  },
+  {
+   "id": "mech-absolutism",
+   "question": "Jak działa absolutyzm i skąd go brać w Age of Absolutism?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Absolutism",
+     "grade": 3,
+     "note": "wiki article Absolutism (yearly and maximum absolutism)"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:absolutism",
+     "grade": 3,
+     "note": "static modifier absolutism with its scaled effects"
+    },
+    {
+     "document_id": "rule:administrative-efficiency-sources",
+     "grade": 1,
+     "note": "absolutism and administrative efficiency"
+    }
+   ]
+  },
+  {
+   "id": "mech-collect-vs-steer",
+   "question": "co lepsze: kupiec zbiera handel czy przekierowuje (steer trade)?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:trade-merchant-orders",
+     "grade": 3,
+     "note": "checked card: collect vs transfer"
+    },
+    {
+     "document_id": "rule:trade-compare-orders",
+     "grade": 3,
+     "note": "checked card: how to compare orders"
+    },
+    {
+     "document_id": "rule:collecting-and-steering-trade",
+     "grade": 3,
+     "note": "checked card: collecting outside home node and steering"
+    },
+    {
+     "family": "wiki",
+     "title": "Trade",
+     "grade": 2,
+     "note": "wiki Trade sections Collecting trade / Steering trade"
+    }
+   ]
+  },
+  {
+   "id": "mech-war-exhaustion",
+   "question": "jak działa war exhaustion i jak go obniżyć?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:war-exhaustion-peace-and-reduction",
+     "grade": 3,
+     "note": "checked card: war exhaustion and reduction"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:war_exhaustion",
+     "grade": 3,
+     "note": "static modifier war_exhaustion"
+    },
+    {
+     "document_id": "game:common/defines.lua:MAX_WAR_EXHAUSTION",
+     "grade": 1,
+     "note": "defines.lua MAX_WAR_EXHAUSTION = 20"
+    }
+   ]
+  },
+  {
+   "id": "mech-liberty-desire",
+   "question": "od czego zalezy liberty desire wasala i jak go zmniejszyc",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:extended-diplo-reduce-liberty-desire",
+     "grade": 3,
+     "note": "checked card: lowering liberty desire"
+    },
+    {
+     "family": "wiki",
+     "title": "Subject nation",
+     "grade": 3,
+     "note": "wiki Subject nation section Liberty desire"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:liberty_desire",
+     "grade": 2,
+     "note": "static modifier liberty_desire"
+    }
+   ]
+  },
+  {
+   "id": "mech-stability",
+   "question": "Co daje stabilność i kiedy warto ją podnosić za punkty?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:stability-negative-and-recovery",
+     "grade": 3,
+     "note": "checked card: stability and when to raise it"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:stability",
+     "grade": 3,
+     "note": "static modifier stability (per-point effects)"
+    }
+   ]
+  },
+  {
+   "id": "mech-corruption",
+   "question": "korupcja w eu4 - skad rosnie i ile kosztuje jej zwalczanie?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:corruption-root-out-budget",
+     "grade": 3,
+     "note": "checked card: corruption and root out cost"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:corruption",
+     "grade": 3,
+     "note": "static modifier corruption"
+    },
+    {
+     "family": "wiki",
+     "title": "Economy",
+     "grade": 1,
+     "note": "wiki Economy section Root out corruption"
+    }
+   ]
+  },
+  {
+   "id": "mech-separate-peace",
+   "question": "Czy w wojnie z koalicją mogę zawrzeć osobny pokój z jednym członkiem?",
+   "category": "mechanic",
+   "expected": [
+    {
+     "document_id": "rule:coalition-separate-peace",
+     "grade": 3,
+     "note": "checked card: no separate peace in coalition wars"
+    },
+    {
+     "document_id": "rule:poczatki-osobny-pokoj",
+     "grade": 2,
+     "note": "beginner card on separate peace"
+    }
+   ]
+  },
+  {
+   "id": "num-truce-length",
+   "question": "ile lat trwa rozejm po wojnie?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:TRUCE_YEARS",
+     "grade": 3,
+     "note": "defines.lua TRUCE_YEARS = 5"
+    },
+    {
+     "document_id": "game:common/defines.lua:SCALED_TRUCE_YEARS",
+     "grade": 3,
+     "note": "defines.lua SCALED_TRUCE_YEARS = 10 (scaled by warscore)"
+    },
+    {
+     "document_id": "rule:rozejmy-czas-i-zwloka-ai",
+     "grade": 3,
+     "note": "checked card: 5–15 years of truce"
+    }
+   ]
+  },
+  {
+   "id": "num-months-to-core",
+   "question": "Ile miesięcy trwa tworzenie rdzenia (core) na podbitej prowincji?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:MONTHS_TO_CORE",
+     "grade": 3,
+     "note": "defines.lua MONTHS_TO_CORE = 36"
+    },
+    {
+     "document_id": "game:common/defines.lua:MONTHS_TO_CORE_MINIMUM",
+     "grade": 2,
+     "note": "defines.lua minimum 6 months"
+    },
+    {
+     "document_id": "game:common/defines.lua:MONTHS_TO_CORE_MAXIMUM",
+     "grade": 2,
+     "note": "defines.lua maximum 240 months"
+    },
+    {
+     "document_id": "rule:beginner-make-cores",
+     "grade": 2,
+     "note": "beginner card on coring"
+    }
+   ]
+  },
+  {
+   "id": "num-fabricate-claim",
+   "question": "ile kosztuje sfabrykowanie roszczenia w sieci szpiegowskiej?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:FABRICATE_CLAIM_COST",
+     "grade": 3,
+     "note": "defines.lua FABRICATE_CLAIM_COST = 20"
+    },
+    {
+     "document_id": "game:common/defines.lua:FABRICATE_CLAIM_COST_MODIFIER_PER_CLAIM",
+     "grade": 2,
+     "note": "defines.lua +25% per existing claim"
+    },
+    {
+     "document_id": "rule:poczatki-fabrykowanie-roszczenia",
+     "grade": 2,
+     "note": "beginner card: fabricating uses spy network"
+    }
+   ]
+  },
+  {
+   "id": "num-ae-coalition-threshold",
+   "question": "przy ilu AE kraj może dołączyć do koalicji?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:AE_COALITION_THRESHOLD",
+     "grade": 3,
+     "note": "defines.lua AE_COALITION_THRESHOLD = -50"
+    },
+    {
+     "document_id": "rule:koalicja-czlonkostwo-i-ofensywa",
+     "grade": 3,
+     "note": "checked card: coalition membership thresholds"
+    },
+    {
+     "document_id": "strategy:coalition-eligibility",
+     "grade": 2,
+     "note": "strategy card: coalition entry thresholds"
+    }
+   ]
+  },
+  {
+   "id": "num-base-interest",
+   "question": "jakie jest bazowe oprocentowanie pozyczki z banku?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:BASE_INTERESTS",
+     "grade": 3,
+     "note": "defines.lua BASE_INTERESTS = 4.0"
+    },
+    {
+     "document_id": "rule:ordinary-bank-loans",
+     "grade": 3,
+     "note": "checked card: bank loan interest and term"
+    },
+    {
+     "document_id": "rule:loans-interest-and-deficit",
+     "grade": 2,
+     "note": "card on monthly interest"
+    }
+   ]
+  },
+  {
+   "id": "num-base-combat-width",
+   "question": "Ile wynosi bazowa szerokość frontu (combat width)?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:BASE_COMBAT_WIDTH",
+     "grade": 3,
+     "note": "defines.lua BASE_COMBAT_WIDTH = 15.0"
+    },
+    {
+     "document_id": "rule:szerokosc-walki",
+     "grade": 2,
+     "note": "checked card on combat width"
+    },
+    {
+     "document_id": "rule:bitwa-szerokosc-fazy-odwrot",
+     "grade": 2,
+     "note": "checked card on combat width"
+    }
+   ]
+  },
+  {
+   "id": "num-townships-cost",
+   "question": "Townships w trade company ile kosztuja dukatow i co daja?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/tradecompany_investments/00_Investments.txt:townships",
+     "grade": 3,
+     "note": "investment block townships"
+    },
+    {
+     "document_id": "rule:townships-investment",
+     "grade": 3,
+     "note": "checked card: Townships and Brokers Exchange"
+    },
+    {
+     "family": "wiki",
+     "title": "Trade company",
+     "grade": 1,
+     "note": "wiki Trade company section investments"
+    }
+   ]
+  },
+  {
+   "id": "num-bankruptcy-duration",
+   "question": "na ile lat dostaje sie kary po bankructwie?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:BANKRUPTCY_DURATION",
+     "grade": 3,
+     "note": "defines.lua BANKRUPTCY_DURATION = 5"
+    },
+    {
+     "document_id": "rule:bankruptcy-consequences",
+     "grade": 3,
+     "note": "checked card: bankruptcy and five-year penalties"
+    },
+    {
+     "document_id": "rule:bankruptcy-decision-for-beginners",
+     "grade": 1,
+     "note": "beginner bankruptcy card"
+    }
+   ]
+  },
+  {
+   "id": "num-promote-culture-dev",
+   "question": "ile rozwoju musi miec kultura zeby ja promowac do akceptowanej?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:CULTURE_MIN_DEVELOPMENT_TO_PROMOTE",
+     "grade": 3,
+     "note": "defines.lua CULTURE_MIN_DEVELOPMENT_TO_PROMOTE = 20"
+    },
+    {
+     "document_id": "rule:culture-promotion",
+     "grade": 3,
+     "note": "checked card: promotion threshold and cost"
+    },
+    {
+     "document_id": "rule:accepted-culture-economic-impact",
+     "grade": 1,
+     "note": "card on whether to promote"
+    }
+   ]
+  },
+  {
+   "id": "num-claim-core-lose",
+   "question": "Po ilu latach tracę roszczenie, a po ilu rdzeń na prowincji, której nie mam?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:CLAIM_LOSE",
+     "grade": 3,
+     "note": "defines.lua CLAIM_LOSE = 25 years"
+    },
+    {
+     "document_id": "game:common/defines.lua:CORE_LOSE",
+     "grade": 3,
+     "note": "defines.lua CORE_LOSE = 50 years"
+    },
+    {
+     "document_id": "game:common/defines.lua:CORE_LOSE_CULTURE_GROUP",
+     "grade": 2,
+     "note": "defines.lua 150 years in own culture group"
+    },
+    {
+     "document_id": "rule:poczatki-roszczenie-a-rdzen",
+     "grade": 1,
+     "note": "beginner card claim vs core"
+    }
+   ]
+  },
+  {
+   "id": "num-max-policies",
+   "question": "ile maksymalnie polityk (policies) mozna miec naraz?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:MAX_ACTIVE_POLICIES",
+     "grade": 3,
+     "note": "defines.lua MAX_ACTIVE_POLICIES = 5"
+    },
+    {
+     "document_id": "rule:policies-completed-ideas-cost",
+     "grade": 2,
+     "note": "checked card on policies"
+    }
+   ]
+  },
+  {
+   "id": "num-quality-discipline",
+   "question": "ile dyscypliny daje bonus z quality ideas?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:quality_ideas",
+     "grade": 3,
+     "note": "quality_ideas bonus: discipline = 0.05"
+    },
+    {
+     "family": "modifier_sources",
+     "symbol": "discipline",
+     "grade": 2,
+     "note": "future modifier sources card for discipline"
+    }
+   ]
+  },
+  {
+   "id": "num-max-war-exhaustion",
+   "question": "Jaki jest maksymalny poziom wyczerpania wojną?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:MAX_WAR_EXHAUSTION",
+     "grade": 3,
+     "note": "defines.lua MAX_WAR_EXHAUSTION = 20"
+    },
+    {
+     "document_id": "game:common/static_modifiers/00_static_modifiers.txt:war_exhaustion",
+     "grade": 2,
+     "note": "static modifier war_exhaustion"
+    }
+   ]
+  },
+  {
+   "id": "num-empire-rank-dev",
+   "question": "ile developmentu potrzeba zeby awansowac na Empire (ranga 3)?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:MIN_DEVELOPMENT_FOR_GOV_RANK_3",
+     "grade": 3,
+     "note": "defines.lua MIN_DEVELOPMENT_FOR_GOV_RANK_3 = 1000"
+    },
+    {
+     "document_id": "game:common/defines.lua:MIN_DEVELOPMENT_FOR_GOV_RANK_2",
+     "grade": 1,
+     "note": "defines.lua rank 2 threshold 300"
+    }
+   ]
+  },
+  {
+   "id": "num-vassalize-cap",
+   "question": "do ilu rozwoju moge zwasalizowac kraj w pokoju?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:VASSALIZE_BASE_DEVELOPMENT_CAP",
+     "grade": 3,
+     "note": "defines.lua VASSALIZE_BASE_DEVELOPMENT_CAP = 100"
+    },
+    {
+     "document_id": "game:common/defines.lua:MARCH_BASE_DEVELOPMENT_CAP",
+     "grade": 1,
+     "note": "defines.lua march cap 200"
+    }
+   ]
+  },
+  {
+   "id": "num-ae-province-cap",
+   "question": "powyżej ilu rozwoju prowincja nie daje juz wiecej AE?",
+   "category": "number",
+   "expected": [
+    {
+     "document_id": "game:common/defines.lua:AE_PROVINCE_CAP",
+     "grade": 3,
+     "note": "defines.lua AE_PROVINCE_CAP = 30"
+    }
+   ]
+  },
+  {
+   "id": "cond-guns-of-urban",
+   "question": "Jakie są wymagania misji The Guns of Urban?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:missions/DOM_Ottoman_Missions.txt:tur_guns_of_urban",
+     "grade": 3,
+     "note": "mission block tur_guns_of_urban (trigger)"
+    },
+    {
+     "document_id": "rule:osmanowie-dziala-urbana",
+     "grade": 3,
+     "note": "checked card on Guns of Urban requirements"
+    },
+    {
+     "chunk_id": "eu4:osmanowie-1.37:t321",
+     "grade": 2,
+     "note": "video note: four Urban guns before the first siege"
+    }
+   ]
+  },
+  {
+   "id": "cond-form-plc",
+   "question": "co trzeba miec zeby kliknac decyzje Form Polish-Lithuanian Commonwealth?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/TheCommonwealth.txt:pol_commonwealth",
+     "grade": 3,
+     "note": "decision pol_commonwealth (allow)"
+    },
+    {
+     "document_id": "rule:pol-commonwealth-union-vs-enforced",
+     "grade": 3,
+     "note": "checked card: cores, Lithuania threshold, mode without union"
+    },
+    {
+     "document_id": "game:decisions/TheCommonwealth.txt:commonwealth_enforced",
+     "grade": 2,
+     "note": "alternative decision Enforce a Commonwealth"
+    },
+    {
+     "document_id": "rule:beginner-pol-form-plc",
+     "grade": 2,
+     "note": "beginner card on forming PLC"
+    }
+   ]
+  },
+  {
+   "id": "cond-form-netherlands",
+   "question": "Wymagania decyzji Form Dutch Nation (utworzenie Niderlandów)",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/NetherlandsNation.txt:netherlands_nation",
+     "grade": 3,
+     "note": "decision netherlands_nation"
+    },
+    {
+     "document_id": "rule:netherlands-mission-forming",
+     "grade": 3,
+     "note": "checked card: mission Je Maintiendrai and decision conditions"
+    }
+   ]
+  },
+  {
+   "id": "cond-prussian-confederation-mission",
+   "question": "warunki misji Prussian Confederation polska",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:missions/SCA_Polish_Missions.txt:pol_prussia_confederation",
+     "grade": 3,
+     "note": "mission block pol_prussia_confederation"
+    },
+    {
+     "document_id": "rule:pol-confederation-reward-danzig",
+     "grade": 3,
+     "note": "checked card: 100 development, Danzig vassal, Ducal Prussia"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:prussian-confederation-mission-pol",
+     "grade": 2,
+     "note": "video note on the same mission"
+    }
+   ]
+  },
+  {
+   "id": "cond-golden-liberty-revoke",
+   "question": "kiedy mozna odwolac Złotą Wolność (Golden Liberty) szlachcie?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:common/estate_privileges/02_noble_privileges.txt:estate_nobles_golden_liberty",
+     "grade": 3,
+     "note": "privilege estate_nobles_golden_liberty (can_revoke)"
+    },
+    {
+     "document_id": "rule:pol-golden-liberty-revocation",
+     "grade": 3,
+     "note": "checked card: what it gives and when it can be revoked"
+    },
+    {
+     "document_id": "rule:beginner-pol-golden-liberty",
+     "grade": 1,
+     "note": "beginner card on Golden Liberty"
+    }
+   ]
+  },
+  {
+   "id": "cond-old-alliances",
+   "question": "Old Alliances wegry misja co trzeba zrobic",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:missions/WOC_Hungarian_Missions.txt:hun_old_alliances",
+     "grade": 3,
+     "note": "mission block hun_old_alliances"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t367",
+     "grade": 2,
+     "note": "video note: Wallachia claims from Old Alliances"
+    }
+   ]
+  },
+  {
+   "id": "cond-move-capital-warsaw",
+   "question": "jak przenieść stolicę do Warszawy? jakie wymagania ma ta decyzja",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/Poland.txt:move_capital_to_warsawa",
+     "grade": 3,
+     "note": "decision move_capital_to_warsawa"
+    },
+    {
+     "document_id": "rule:pol-move-capital-warsaw",
+     "grade": 3,
+     "note": "checked card on the decision"
+    },
+    {
+     "document_id": "rule:warsaw-capital-for-commonwealth",
+     "grade": 2,
+     "note": "card on Warsaw as core for PLC"
+    }
+   ]
+  },
+  {
+   "id": "cond-restore-rome",
+   "question": "Restore the Roman Empire - jakie warunki trzeba spelnic?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/RestoreRomanEmpire.txt:restore_roman_empire",
+     "grade": 3,
+     "note": "decision restore_roman_empire: 425 highlighted provinces, own 118 as state, christian/pagan"
+    },
+    {
+     "document_id": "game:common/scripted_triggers/02_scripted_triggers_for_mission_conditions.txt:BYZ_roman_empire_decision_trigger",
+     "grade": 2,
+     "note": "scripted trigger defining the required provinces"
+    }
+   ]
+  },
+  {
+   "id": "cond-power-struggle-start",
+   "question": "Kiedy może się zacząć Ottoman Power Struggle?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:common/disasters/ottoman_power_struggle.txt:tur_disaster_ottoman_power_struggle",
+     "grade": 3,
+     "note": "disaster block (potential/can_start)"
+    },
+    {
+     "document_id": "rule:osmanowie-walka-o-wladze-start",
+     "grade": 3,
+     "note": "checked card on start conditions"
+    },
+    {
+     "document_id": "rule:osmanowie-walka-o-wladze-zatrzymanie-zakonczenie",
+     "grade": 1,
+     "note": "related card on stopping"
+    }
+   ]
+  },
+  {
+   "id": "cond-pacta-conventa",
+   "question": "co trzeba zeby zniesc pacta conventa",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/Poland.txt:revoke_the_pacta_conventa",
+     "grade": 3,
+     "note": "decision revoke_the_pacta_conventa"
+    },
+    {
+     "document_id": "rule:pol-pacta-conventa-revoke",
+     "grade": 3,
+     "note": "checked card on the decision"
+    }
+   ]
+  },
+  {
+   "id": "cond-je-maintiendrai-mission",
+   "question": "misja Je Maintiendrai holandia jakie ma wymagania",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:missions/WOC_Dutch_Missions.txt:NED_unification_of_low_countries",
+     "grade": 3,
+     "note": "mission NED_unification_of_low_countries titled Je Maintiendrai"
+    },
+    {
+     "document_id": "rule:netherlands-mission-forming",
+     "grade": 3,
+     "note": "checked card: mission Je Maintiendrai"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t645",
+     "grade": 2,
+     "note": "video note: three missions unlock earlier formation"
+    }
+   ]
+  },
+  {
+   "id": "cond-pirate-republic",
+   "question": "Jakie warunki trzeba spełnić, żeby podnieść czarną flagę i zostać piratami?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:decisions/PirateGovernment.txt:become_pirates_decision",
+     "grade": 3,
+     "note": "decision become_pirates_decision"
+    },
+    {
+     "document_id": "rule:pirate-republic-hoist-black-flag",
+     "grade": 3,
+     "note": "checked card: conditions to become pirate republic"
+    },
+    {
+     "document_id": "game:common/government_reforms/00_government_reforms.txt:pirate_republic",
+     "grade": 1,
+     "note": "pirate government reform"
+    }
+   ]
+  },
+  {
+   "id": "cond-burgundian-inheritance",
+   "question": "Kiedy odpala sie burgundzkie dziedzictwo (Burgundian Succession)?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "game:events/Incident_Burgundian_Inheritance.txt:incidents_bur_inheritance.1",
+     "grade": 3,
+     "note": "event The Burgundian Succession"
+    },
+    {
+     "document_id": "rule:burgundian-inheritance-event-chain",
+     "grade": 3,
+     "note": "checked card on the succession chain"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t2257",
+     "grade": 1,
+     "note": "video note on Burgundian succession timing"
+    }
+   ]
+  },
+  {
+   "id": "cond-casimir-election",
+   "question": "Polska 1444 - od czego zależy wybór Kazimierza Jagiellończyka i kiedy jest to wydarzenie?",
+   "category": "conditions",
+   "expected": [
+    {
+     "document_id": "rule:pol-casimir-election-checks",
+     "grade": 3,
+     "note": "checked card: requirements and timing"
+    },
+    {
+     "document_id": "game:events/flavorPOL.txt:flavor_pol.18",
+     "grade": 3,
+     "note": "event Successor of Wladyslaw III"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:1444-11-11",
+     "grade": 2,
+     "note": "video note: choosing Jagiellon establishes union"
+    }
+   ]
+  },
+  {
+   "id": "path-winged-hussars",
+   "question": "jak odblokowac skrzydlata husarie polska?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:beginner-pol-winged-hussars",
+     "grade": 3,
+     "note": "checked card: how to unlock winged hussars"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:POL_ideas",
+     "grade": 2,
+     "note": "POL_ideas winged_hussars idea: can_recruit_hussars = yes"
+    },
+    {
+     "document_id": "game:common/units/polish_winged_hussar.txt:polish_winged_hussar",
+     "grade": 2,
+     "note": "unit definition"
+    },
+    {
+     "document_id": "game:common/estate_privileges/02_noble_privileges.txt:estate_nobles_sponsor_hussars",
+     "grade": 1,
+     "note": "noble privilege Sponsor Hussars"
+    }
+   ]
+  },
+  {
+   "id": "path-form-plc",
+   "question": "Jak zrobić Rzeczpospolitą Obojga Narodów grając Polską?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:beginner-pol-form-plc",
+     "grade": 3,
+     "note": "beginner card: forming PLC through union with Lithuania"
+    },
+    {
+     "document_id": "game:decisions/TheCommonwealth.txt:pol_commonwealth",
+     "grade": 3,
+     "note": "decision pol_commonwealth"
+    },
+    {
+     "document_id": "rule:pol-commonwealth-union-vs-enforced",
+     "grade": 2,
+     "note": "checked card: two modes"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:pol-commonwealth-potential-allow-i-inherit-lit",
+     "grade": 2,
+     "note": "video note: two modes and borders"
+    },
+    {
+     "document_id": "rule:beginner-pol-lithuanian-union",
+     "grade": 1,
+     "note": "prerequisite: union with Lithuania"
+    }
+   ]
+  },
+  {
+   "id": "path-voc",
+   "question": "jak dostac VOC jako Holandia?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:netherlands-voc",
+     "grade": 3,
+     "note": "checked card: VOC unlock, four provinces, India transfer"
+    },
+    {
+     "document_id": "game:missions/WOC_Dutch_Missions.txt:NED_founding_the_voc",
+     "grade": 3,
+     "note": "mission Founding the VOC"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t3868",
+     "grade": 2,
+     "note": "video note: VOC is a separate trade subject"
+    }
+   ]
+  },
+  {
+   "id": "path-early-netherlands",
+   "question": "da sie uformowac Niderlandy przed 10 tech adm? jak",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:netherlands-mission-forming",
+     "grade": 3,
+     "note": "checked card: Netherlands before tech 10"
+    },
+    {
+     "document_id": "game:missions/WOC_Dutch_Missions.txt:NED_unification_of_low_countries",
+     "grade": 3,
+     "note": "mission Je Maintiendrai"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t645",
+     "grade": 2,
+     "note": "video note: three missions open earlier formation"
+    },
+    {
+     "document_id": "game:decisions/NetherlandsNation.txt:netherlands_nation",
+     "grade": 2,
+     "note": "decision netherlands_nation"
+    }
+   ]
+  },
+  {
+   "id": "path-black-army",
+   "question": "Jak zdobyć Czarną Armię (Black Army) Węgrami?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "game:missions/WOC_Hungarian_Missions.txt:hun_fekete_sereg",
+     "grade": 3,
+     "note": "mission Fekete Sereg (Hungarian for Black Army)"
+    },
+    {
+     "document_id": "game:common/mercenary_companies/00_mercenaries.txt:merc_black_army",
+     "grade": 3,
+     "note": "mercenary company merc_black_army"
+    },
+    {
+     "document_id": "rule:mercenary-professionalism-black-army",
+     "grade": 2,
+     "note": "checked card on Black Army exceptions"
+    },
+    {
+     "document_id": "game:common/government_reforms/01_government_reforms_monarchies.txt:black_army_reform",
+     "grade": 2,
+     "note": "reform Institutionalized Black Army"
+    },
+    {
+     "document_id": "game:missions/WOC_Hungarian_Missions.txt:hun_the_black_legion",
+     "grade": 1,
+     "note": "follow-up mission The Black Legion"
+    }
+   ]
+  },
+  {
+   "id": "path-janissaries",
+   "question": "osmanowie jak rekrutowac janczarow i ile kosztuja?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:janczarzy-rekrutacja-prog-misji",
+     "grade": 3,
+     "note": "checked card: janissary recruitment cost and mission threshold"
+    },
+    {
+     "document_id": "game:missions/DOM_Ottoman_Missions.txt:tur_train_the_janissary",
+     "grade": 2,
+     "note": "mission Train the Janissaries"
+    },
+    {
+     "document_id": "game:common/units/ottoman_janissary.txt:ottoman_janissary",
+     "grade": 1,
+     "note": "janissary unit definition"
+    }
+   ]
+  },
+  {
+   "id": "path-lithuania-union",
+   "question": "jak dostac unie personalna z Litwa jako Polska",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:beginner-pol-lithuanian-union",
+     "grade": 3,
+     "note": "beginner card on union with Lithuania"
+    },
+    {
+     "document_id": "rule:pol-casimir-election-checks",
+     "grade": 3,
+     "note": "checked card: Casimir election requirements"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:1444-11-11",
+     "grade": 2,
+     "note": "video note: Jagiellon choice creates union"
+    },
+    {
+     "document_id": "game:events/flavorPOL.txt:flavor_pol.18",
+     "grade": 2,
+     "note": "event Successor of Wladyslaw III"
+    }
+   ]
+  },
+  {
+   "id": "path-moldavia-march",
+   "question": "Jak zrobić z Mołdawii marchię przez event?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:extended-pol-moldavia-march",
+     "grade": 3,
+     "note": "checked card: Moldavia as march through an event"
+    },
+    {
+     "document_id": "game:missions/SCA_Polish_Missions.txt:pol_moldavia",
+     "grade": 2,
+     "note": "Polish mission Roman's Rebellion"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t414",
+     "grade": 2,
+     "note": "video note: Moldavia as march via Roman's Invasion"
+    }
+   ]
+  },
+  {
+   "id": "path-budapest",
+   "question": "jak zalozyc Budapeszt wegrami",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "game:missions/WOC_Hungarian_Missions.txt:hun_found_budapest",
+     "grade": 3,
+     "note": "mission Found Budapest"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "woc_hun_fourth_branch",
+     "grade": 1,
+     "note": "future series card; branch membership not verified, low grade"
+    }
+   ]
+  },
+  {
+   "id": "path-commonwealth-early",
+   "question": "Negocjacje Lubelskie - jak przez nie szybciej zrobic Rzeczpospolita?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "rule:pol-lublin-early-commonwealth",
+     "grade": 3,
+     "note": "checked card: Ruthenia cession lowers tech requirement to 8"
+    },
+    {
+     "document_id": "game:events/flavorPOL.txt:flavor_pol.32",
+     "grade": 3,
+     "note": "event Negotiations of Lublin"
+    },
+    {
+     "document_id": "rule:pol-ruthenia-investment-triggers",
+     "grade": 2,
+     "note": "checked card: what triggers the negotiations"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:poland-sca-slot-5-branching-lit-east-pol-develop-ukraine",
+     "grade": 2,
+     "note": "video note: earlier Commonwealth has a cost"
+    }
+   ]
+  },
+  {
+   "id": "path-reform-prussia",
+   "question": "jak zostać Prusami (reform into Prussia)?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "document_id": "game:decisions/PrussianNation.txt:prussian_nation",
+     "grade": 3,
+     "note": "decision prussian_nation"
+    },
+    {
+     "document_id": "game:decisions/PrussianNation.txt:prussian_nation_general",
+     "grade": 3,
+     "note": "decision prussian_nation_general"
+    }
+   ]
+  },
+  {
+   "id": "path-constantinople-core",
+   "question": "Osmanowie: jak szybko dostać rdzeń Konstantynopola?",
+   "category": "unlock_path",
+   "expected": [
+    {
+     "chunk_id": "eu4:osmanowie-1.37:t436",
+     "grade": 3,
+     "note": "video note: peace with Byzantium and core of Constantinople from decision"
+    },
+    {
+     "document_id": "game:missions/DOM_Ottoman_Missions.txt:tur_city_of_worlds_desire",
+     "grade": 2,
+     "note": "mission City of World's Desire"
+    }
+   ]
+  },
+  {
+   "id": "country-pol-ideas",
+   "question": "jakie sa idee narodowe polski?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:POL_ideas",
+     "grade": 3,
+     "note": "POL_ideas block"
+    },
+    {
+     "document_id": "rule:extended-pol-plc-ideas-switch",
+     "grade": 1,
+     "note": "card on switching to PLC ideas"
+    }
+   ]
+  },
+  {
+   "id": "country-tur-ideas",
+   "question": "Co dają osmańskie idee narodowe?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:TUR_ideas",
+     "grade": 3,
+     "note": "TUR_ideas block"
+    }
+   ]
+  },
+  {
+   "id": "country-hun-ideas",
+   "question": "wegierskie idee narodowe co daja",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:HUN_ideas",
+     "grade": 3,
+     "note": "HUN_ideas block"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t4372",
+     "grade": 1,
+     "note": "video note on idea order"
+    }
+   ]
+  },
+  {
+   "id": "country-ned-ideas",
+   "question": "Dutch ideas - co daja holenderskie idee?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:NED_ideas",
+     "grade": 3,
+     "note": "NED_ideas block (Dutch Ideas)"
+    }
+   ]
+  },
+  {
+   "id": "country-plc-ideas",
+   "question": "czy po utworzeniu Rzeczpospolitej przejsc na idee PLC?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "rule:extended-pol-plc-ideas-switch",
+     "grade": 3,
+     "note": "checked card: PLC ideas switch"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:PLC_ideas",
+     "grade": 3,
+     "note": "PLC_ideas block"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:pol-ideas-oraz-plc-ideas",
+     "grade": 3,
+     "note": "video note: hussars and idea choice after PLC"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:POL_ideas",
+     "grade": 1,
+     "note": "POL_ideas for comparison"
+    }
+   ]
+  },
+  {
+   "id": "country-pol-missions",
+   "question": "jakie misje ma Polska w 1.37? cale drzewko",
+   "category": "country",
+   "expected": [
+    {
+     "source_path": "missions/SCA_Polish_Missions.txt",
+     "family": "missions",
+     "grade": 2,
+     "note": "any mission from the Polish tree"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "poland_sca_slot_1",
+     "grade": 3,
+     "note": "future series card of the Polish tree"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "poland_sca_slot_2_a",
+     "grade": 3,
+     "note": "future series card of the Polish tree"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "poland_sca_slot_3_a",
+     "grade": 3,
+     "note": "future series card of the Polish tree"
+    }
+   ]
+  },
+  {
+   "id": "country-tur-missions",
+   "question": "drzewko misji osmanow - jakie sa kierunki?",
+   "category": "country",
+   "expected": [
+    {
+     "source_path": "missions/DOM_Ottoman_Missions.txt",
+     "family": "missions",
+     "grade": 2,
+     "note": "any Ottoman Domination mission"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "tur_conquest_of_europe",
+     "grade": 3,
+     "note": "future series card"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "tur_african_conquest",
+     "grade": 3,
+     "note": "future series card"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "tur_persian_conquest",
+     "grade": 3,
+     "note": "future series card"
+    }
+   ]
+  },
+  {
+   "id": "country-ned-missions",
+   "question": "Holandia misje Winds of Change jakie są?",
+   "category": "country",
+   "expected": [
+    {
+     "source_path": "missions/WOC_Dutch_Missions.txt",
+     "family": "missions",
+     "grade": 2,
+     "note": "any Dutch WoC mission"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "NED_1",
+     "grade": 3,
+     "note": "future series card"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "NED_2",
+     "grade": 3,
+     "note": "future series card"
+    }
+   ]
+  },
+  {
+   "id": "country-hun-missions",
+   "question": "misje wegier jakie maja galęzie",
+   "category": "country",
+   "expected": [
+    {
+     "source_path": "missions/WOC_Hungarian_Missions.txt",
+     "family": "missions",
+     "grade": 2,
+     "note": "any Hungarian WoC mission"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "woc_hun_first_branch",
+     "grade": 3,
+     "note": "future series card"
+    },
+    {
+     "family": "mission_series",
+     "symbol": "woc_hun_second_branch",
+     "grade": 3,
+     "note": "future series card"
+    }
+   ]
+  },
+  {
+   "id": "country-pol-elective",
+   "question": "Polish Elective Monarchy - co daje ta reforma?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/government_reforms/01_government_reforms_monarchies.txt:polish_elective_monarchy",
+     "grade": 3,
+     "note": "reform polish_elective_monarchy"
+    },
+    {
+     "document_id": "rule:beginner-pol-elective",
+     "grade": 2,
+     "note": "beginner card: elective monarchy after union"
+    },
+    {
+     "document_id": "rule:poland-foreign-elective-heir",
+     "grade": 1,
+     "note": "card on foreign candidates"
+    }
+   ]
+  },
+  {
+   "id": "country-stadhouder",
+   "question": "stadhouder monarchy holandia co daje i czy brac?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/government_reforms/01_government_reforms_monarchies.txt:stadthalter_monarchy_reform",
+     "grade": 3,
+     "note": "reform Stadhouder Monarchy"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t1722",
+     "grade": 2,
+     "note": "video note: Stadhouder Monarchy and Statists vs Orangists"
+    }
+   ]
+  },
+  {
+   "id": "country-seven-provinces",
+   "question": "Co daje reforma Seven Provinces?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:common/government_reforms/06_government_reforms_common.txt:seven_provinces_reform",
+     "grade": 3,
+     "note": "reform Seven Provinces"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t2596",
+     "grade": 2,
+     "note": "video note: when Seven Provinces helps"
+    }
+   ]
+  },
+  {
+   "id": "country-eyalets",
+   "question": "ejalety osmanow jak dzialaja i jak je zintegrowac",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "rule:osmanowie-ustanowienie-i-integracja-ejaletu",
+     "grade": 3,
+     "note": "checked card: eyalet treaty and integration cost"
+    },
+    {
+     "document_id": "game:common/subject_types/00_subject_types.txt:eyalet",
+     "grade": 3,
+     "note": "subject type eyalet"
+    },
+    {
+     "document_id": "game:common/subject_types/00_subject_types.txt:core_eyalet",
+     "grade": 3,
+     "note": "subject type core_eyalet"
+    },
+    {
+     "family": "wiki",
+     "title": "Subject nation",
+     "grade": 1,
+     "note": "wiki Subject nation section Eyalet"
+    }
+   ]
+  },
+  {
+   "id": "country-poland-1444",
+   "question": "Polska w 1444 dlaczego nie moge wypowiedziec wojny?",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "rule:poland-regency-declare-war",
+     "grade": 3,
+     "note": "card: Poland in 1444 and war declaration lock"
+    },
+    {
+     "document_id": "rule:beginner-pol-start",
+     "grade": 3,
+     "note": "beginner card: subjects and regency"
+    }
+   ]
+  },
+  {
+   "id": "country-hun-black-army-event",
+   "question": "co sie dzieje z czarna armia po smierci korwina? event",
+   "category": "country",
+   "expected": [
+    {
+     "document_id": "game:events/flavorHUN.txt:flavor_hun.18",
+     "grade": 3,
+     "note": "event End of the Black Army"
+    },
+    {
+     "document_id": "game:events/flavorHUN.txt:flavor_hun.17",
+     "grade": 3,
+     "note": "event Maintaining the Black Army"
+    }
+   ]
+  },
+  {
+   "id": "mod-discipline",
+   "question": "skad wziac wiecej dyscypliny?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "discipline",
+     "grade": 3,
+     "note": "future reverse index of discipline sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:quality_ideas",
+     "grade": 2,
+     "note": "quality_ideas bonus discipline = 0.05"
+    },
+    {
+     "document_id": "game:common/advisortypes/00_advisortypes.txt:commandant",
+     "grade": 2,
+     "note": "advisor commandant: discipline = 0.05"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:offensive_ideas",
+     "grade": 1,
+     "note": "offensive_ideas napoleonic_warfare discipline = 0.05"
+    },
+    {
+     "document_id": "rule:battle-morale-and-discipline",
+     "grade": 1,
+     "note": "card on morale and discipline"
+    }
+   ]
+  },
+  {
+   "id": "mod-land-morale",
+   "question": "jak zwiekszyc morale armii ladowej?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "land_morale",
+     "grade": 3,
+     "note": "future reverse index of land_morale sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:defensive_ideas",
+     "grade": 2,
+     "note": "defensive_ideas military_drill land_morale = 0.15"
+    },
+    {
+     "document_id": "game:common/advisortypes/00_advisortypes.txt:army_reformer",
+     "grade": 2,
+     "note": "advisor army_reformer land_morale = 0.10"
+    },
+    {
+     "chunk_id": "eu4:armia-skol:t1582",
+     "grade": 2,
+     "note": "video note: morale from prestige, power projection, army tradition"
+    },
+    {
+     "family": "wiki",
+     "title": "Army",
+     "grade": 1,
+     "note": "wiki Army section Morale improvements"
+    },
+    {
+     "document_id": "rule:battle-morale-and-discipline",
+     "grade": 1,
+     "note": "card on morale and discipline in battle"
+    }
+   ]
+  },
+  {
+   "id": "mod-ae-impact",
+   "question": "co zmniejsza AE? jakie modyfikatory na mniej agresywnej ekspansji",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "ae_impact",
+     "grade": 3,
+     "note": "future reverse index of ae_impact sources"
+    },
+    {
+     "family": "ages",
+     "symbol": "ab_justified_wars",
+     "grade": 2,
+     "note": "age ability Justified Wars ae_impact = -0.1"
+    },
+    {
+     "chunk_id": "eu4:koalicje-florryworry-1:t165",
+     "grade": 2,
+     "note": "video note: less new AE and faster decay"
+    },
+    {
+     "document_id": "rule:improving-opinion-after-conquest",
+     "grade": 1,
+     "note": "card on improving opinion after AE"
+    }
+   ]
+  },
+  {
+   "id": "mod-development-cost",
+   "question": "skad dostac tanszy rozwoj prowincji (development cost)?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "development_cost",
+     "grade": 3,
+     "note": "future reverse index of development_cost sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:NED_ideas",
+     "grade": 1,
+     "note": "NED_ideas polders development_cost = -0.1"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:plutocracy_ideas",
+     "grade": 1,
+     "note": "plutocracy free_cities development_cost = -0.05"
+    }
+   ],
+   "requires_family": "modifier_sources"
+  },
+  {
+   "id": "mod-core-creation",
+   "question": "jak szybciej robic rdzenie, co daje core creation?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "core_creation",
+     "grade": 3,
+     "note": "future reverse index of core_creation sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:administrative_ideas",
+     "grade": 2,
+     "note": "administrative_ideas adaptability core_creation = -0.25"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:TUR_ideas",
+     "grade": 1,
+     "note": "TUR_ideas millets core_creation = -0.25"
+    }
+   ]
+  },
+  {
+   "id": "mod-unrest",
+   "question": "jak zmniejszyc niepokoj w prowincjach na stale?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "global_unrest",
+     "grade": 3,
+     "note": "future reverse index of global_unrest sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:humanist_ideas",
+     "grade": 2,
+     "note": "humanist_ideas local_traditions global_unrest = -2"
+    },
+    {
+     "document_id": "rule:provincial-unrest-rebel-progress",
+     "grade": 1,
+     "note": "card on unrest causes"
+    },
+    {
+     "document_id": "rule:preparing-for-rebels-harsh-treatment",
+     "grade": 1,
+     "note": "card on handling rebels"
+    }
+   ]
+  },
+  {
+   "id": "mod-inflation-reduction",
+   "question": "co daje roczna redukcje inflacji? skad inflation reduction",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "inflation_reduction",
+     "grade": 3,
+     "note": "future reverse index of inflation_reduction sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:economic_ideas",
+     "grade": 2,
+     "note": "economic_ideas national_bank inflation_reduction = 0.1"
+    },
+    {
+     "document_id": "rule:inflation-and-spending",
+     "grade": 2,
+     "note": "checked card on lowering inflation"
+    },
+    {
+     "document_id": "game:common/advisortypes/00_advisortypes.txt:master_of_mint",
+     "grade": 1,
+     "note": "Master of Mint advisor"
+    }
+   ]
+  },
+  {
+   "id": "mod-merchants",
+   "question": "skad wziac wiecej kupcow?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "merchants",
+     "grade": 3,
+     "note": "future reverse index of merchants sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:trade_ideas",
+     "grade": 2,
+     "note": "trade_ideas bonus and free_trade merchants = 1"
+    },
+    {
+     "document_id": "rule:trade-company-extra-merchant",
+     "grade": 1,
+     "note": "extra merchant from trade companies"
+    },
+    {
+     "document_id": "rule:trade-colonial-extra-merchant",
+     "grade": 1,
+     "note": "extra merchant from colonial nations"
+    }
+   ]
+  },
+  {
+   "id": "mod-diplomatic-relations",
+   "question": "jak zwiekszyc limit relacji dyplomatycznych (diplomatic upkeep)?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "diplomatic_upkeep",
+     "grade": 3,
+     "note": "future reverse index of diplomatic_upkeep sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:diplomatic_ideas",
+     "grade": 2,
+     "note": "diplomatic_ideas cabinet diplomatic_upkeep = 1"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:influence_ideas",
+     "grade": 2,
+     "note": "influence_ideas buffer_states diplomatic_upkeep = 1"
+    }
+   ]
+  },
+  {
+   "id": "mod-trade-power",
+   "question": "jak podbic globalna sile handlowa (global trade power)?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "global_trade_power",
+     "grade": 3,
+     "note": "future reverse index of global_trade_power sources"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:trade_ideas",
+     "grade": 2,
+     "note": "trade_ideas shrewd_commerce_practise global_trade_power = 0.2"
+    },
+    {
+     "document_id": "rule:trade-power-value-efficiency",
+     "grade": 1,
+     "note": "card on trade power vs value"
+    }
+   ]
+  },
+  {
+   "id": "mod-stability-cost",
+   "question": "co obniza koszt podnoszenia stabilnosci",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "stability_cost_modifier",
+     "grade": 3,
+     "note": "future reverse index"
+    },
+    {
+     "document_id": "game:common/ideas/00_basic_ideas.txt:administrative_ideas",
+     "grade": 2,
+     "note": "administrative_ideas stable_government stability_cost_modifier = -0.25"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:POL_ideas",
+     "grade": 1,
+     "note": "POL_ideas nihil_novi stability_cost_modifier = -0.1"
+    }
+   ]
+  },
+  {
+   "id": "mod-army-tradition-decay",
+   "question": "skad mniejszy spadek tradycji armii (army tradition decay)?",
+   "category": "modifier_source",
+   "expected": [
+    {
+     "family": "modifier_sources",
+     "symbol": "army_tradition_decay",
+     "grade": 3,
+     "note": "future reverse index"
+    },
+    {
+     "document_id": "game:common/ideas/00_country_ideas.txt:HUN_ideas",
+     "grade": 1,
+     "note": "HUN_ideas start army_tradition_decay = -0.01"
+    }
+   ],
+   "requires_family": "modifier_sources"
+  },
+  {
+   "id": "geo-danzig-node",
+   "question": "w jakim wezle handlowym jest gdansk?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:common/tradenodes/00_tradenodes.txt:baltic_sea",
+     "grade": 3,
+     "note": "tradenode baltic_sea members include province 43 (Danzig)"
+    },
+    {
+     "family": "provinces",
+     "alias": "Danzig",
+     "grade": 3,
+     "note": "future province card for 43 Danzig"
+    },
+    {
+     "document_id": "game:history/provinces/43 - Danzig.txt:43 - Danzig",
+     "grade": 2,
+     "note": "province history 43 - Danzig"
+    },
+    {
+     "document_id": "rule:beginner-pol-trade-nodes",
+     "grade": 2,
+     "note": "beginner card: Krakow and Baltic"
+    },
+    {
+     "document_id": "rule:pol-gdansk-trade-development",
+     "grade": 1,
+     "note": "card on Danzig development"
+    }
+   ]
+  },
+  {
+   "id": "geo-pest-area",
+   "question": "gdzie lezy Pest - jaki obszar i region?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/area.txt:transdanubia_area",
+     "grade": 3,
+     "note": "area transdanubia_area contains 153 (Pest)"
+    },
+    {
+     "family": "provinces",
+     "alias": "Pest",
+     "grade": 3,
+     "note": "future province card for 153 Pest"
+    },
+    {
+     "document_id": "game:map/region.txt:carpathia_region",
+     "grade": 2,
+     "note": "carpathia_region includes transdanubia_area"
+    },
+    {
+     "document_id": "game:history/provinces/153 - Pest.txt:153 - Pest",
+     "grade": 2,
+     "note": "province history 153 - Pest"
+    }
+   ]
+  },
+  {
+   "id": "geo-krakow-node",
+   "question": "Krakow wezel handlowy - dokad plynie handel z Krakowa?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:common/tradenodes/00_tradenodes.txt:krakow",
+     "grade": 3,
+     "note": "tradenode krakow with outgoing links"
+    },
+    {
+     "document_id": "rule:beginner-pol-trade-nodes",
+     "grade": 2,
+     "note": "beginner card: trade of Poland"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:trade-goods-gems-vistula-estuary-modifier-center-of-trade-2",
+     "grade": 1,
+     "note": "video note on Krakow/Danzig trade"
+    }
+   ]
+  },
+  {
+   "id": "geo-constantinople-neighbours",
+   "question": "z jakimi prowincjami graniczy Konstantynopol? jest tam ciesnina?",
+   "category": "geography",
+   "expected": [
+    {
+     "family": "provinces",
+     "alias": "Constantinople",
+     "grade": 3,
+     "note": "future province card for 151 Constantinople with neighbours"
+    },
+    {
+     "document_id": "game:map/adjacencies.csv:adjacencies",
+     "grade": 2,
+     "note": "adjacencies.csv line 12: 151;316 sea crossing Thrace-Bithynia"
+    },
+    {
+     "document_id": "game:map/area.txt:thrace_area",
+     "grade": 1,
+     "note": "thrace_area contains 151"
+    },
+    {
+     "document_id": "game:history/provinces/151 - Constantinople.txt:151 - Constantinople",
+     "grade": 1,
+     "note": "province history"
+    }
+   ]
+  },
+  {
+   "id": "geo-poland-region",
+   "question": "jakie obszary (areas) wchodza w region Polska?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/region.txt:poland_region",
+     "grade": 3,
+     "note": "region poland_region list of areas"
+    }
+   ]
+  },
+  {
+   "id": "geo-low-countries",
+   "question": "co należy do regionu Low Countries (Niderlandy)?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/region.txt:low_countries_region",
+     "grade": 3,
+     "note": "region low_countries_region"
+    }
+   ]
+  },
+  {
+   "id": "geo-english-channel",
+   "question": "kanal la manche - z jakimi wezlami handlowymi sie laczy?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:common/tradenodes/00_tradenodes.txt:english_channel",
+     "grade": 3,
+     "note": "tradenode english_channel incoming/outgoing"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t1833",
+     "grade": 1,
+     "note": "video note on the Channel and union with England"
+    }
+   ]
+  },
+  {
+   "id": "geo-venice-node",
+   "question": "Wenecja węzeł handlowy - dokąd odpływa handel?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:common/tradenodes/00_tradenodes.txt:venice",
+     "grade": 3,
+     "note": "tradenode venice"
+    }
+   ]
+  },
+  {
+   "id": "geo-holland-area",
+   "question": "prowincja Holland do jakiego obszaru nalezy i co jest obok",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/area.txt:holland_area",
+     "grade": 3,
+     "note": "holland_area = 96 97 98 4383"
+    },
+    {
+     "family": "provinces",
+     "alias": "Holland",
+     "grade": 3,
+     "note": "future province card for 97 Holland"
+    },
+    {
+     "document_id": "game:history/provinces/97 - Holland.txt:97 - Holland",
+     "grade": 2,
+     "note": "province history"
+    }
+   ]
+  },
+  {
+   "id": "geo-balkans",
+   "question": "jakie obszary sa w regionie Balkany?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/region.txt:balkan_region",
+     "grade": 3,
+     "note": "balkan_region areas"
+    }
+   ]
+  },
+  {
+   "id": "geo-konigsberg",
+   "question": "Królewiec - w jakim węźle handlowym i obszarze?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:common/tradenodes/00_tradenodes.txt:baltic_sea",
+     "grade": 3,
+     "note": "baltic_sea members include 41 (Konigsberg)"
+    },
+    {
+     "document_id": "game:map/area.txt:east_prussia_area",
+     "grade": 3,
+     "note": "east_prussia_area contains 41"
+    },
+    {
+     "family": "provinces",
+     "alias": "Konigsberg",
+     "grade": 3,
+     "note": "future province card for 41 Konigsberg"
+    },
+    {
+     "document_id": "game:history/provinces/41 - Konigsberg.txt:41 - Konigsberg",
+     "grade": 2,
+     "note": "province history"
+    }
+   ]
+  },
+  {
+   "id": "geo-malopolska",
+   "question": "Malopolska area jakie ma prowincje?",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/area.txt:malopolska_area",
+     "grade": 3,
+     "note": "malopolska_area = 262 4527 2960"
+    }
+   ]
+  },
+  {
+   "id": "geo-poland-neighbours",
+   "question": "z kim graniczy krakow (prowincja) na mapie",
+   "category": "geography",
+   "expected": [
+    {
+     "family": "provinces",
+     "alias": "Krakow",
+     "grade": 3,
+     "note": "future province card for 262 Krakow with adjacency"
+    }
+   ],
+   "requires_family": "provinces"
+  },
+  {
+   "id": "geo-carpathia",
+   "question": "region Carpathia co obejmuje",
+   "category": "geography",
+   "expected": [
+    {
+     "document_id": "game:map/region.txt:carpathia_region",
+     "grade": 3,
+     "note": "carpathia_region areas"
+    }
+   ]
+  },
+  {
+   "id": "ach-poland-space",
+   "question": "jak zrobic achievement Poland can into space?",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_poland_can_into_space",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_poland_can_into_space (Poland can into space): POL, adm/dip/mil tech 32"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_poland_can_into_space",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_poland_can_into_space"
+    },
+    {
+     "family": "achievements",
+     "alias": "Poland can into space",
+     "grade": 3,
+     "note": "future achievements card, English name 'Poland can into space' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-winged-hussars",
+   "question": "osiagniecie Winged Hussars - wymagania?",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_winged_hussars",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_winged_hussars (Winged Hussars): has polish_winged_hussar, cavalry_power 0.5"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_winged_hussars",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_winged_hussars"
+    },
+    {
+     "family": "achievements",
+     "alias": "Winged Hussars",
+     "grade": 3,
+     "note": "future achievements card, English name 'Winged Hussars' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-je-maintiendrai",
+   "question": "Je maintiendrai achievement co trzeba zrobic",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_je_maintiendrai",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_je_maintiendrai (Je maintiendrai): dutch culture, not NED, become NED"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_je_maintiendrai",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_je_maintiendrai"
+    },
+    {
+     "family": "achievements",
+     "alias": "Je maintiendrai",
+     "grade": 3,
+     "note": "future achievements card, English name 'Je maintiendrai' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-basileus",
+   "question": "basileus achievment bizancjum warunki",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_basileus",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_basileus (Basileus): BYZ restores the highlighted areas"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_basileus",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_basileus"
+    },
+    {
+     "family": "achievements",
+     "alias": "Basileus",
+     "grade": 3,
+     "note": "future achievements card, English name 'Basileus' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-mehmet",
+   "question": "Mehmet's Ambition - co trzeba miec i do kiedy?",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_mehmet_ambition",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_mehmet_ambition (Mehmet's Ambition): TUR, before 1500, Roman decision provinces"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_mehmet_ambition",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_mehmet_ambition"
+    },
+    {
+     "family": "achievements",
+     "alias": "Mehmet's Ambition",
+     "grade": 3,
+     "note": "future achievements card, English name 'Mehmet's Ambition' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-hungarian-games",
+   "question": "The Hungarian Games osiągnięcie jak zdobyć",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_the_hungarian_games",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_the_hungarian_games (The Hungarian Games): HUN with Black Army, 23 glorious victories"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_the_hungarian_games",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_the_hungarian_games"
+    },
+    {
+     "family": "achievements",
+     "alias": "The Hungarian Games",
+     "grade": 3,
+     "note": "future achievements card, English name 'The Hungarian Games' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-back-to-piast",
+   "question": "back to the piast - jakimi krajami mozna to zrobic?",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_back_to_the_piast",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_back_to_the_piast (Back to the Piast): start as MAZ/SIL/OPL/GLG, become POL"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_back_to_the_piast",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_back_to_the_piast"
+    },
+    {
+     "family": "achievements",
+     "alias": "Back to the Piast",
+     "grade": 3,
+     "note": "future achievements card, English name 'Back to the Piast' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-one-faith",
+   "question": "achievement One Faith jak sie robi",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_one_faith",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_one_faith (One Faith): no province in the world of other religion"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_one_faith",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_one_faith"
+    },
+    {
+     "family": "achievements",
+     "alias": "One Faith",
+     "grade": 3,
+     "note": "future achievements card, English name 'One Faith' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-world-conqueror",
+   "question": "World Conqueror warunki - czy wasale sie licza?",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_world_conqueror",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_world_conqueror (World Conqueror): own or subjects own every land province"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_world_conqueror",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_world_conqueror"
+    },
+    {
+     "family": "achievements",
+     "alias": "World Conqueror",
+     "grade": 3,
+     "note": "future achievements card, English name 'World Conqueror' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "ach-uncommonwealth",
+   "question": "The Uncommonwealth litwa jak zrobic",
+   "category": "achievement",
+   "expected": [
+    {
+     "document_id": "game:common/achievements.txt:achievement_the_uncommonwealth",
+     "grade": 3,
+     "note": "common/achievements.txt block achievement_the_uncommonwealth (The Uncommonwealth): start LIT, become PLC"
+    },
+    {
+     "family": "achievements",
+     "symbol": "achievement_the_uncommonwealth",
+     "grade": 3,
+     "note": "future achievements card keyed by achievement_the_uncommonwealth"
+    },
+    {
+     "family": "achievements",
+     "alias": "The Uncommonwealth",
+     "grade": 3,
+     "note": "future achievements card, English name 'The Uncommonwealth' from localisation"
+    }
+   ]
+  },
+  {
+   "id": "strat-poland-start",
+   "question": "jak grac polska na poczatku gry, co robic w 1444?",
+   "category": "strategy",
+   "expected": [
+    {
+     "document_id": "rule:beginner-pol-start",
+     "grade": 3,
+     "note": "beginner card: Poland in 1444"
+    },
+    {
+     "chunk_id": "eu4:polska-1.37.5:1444-11-11",
+     "grade": 3,
+     "note": "video note Poland 1444"
+    },
+    {
+     "document_id": "rule:beginner-pol-expansion",
+     "grade": 2,
+     "note": "beginner card on first expansion"
+    },
+    {
+     "family": "strategy_notes",
+     "grade": 1,
+     "note": "any strategy note"
+    }
+   ]
+  },
+  {
+   "id": "strat-hungary-opening",
+   "question": "Węgry - jakie otwarcie na start, kogo atakować najpierw?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:wegry-1.37:t740",
+     "grade": 3,
+     "note": "video note: Balkan opening under Ottoman guarantee"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t680",
+     "grade": 2,
+     "note": "video note: Hunyadi ends the interregnum"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t795",
+     "grade": 2,
+     "note": "video note: Nitra, mint and Balkan conquest costs"
+    },
+    {
+     "document_id": "eu4:wegry-1.37",
+     "grade": 1,
+     "note": "any Hungary video note"
+    }
+   ]
+  },
+  {
+   "id": "strat-dutch-independence",
+   "question": "holandia jak wygrac wojne o niepodleglosc z burgundia",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:holandia-1.37:t287",
+     "grade": 3,
+     "note": "video note: raise militia before declaring independence war"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t403",
+     "grade": 3,
+     "note": "video note: independence war with Burgundy's rivals"
+    },
+    {
+     "chunk_id": "eu4:holandia-1.37:t745",
+     "grade": 2,
+     "note": "video note: peace with Burgundy"
+    },
+    {
+     "document_id": "eu4:holandia-1.37",
+     "grade": 1,
+     "note": "any Netherlands video note"
+    }
+   ]
+  },
+  {
+   "id": "strat-ottoman-ideas",
+   "question": "osmanami jakie grupy idei brac pod podboj swiata?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:osmanowie-1.37:t1003",
+     "grade": 3,
+     "note": "video note: four idea groups for tolerant world conquest"
+    },
+    {
+     "document_id": "eu4:osmanowie-1.37",
+     "grade": 1,
+     "note": "any Ottoman video note"
+    }
+   ]
+  },
+  {
+   "id": "strat-army-composition",
+   "question": "jaki sklad armii - ile kawalerii i artylerii na piechote?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:armia-skol:t158",
+     "grade": 3,
+     "note": "video note: cavalry ratio and infantry losses"
+    },
+    {
+     "chunk_id": "eu4:armia-skol:t416",
+     "grade": 3,
+     "note": "video note: regiments per phase"
+    },
+    {
+     "chunk_id": "eu4:armia-skol:t1339",
+     "grade": 2,
+     "note": "video note: from siege guns to full back row"
+    },
+    {
+     "chunk_id": "eu4:armia-skol:t245",
+     "grade": 2,
+     "note": "video note: artillery in the back row"
+    },
+    {
+     "document_id": "rule:kawaleria-ryzyko-i-wsparcie",
+     "grade": 2,
+     "note": "card on cavalry ratio risk"
+    }
+   ]
+  },
+  {
+   "id": "strat-avoid-coalition",
+   "question": "jak podbijac zeby nie zrobila sie koalicja?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:koalicje-florryworry-1:t165",
+     "grade": 3,
+     "note": "video note: less new AE, faster decay"
+    },
+    {
+     "chunk_id": "eu4:koalicje-florryworry-1:t108",
+     "grade": 3,
+     "note": "video note: count coalition candidates"
+    },
+    {
+     "chunk_id": "eu4:koalicje-florryworry-1:t327",
+     "grade": 2,
+     "note": "video note: truce rotation"
+    },
+    {
+     "chunk_id": "eu4:koalicje-florryworry-1:t445",
+     "grade": 2,
+     "note": "video note: lower coalition risk before peace"
+    },
+    {
+     "document_id": "strategy:coalition-before-peace",
+     "grade": 2,
+     "note": "strategy card: check peace deal"
+    },
+    {
+     "document_id": "strategy:coalition-eligibility",
+     "grade": 2,
+     "note": "strategy card: coalition entry"
+    },
+    {
+     "document_id": "rule:poczatki-koalicja",
+     "grade": 2,
+     "note": "beginner card: coalition risk after conquest"
+    },
+    {
+     "document_id": "rule:koalicja-czlonkostwo-i-ofensywa",
+     "grade": 1,
+     "note": "checked card: who can join a coalition"
+    }
+   ]
+  },
+  {
+   "id": "strat-start-merchants",
+   "question": "gdzie dac pierwszego kupca na starcie?",
+   "category": "strategy",
+   "expected": [
+    {
+     "document_id": "rule:starting-merchants-placement",
+     "grade": 3,
+     "note": "card: first merchant in home node or upstream"
+    },
+    {
+     "document_id": "strategy:economy-start-trade",
+     "grade": 3,
+     "note": "strategy card: trade setup at start"
+    },
+    {
+     "chunk_id": "eu4:handel-budgetmonk:t10",
+     "grade": 1,
+     "note": "video note: trade value vs trade power"
+    }
+   ]
+  },
+  {
+   "id": "strat-start-loans",
+   "question": "mam deficyt na poczatku, brac pozyczki czy nie?",
+   "category": "strategy",
+   "expected": [
+    {
+     "document_id": "strategy:economy-start-loans",
+     "grade": 3,
+     "note": "strategy card: cheap debt instead of interest spiral"
+    },
+    {
+     "document_id": "strategy:economy-start-budget",
+     "grade": 2,
+     "note": "strategy card: safe cost cutting"
+    },
+    {
+     "document_id": "rule:cheap-burgher-loans",
+     "grade": 2,
+     "note": "card on burgher loans"
+    },
+    {
+     "document_id": "rule:loans-interest-and-deficit",
+     "grade": 2,
+     "note": "card on interest"
+    }
+   ]
+  },
+  {
+   "id": "strat-hungary-vs-ottomans",
+   "question": "wegrami kiedy uderzyc na osmanow?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:wegry-1.37:t3477",
+     "grade": 3,
+     "note": "video note: first offensive against Ottomans after unions"
+    },
+    {
+     "chunk_id": "eu4:wegry-1.37:t3669",
+     "grade": 2,
+     "note": "video note: peace with Ottomans and Anatolian foothold"
+    }
+   ]
+  },
+  {
+   "id": "strat-danzig-vassal",
+   "question": "Gdańsk lepiej wasal czy Prusy Książęce? co wybrać w misji",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:polska-1.37.5:prussian-confederation-mission-pol",
+     "grade": 3,
+     "note": "video note: Danzig vassal or Ducal Prussia"
+    },
+    {
+     "document_id": "rule:pol-confederation-reward-danzig",
+     "grade": 2,
+     "note": "checked card on mission reward"
+    },
+    {
+     "document_id": "rule:danzig-confederation-support",
+     "grade": 2,
+     "note": "card on supporting Danzig"
+    }
+   ]
+  },
+  {
+   "id": "strat-ideas-vs-tech",
+   "question": "co lepsze na start: brac idee czy technologie?",
+   "category": "strategy",
+   "expected": [
+    {
+     "document_id": "rule:ideas-versus-technology-priority",
+     "grade": 3,
+     "note": "card: ideas vs technology"
+    }
+   ]
+  },
+  {
+   "id": "strat-width-reinforce",
+   "question": "ile pulkow w armii pod szerokosc frontu i jak dosylac posilki",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:armia-skol:t1146",
+     "grade": 3,
+     "note": "video note: combat width as starting point"
+    },
+    {
+     "document_id": "strategy:war-width-reinforcements",
+     "grade": 3,
+     "note": "strategy card: width and reinforcements"
+    },
+    {
+     "chunk_id": "eu4:armia-skol:t1396",
+     "grade": 2,
+     "note": "video note: when reinforcements must arrive"
+    },
+    {
+     "document_id": "rule:szerokosc-walki",
+     "grade": 2,
+     "note": "checked card: width and row filling"
+    },
+    {
+     "document_id": "rule:bitwa-szerokosc-fazy-odwrot",
+     "grade": 1,
+     "note": "checked card: width and retreat"
+    },
+    {
+     "document_id": "rule:poczatki-utrzymanie-i-posilki",
+     "grade": 1,
+     "note": "beginner card: maintenance and reinforcements"
+    }
+   ]
+  },
+  {
+   "id": "strat-trade-byzantium",
+   "question": "jak rozwijać handel Bizancjum, gdzie siła a gdzie produkcja?",
+   "category": "strategy",
+   "expected": [
+    {
+     "chunk_id": "eu4:handel-budgetmonk:t156",
+     "grade": 3,
+     "note": "video note: Byzantium trade power vs production"
+    },
+    {
+     "chunk_id": "eu4:handel-budgetmonk:t821",
+     "grade": 2,
+     "note": "video note: development concentration Rhodes/Constantinople"
+    },
+    {
+     "chunk_id": "eu4:handel-budgetmonk:t606",
+     "grade": 2,
+     "note": "video note: Hormuz feeds Byzantine route"
+    }
+   ]
+  },
+  {
+   "id": "term-has-mil-advisor-2",
+   "question": "co oznacza trigger has_mil_advisor_2 w misji?",
+   "category": "script_term",
+   "expected": [
+    {
+     "document_id": "game:common/scripted_triggers/00_scripted_triggers.txt:has_mil_advisor_2",
+     "grade": 3,
+     "note": "scripted trigger definition"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "has_mil_advisor_2",
+     "grade": 3,
+     "note": "future script term card"
+    },
+    {
+     "document_id": "rule:osmanowie-dziala-urbana",
+     "grade": 1,
+     "note": "card using the trigger"
+    }
+   ]
+  },
+  {
+   "id": "term-free-or-tributary",
+   "question": "is_free_or_tributary_trigger co to sprawdza",
+   "category": "script_term",
+   "expected": [
+    {
+     "document_id": "game:common/scripted_triggers/00_scripted_triggers.txt:is_free_or_tributary_trigger",
+     "grade": 3,
+     "note": "scripted trigger at line 208"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "is_free_or_tributary_trigger",
+     "grade": 3,
+     "note": "future script term card"
+    }
+   ]
+  },
+  {
+   "id": "term-never-end-game-tag",
+   "question": "was_never_end_game_tag_trigger - o co chodzi w tym warunku?",
+   "category": "script_term",
+   "expected": [
+    {
+     "document_id": "game:common/scripted_triggers/00_scripted_triggers.txt:was_never_end_game_tag_trigger",
+     "grade": 3,
+     "note": "scripted trigger at line 552"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "was_never_end_game_tag_trigger",
+     "grade": 3,
+     "note": "future script term card"
+    }
+   ]
+  },
+  {
+   "id": "term-army-size-percentage",
+   "question": "co znaczy army_size_percentage = 1 w warunku misji?",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "army_size_percentage",
+     "grade": 3,
+     "note": "engine trigger used in 121 game files (e.g. build_army_mission)"
+    },
+    {
+     "document_id": "game:missions/00_Generic_missions.txt:build_army_mission",
+     "grade": 1,
+     "note": "mission whose trigger uses army_size_percentage"
+    }
+   ]
+  },
+  {
+   "id": "term-add-permanent-claim",
+   "question": "efekt add_permanent_claim co robi?",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "add_permanent_claim",
+     "grade": 3,
+     "note": "engine effect used in 321 game files"
+    }
+   ],
+   "requires_family": "script_terms"
+  },
+  {
+   "id": "term-global-modifier-value",
+   "question": "has_global_modifier_value jak dziala ten trigger",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "has_global_modifier_value",
+     "grade": 3,
+     "note": "engine trigger used in 51 game files"
+    },
+    {
+     "document_id": "game:common/achievements.txt:achievement_winged_hussars",
+     "grade": 1,
+     "note": "achievement using has_global_modifier_value"
+    }
+   ]
+  },
+  {
+   "id": "term-num-of-cities",
+   "question": "num_of_cities co liczy, czy kolonie tez?",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "num_of_cities",
+     "grade": 3,
+     "note": "engine trigger used in 312 game files"
+    }
+   ],
+   "requires_family": "script_terms"
+  },
+  {
+   "id": "term-is-core-vs-owns-core",
+   "question": "roznica miedzy is_core a owns_core_province?",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "is_core",
+     "grade": 3,
+     "note": "engine trigger used in 460 game files"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "owns_core_province",
+     "grade": 3,
+     "note": "engine trigger used in 211 game files"
+    }
+   ],
+   "requires_family": "script_terms"
+  },
+  {
+   "id": "term-has-reform",
+   "question": "has_reform w warunku decyzji - co to znaczy?",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "has_reform",
+     "grade": 3,
+     "note": "engine trigger (e.g. become_pirates_decision potential)"
+    },
+    {
+     "document_id": "game:decisions/PirateGovernment.txt:become_pirates_decision",
+     "grade": 1,
+     "note": "decision using has_reform"
+    }
+   ]
+  },
+  {
+   "id": "term-custom-trigger-tooltip",
+   "question": "custom_trigger_tooltip co to jest w skryptach eu4",
+   "category": "script_term",
+   "expected": [
+    {
+     "family": "script_terms",
+     "symbol": "custom_trigger_tooltip",
+     "grade": 3,
+     "note": "engine trigger wrapper used in 281 files"
+    }
+   ],
+   "requires_family": "script_terms"
+  },
+  {
+   "id": "term-roman-empire-trigger",
+   "question": "BYZ_roman_empire_decision_trigger - jakie prowincje obejmuje?",
+   "category": "script_term",
+   "expected": [
+    {
+     "document_id": "game:common/scripted_triggers/02_scripted_triggers_for_mission_conditions.txt:BYZ_roman_empire_decision_trigger",
+     "grade": 3,
+     "note": "scripted trigger definition"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "BYZ_roman_empire_decision_trigger",
+     "grade": 3,
+     "note": "future script term card"
+    },
+    {
+     "document_id": "game:decisions/RestoreRomanEmpire.txt:restore_roman_empire",
+     "grade": 1,
+     "note": "decision using the trigger"
+    }
+   ]
+  },
+  {
+   "id": "term-fort-building-trigger",
+   "question": "has_fort_building_trigger co sprawdza",
+   "category": "script_term",
+   "expected": [
+    {
+     "document_id": "game:common/scripted_triggers/00_scripted_triggers.txt:has_fort_building_trigger",
+     "grade": 3,
+     "note": "scripted trigger definition"
+    },
+    {
+     "family": "script_terms",
+     "symbol": "has_fort_building_trigger",
+     "grade": 3,
+     "note": "future script term card"
+    }
+   ]
+  },
+  {
+   "id": "wiki-supply-attrition",
+   "question": "jak dziala supply limit i attrition armii?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Army",
+     "grade": 3,
+     "note": "wiki Army sections Supply and attrition / Supply limit / Attrition"
+    },
+    {
+     "document_id": "rule:marsz-straty-i-zaopatrzenie",
+     "grade": 2,
+     "note": "card on march losses and supply"
+    }
+   ]
+  },
+  {
+   "id": "wiki-diplo-annex",
+   "question": "diplomatic annexation ile kosztuje i jak dlugo trwa?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Subject nation",
+     "grade": 3,
+     "note": "wiki Subject nation section Diplomatic Annexation (Cost, Speed)"
+    },
+    {
+     "document_id": "rule:extended-diplo-annexation-integration",
+     "grade": 2,
+     "note": "card on annexing vassals"
+    },
+    {
+     "document_id": "game:common/defines.lua:DIPLOANNEX_LIBERTY_THRESHOLD",
+     "grade": 1,
+     "note": "defines.lua: no annex progress at >= 50 liberty desire"
+    }
+   ]
+  },
+  {
+   "id": "wiki-center-of-trade",
+   "question": "co daje centrum handlu (center of trade) w prowincji?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Province",
+     "grade": 3,
+     "note": "wiki Province section Center of Trade"
+    },
+    {
+     "document_id": "rule:trade-center-investment",
+     "grade": 2,
+     "note": "card on centers of trade"
+    },
+    {
+     "family": "centers_of_trade",
+     "grade": 2,
+     "note": "centers_of_trade levels definitions"
+    },
+    {
+     "family": "wiki",
+     "title": "Center of trade",
+     "grade": 3,
+     "note": "dedicated wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "wiki-trade-goods",
+   "question": "jak dzialaja dobra handlowe i od czego zalezy ich cena",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Trade goods",
+     "grade": 3,
+     "note": "wiki article Trade goods"
+    },
+    {
+     "document_id": "rule:trade-goods-quantity-and-price",
+     "grade": 2,
+     "note": "card on goods quantity and price"
+    },
+    {
+     "family": "prices",
+     "grade": 1,
+     "note": "prices definitions"
+    }
+   ]
+  },
+  {
+   "id": "wiki-trade-company",
+   "question": "jak zrobic trade company i co ona daje",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Trade company",
+     "grade": 3,
+     "note": "wiki article Trade company"
+    },
+    {
+     "document_id": "rule:trade-company-or-state",
+     "grade": 2,
+     "note": "card: trade company or state"
+    }
+   ]
+  },
+  {
+   "id": "wiki-alliance-call",
+   "question": "sojusz i wezwanie do wojny - kiedy AI przyjmie call to arms?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Alliance",
+     "grade": 3,
+     "note": "wiki Alliance sections Call to arms / Calling the AI into wars"
+    },
+    {
+     "document_id": "rule:alliance-offensive-call-favors-promise",
+     "grade": 2,
+     "note": "checked card on offensive calls and favors"
+    },
+    {
+     "document_id": "rule:extended-diplo-ally-call",
+     "grade": 2,
+     "note": "card: why an ally does not join"
+    }
+   ]
+  },
+  {
+   "id": "wiki-attitude",
+   "question": "co znaczy attitude AI (np. hostile, threatened)?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Relations",
+     "grade": 3,
+     "note": "wiki Relations sections Attitude / Attitude table"
+    }
+   ]
+  },
+  {
+   "id": "wiki-army-maintenance",
+   "question": "od czego zalezy koszt utrzymania armii?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Army",
+     "grade": 3,
+     "note": "wiki Army section Maintenance"
+    },
+    {
+     "family": "wiki",
+     "title": "Economy",
+     "grade": 2,
+     "note": "wiki Economy section Army maintenance"
+    },
+    {
+     "document_id": "rule:military-force-limit-expenses",
+     "grade": 2,
+     "note": "card on force limit and costs"
+    }
+   ]
+  },
+  {
+   "id": "wiki-mercantilism",
+   "question": "merkantylizm co daje i kiedy go podnosic",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Trade",
+     "grade": 2,
+     "note": "wiki Trade section Mercantilism"
+    },
+    {
+     "document_id": "rule:trade-mercantilism-provincial-power",
+     "grade": 3,
+     "note": "card: when to raise mercantilism"
+    },
+    {
+     "family": "wiki",
+     "title": "Mercantilism",
+     "grade": 3,
+     "note": "dedicated wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "wiki-devastation",
+   "question": "dewastacja prowincji - co robi i jak ja zmniejszyc",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Province",
+     "grade": 3,
+     "note": "wiki Province section Devastation (effects, remedies)"
+    },
+    {
+     "document_id": "rule:state-prosperity-vs-devastation",
+     "grade": 2,
+     "note": "card on prosperity vs devastation"
+    }
+   ]
+  },
+  {
+   "id": "wiki-missionary",
+   "question": "jak dziala nawracanie misjonarzem i od czego zalezy sila misjonarska?",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Religion",
+     "grade": 3,
+     "note": "wiki Religion article after full import",
+     "requires_family": "wiki_full"
+    },
+    {
+     "document_id": "rule:religious-unity-conversion-tolerance",
+     "grade": 2,
+     "note": "card on religious unity and conversion"
+    },
+    {
+     "document_id": "game:common/defines.lua:MISSIONARY_MAINTENANCE_DEVELOPMENT_FACTOR",
+     "grade": 1,
+     "note": "defines.lua missionary maintenance"
+    }
+   ]
+  },
+  {
+   "id": "wiki-hegemony",
+   "question": "hegemon gospodarczy/wojskowy - jak zostać i co daje?",
+   "category": "wiki",
+   "expected": [
+    {
+     "document_id": "rule:economic-and-military-hegemony-thresholds",
+     "grade": 3,
+     "note": "checked card: hegemony thresholds"
+    },
+    {
+     "family": "hegemons",
+     "grade": 2,
+     "note": "hegemon definitions"
+    },
+    {
+     "family": "wiki",
+     "title": "Hegemony",
+     "grade": 3,
+     "note": "wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "wiki-estates",
+   "question": "stany (estates) - lojalnosc a wplyw, o co chodzi?",
+   "category": "wiki",
+   "expected": [
+    {
+     "document_id": "rule:estate-loyalty-vs-influence",
+     "grade": 3,
+     "note": "card on estate loyalty vs influence"
+    },
+    {
+     "family": "wiki",
+     "title": "Estates",
+     "grade": 3,
+     "note": "wiki Estates article after full import",
+     "requires_family": "wiki_full"
+    },
+    {
+     "family": "estates",
+     "grade": 1,
+     "note": "estate definitions"
+    }
+   ]
+  },
+  {
+   "id": "wiki-coalition",
+   "question": "coalition wiki - jak dziala i kiedy sie rozpada",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Alliance",
+     "grade": 2,
+     "note": "wiki Alliance sections Coalition / Leaving coalitions"
+    },
+    {
+     "family": "wiki",
+     "title": "Coalition",
+     "grade": 3,
+     "note": "wiki Coalition article after full import",
+     "requires_family": "wiki_full"
+    },
+    {
+     "document_id": "rule:koalicja-czlonkostwo-i-ofensywa",
+     "grade": 2,
+     "note": "checked card: coalition membership and offensive CB"
+    },
+    {
+     "document_id": "rule:coalition-war-participation",
+     "grade": 2,
+     "note": "card: joint coalition entry into war"
+    },
+    {
+     "document_id": "rule:poczatki-koalicja",
+     "grade": 2,
+     "note": "beginner card on coalitions"
+    },
+    {
+     "document_id": "game:common/defines.lua:COALITION_YEARS",
+     "grade": 1,
+     "note": "defines.lua COALITION_YEARS = 20"
+    }
+   ]
+  },
+  {
+   "id": "wiki-hre",
+   "question": "Święte Cesarstwo Rzymskie - jak działa wybór cesarza i elektorzy",
+   "category": "wiki",
+   "expected": [
+    {
+     "document_id": "rule:hre-electors-vote-and-eligibility",
+     "grade": 3,
+     "note": "checked card on HRE elections"
+    },
+    {
+     "family": "wiki",
+     "title": "Holy Roman Empire",
+     "grade": 3,
+     "note": "wiki article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  },
+  {
+   "id": "wiki-development",
+   "question": "rozwój prowincji (development) za punkty monarchy - ile kosztuje i co daje",
+   "category": "wiki",
+   "expected": [
+    {
+     "family": "wiki",
+     "title": "Province",
+     "grade": 2,
+     "note": "wiki Province section Development"
+    },
+    {
+     "family": "wiki",
+     "title": "Development",
+     "grade": 3,
+     "note": "wiki Development article after full import",
+     "requires_family": "wiki_full"
+    }
+   ]
+  }
+ ]
+}

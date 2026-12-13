@@ -442,6 +442,12 @@ def wiki_records(path, version):
                     "source_path": source, "source_url": source, "lines": None,
                     "source_type": "wiki", "game_version": version, "reported_game_version": None,
                     "revision_id": item.get("revid"), "license": item.get("license"),
+                    # Metadata from import_wiki.py: redirects as aliases, stale version labels, citation.
+                    **{key: item[key] for key in ("pageid", "citation_url", "revision_url", "archive_url",
+                                                  "revision_timestamp", "article_version", "dlc_notes",
+                                                  "wiki_import_format", "license_url", "aliases", "tags",
+                                                  "categories", "heading_path", "stale", "article_stale",
+                                                  "page_kind") if key in item},
                 }
 
 
@@ -519,7 +525,7 @@ def fact_records(game, version):
                 yield item
 
 
-def build(game, output, notes, rules=None, strategies=None, wiki=None, facts_game=None):
+def build(game, output, notes, rules=None, strategies=None, wiki=None, facts_game=None, extensions=True):
     if game is None:
         if rules is None or not rules.is_file():
             raise ValueError("Brakuje pliku wspólnych kart mechanik.")
@@ -573,6 +579,20 @@ def build(game, output, notes, rules=None, strategies=None, wiki=None, facts_gam
                     insert(db, handle, record)
                     summary["chunks_per_family"][record["family"]] += 1
             db.commit()
+            if extensions:
+                import extensions as index_extensions
+
+                def emit(record):
+                    insert(db, handle, record)
+                    summary["chunks_per_family"][record["family"]] += 1
+
+                index_extensions.run(db, game, version, emit, summary)
+                derived = db.execute(
+                    "SELECT family, count(*) FROM record GROUP BY family").fetchall()
+                for family, count in derived:
+                    if count > summary["chunks_per_family"].get(family, 0):
+                        summary["chunks_per_family"][family] = count
+            db.commit()
         summary["files"] = sum(summary["files_per_family"].values())
         summary["chunks"] = sum(summary["chunks_per_family"].values())
         (staging / "coverage.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
@@ -592,6 +612,8 @@ def main():
     parser.add_argument("--rules", type=Path, default=Path(__file__).resolve().with_name("rules.json"))
     parser.add_argument("--strategies", type=Path, default=Path(__file__).resolve().parents[1] / "strategies-1.37.json")
     parser.add_argument("--wiki-jsonl", type=Path, help="opcjonalne wcześniej pobrane artykuły z lokalnego JSONL")
+    parser.add_argument("--no-extensions", action="store_true",
+                        help="pomiń rozszerzenia z extensions.py (słownik skryptów, misje, mapa, graf, modyfikatory)")
     args = parser.parse_args()
     try:
         if args.facts_game_dir:
@@ -602,10 +624,13 @@ def main():
             if settings["gameId"] != "eu4" or settings["rawVersion"].removeprefix("v") != expected:
                 raise ValueError(f"Wybierz instalację EU4 {expected}.")
         coverage = build(args.game_dir, args.output, args.notes, args.rules, args.strategies, args.wiki_jsonl,
-                         args.facts_game_dir)
+                         args.facts_game_dir, extensions=not args.no_extensions)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Nie udało się zbudować bazy. {error}\n")
     print(f"Gotowe. Zapisano {coverage['chunks']} fragmentów z {coverage['files']} plików EU4 {coverage['game_version']}.")
+    failed = [name for name, log in coverage.get("extensions", {}).items() if "error" in log]
+    if failed:
+        print(f"Rozszerzenia z błędem: {', '.join(failed)}. Szczegóły są w coverage.json.")
     if coverage["structure_errors"]:
         print(f"Pliki wymagające sprawdzenia: {len(coverage['structure_errors'])}. Ich lista jest w coverage.json.")
 

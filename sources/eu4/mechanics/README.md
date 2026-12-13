@@ -28,6 +28,32 @@ Polecenie `build_index.py --shared-only --output .eu4/shared` tworzy bazę z kar
 
 Wyszukiwanie tekstowe SQL FTS5 uzupełnia słownik polskich nazw i identyfikatorów ze skryptów. Przy pytaniach o wynik konkretnej kampanii potrzebny jest opis stanu gry lub zapis. Historia prowincji opisuje stan z danych gry. Sieć handlu pochodzi z definicji węzłów, a sąsiedztwo lądowe wszystkich prowincji wymaga odczytu mapy rastrowej.
 
+### Dołącz mechaniki z EU4 Wiki
+
+`import_wiki.py` przetwarza lokalny eksport MediaWiki (`.xml` lub `.xml.zst`) albo zapisane strony HTML. Opcja `--page` wybiera artykuły z eksportu. HTML zachowuje także wiersze wyrenderowanych tabel. Wariant XML indeksuje tekst, listy i wybrane szablony. Tabele i treści wymagające rozwinięcia innych szablonów najlepiej pozyskać z HTML.
+
+```powershell
+python -m pip install -r sources/eu4/mechanics/requirements-wiki.txt
+New-Item -ItemType Directory -Force outputs/eu4-wiki-pilot/input
+curl.exe --fail --location --output outputs/eu4-wiki-pilot/input/wiki-20260410.xml.zst https://archive.org/download/wiki-eu4.paradoxwikis.com-20260410/eu4.paradoxwikis.com-20260410-history.xml.zst
+python sources/eu4/mechanics/import_wiki.py --xml outputs/eu4-wiki-pilot/input/wiki-20260410.xml.zst --page Trade "Trade goods" Economy "Trade company" Relations Alliance "Land warfare" Army Province Institutions Absolutism "Subject nation" --archive-url https://archive.org/details/wiki-eu4.paradoxwikis.com-20260410 --license "Attribution-ShareAlike 3.0" --output outputs/eu4-wiki-pilot/wiki-xml.jsonl
+python sources/eu4/mechanics/build_index.py --shared-only --wiki-jsonl outputs/eu4-wiki-pilot/wiki-xml.jsonl --output outputs/eu4-wiki-pilot/xml
+```
+
+Przykład z migawką HTML. Do `--html` można podać kilka plików.
+
+```powershell
+curl.exe --fail --location --output outputs/eu4-wiki-pilot/input/Trade.html https://web.archive.org/web/20250808154827/https://eu4.paradoxwikis.com/Trade
+python sources/eu4/mechanics/import_wiki.py --html outputs/eu4-wiki-pilot/input/Trade.html --output outputs/eu4-wiki-pilot/wiki-trade-html.jsonl
+python sources/eu4/mechanics/build_index.py --shared-only --wiki-jsonl outputs/eu4-wiki-pilot/wiki-trade-html.jsonl --output outputs/eu4-wiki-pilot/html-trade
+```
+
+W czasie pilotażu oficjalne API, `Special:Export` i zwykła strona EU4 Wiki zwracały stronę weryfikacji. Wykorzystane archiwum XML zawierało rewizje zebrane 10 kwietnia 2026 r. Osiem migawek HTML pochodziło z Wayback Machine. Daty rewizji i migawek określają pochodzenie treści. Wersja gry jest zapisywana z etykiety danej sekcji, jeśli występuje. Ogólna etykieta artykułu i uwagi o DLC pozostają osobnymi polami. [Archiwum XML i metadane licencji](https://archive.org/details/wiki-eu4.paradoxwikis.com-20260410) · [Przykładowa migawka](https://web.archive.org/web/20250808154827/https://eu4.paradoxwikis.com/Trade)
+
+Pobrane materiały i wygenerowane bazy trzymaj w `outputs/`. Rekord wiki zachowuje odsyłacz do sekcji, rewizję i metadane licencji ze źródła. W próbie XML dodał 328 fragmentów z 12 artykułów. HTML dodał 295 fragmentów z ośmiu artykułów.
+
+Wyszukiwanie ma polskie odpowiedniki nagłówków dla tematów z pilotażu. Na 12 polskich pytaniach z tego zakresu w pierwszej szóstce wyników była oczekiwana sekcja wiki w 12 przypadkach dla XML i w 9 dla HTML. Trzech artykułów z tych pytań nie było w zbiorze HTML. Próba mierzyła dobór sekcji dla wybranych terminów. Do sprawdzenia innych tematów i odpowiedzi modelu potrzeba osobnej ewaluacji.
+
 ### Włącz wyszukiwanie po znaczeniu
 
 Zainstaluj biblioteki z [pliku wymagań](requirements.txt) w Pythonie 3.12 lub nowszym. Umieść pliki `tokenizer.json` oraz `onnx/model_int8.onnx` z eksportu modelu E5 w katalogu `embedding-model` obok bazy z nazwami `tokenizer.json` i `model_int8.onnx`. Zbuduj wektory raz po każdej przebudowie bazy.
@@ -73,6 +99,83 @@ Test wykorzystuje sześć pytań z odpowiedzią sprawdzalną w plikach gry i jed
 Aby zadać własny zestaw pytań w ich oryginalnym brzmieniu, dodaj `--questions zestaw.json`. Plik ma zawierać tablicę obiektów z polami `id`, `question`, `expected`, `required` i `sources`. Raport zachowuje kryteria, cytowane fragmenty, wybraną metodę odpowiedzi i czas. Wyniki sprawdź według klucza i źródeł.
 
 W publicznym repozytorium jest kod i nasze opracowania. Baza z treścią plików instalacji powstaje lokalnie.
+
+## Rozszerzenia bazy i wyszukiwanie hybrydowe
+
+Przy budowie z instalacji gry `build_index.py` uruchamia rozszerzenia z [`extensions.py`](extensions.py). Każde dokłada własne tabele i karty. Błąd jednego rozszerzenia trafia do `coverage.json` (`extensions`) i nie zatrzymuje budowy bazy. `--no-extensions` buduje samą bazę podstawową.
+
+```powershell
+python sources/eu4/mechanics/import_wiki.py --xml outputs/eu4-wiki-pilot/input/wiki-20260410.xml.zst --all --archive-url https://archive.org/details/wiki-eu4.paradoxwikis.com-20260410 --license "Attribution-ShareAlike 3.0" --output outputs/eu4-wiki-full/wiki-full.jsonl
+git clone --depth 1 https://github.com/cwtools/cwtools-eu4-config outputs/sources/cwtools-eu4-config
+python sources/eu4/mechanics/build_index.py --game-dir "D:/Gry/Steam/steamapps/common/Europa Universalis IV" --wiki-jsonl outputs/eu4-wiki-full/wiki-full.jsonl --output outputs/eu4-gameplay/rag2
+```
+
+| Moduł | Co dodaje | Rodziny i tabele | Liczba w 1.37.5.0 |
+| --- | --- | --- | --- |
+| [`script_terms.py`](script_terms.py) | Słownik warunków, efektów, modyfikatorów i zakresów skryptu z cwtools-eu4-config (MIT, commit `a85622d`). Katalog wskazuje `EU4_CWTOOLS_DIR`. | `script_terms`, `script_term` | 891 warunków, 588 efektów, 673 modyfikatory, 178 łączników zakresu |
+| [`extract_progress.py`](extract_progress.py) | Drzewa misji z kolejnością i wymaganiami, osiągnięcia, metadane wersji gry. | `mission_series`, `achievements`, `game_version`, `mission`, `achievement` | 1422 serie, 4813 misji, 373 osiągnięcia |
+| [`extract_map.py`](extract_map.py) | Sąsiedztwo z `provinces.bmp` i `adjacencies.csv`, przynależność do obszarów, regionów i węzłów handlu oraz stan prowincji 11.11.1444. | `provinces`, `map_areas`, `province`, `adjacency` | 3925 prowincji, 23 142 krawędzie, 882 obszary |
+| [`modifiers_index.py`](modifiers_index.py) | Odwrotny indeks: modyfikator → każde źródło z wartością i warunkami. Rozpoznaje polskie nazwy („dyscyplina”, „koszt rdzeniowania”). | `modifier_sources`, `modifier_source`, `modifier_label` | 677 kluczy, 27 582 źródła |
+| [`ref_graph.py`](ref_graph.py) | Typowany graf odwołań: wywołanie wydarzenia, flaga ustawiona i sprawdzana, nadanie modyfikatora, wymagana misja, użycie skryptu i inne. | `edge` | 148 895 krawędzi |
+
+[`import_wiki.py --all`](import_wiki.py) importuje całą wiki z lokalnego zrzutu XML: 1467 artykułów, 14 610 fragmentów, 5887 przekierowań jako aliasy (np. AE, WE, Coring). Artykuły z etykietą wersji starszą niż 1.30 mają pole `stale` i niższą pozycję w wynikach. Szablony `#lst` (2242 wystąpienia) są pomijane, a ich treść jest na stronach źródłowych.
+
+Biblioteki bez etapu budowy:
+
+- [`conditions.py`](conditions.py) parsuje bloki `trigger`, `potential` i `allow`, objaśnia je po polsku i sprawdza je w trzech stanach: spełniony, niespełniony, nieznany. Brak danych w stanie gry zawsze daje „nieznany”. Polskie frazy pokrywają 92% wystąpień warunków w misjach i decyzjach, a ewaluator 88%. Liczba w warunku `adm_tech = 10` oznacza „co najmniej”, co potwierdzają podpowiedzi gry.
+- [`lexicon_pl.py`](lexicon_pl.py) to 554 polsko-angielskie hasła EU4 z odmianą (np. „zmęczeniem wojną” → war exhaustion, „Rzeczpospolitą” → PLC). Każdy termin, symbol i tag sprawdzono w bazie 1.37.5.0.
+- [`retrieve.py`](retrieve.py) wyszukuje hybrydowo. Opis niżej.
+- [`tools.py`](tools.py) udostępnia narzędzia MCP z rozszerzeń.
+
+### Jak działa wyszukiwanie hybrydowe
+
+`retrieve.hybrid_context(db, pytanie, limit)` zwraca rekordy w tym samym formacie co `search.context`. Dodatkowe pole `retrieval` mówi, które generatory wskazały źródło. Z tej funkcji korzystają `search_eu4` w MCP i `ask.py`. `python sources/eu4/mechanics/retrieve.py "pytanie" --db ...` pokazuje diagnostykę: intencje, terminy, czas każdego generatora.
+
+1. **Intencja.** Reguły nad znormalizowanym pytaniem rozpoznają m.in. warunki, odblokowanie, źródło modyfikatora, geografię, osiągnięcie i strategię. Każda intencja podnosi pozycję właściwych rodzin. Rodziny pochodne (karty modyfikatorów, prowincji, terminów) mają karę, gdy pytanie nie dotyczy ich intencji, bo ich polskie aliasy pasują do wielu pytań.
+2. **Generatory kandydatów.** Dotychczasowa kaskada `search.context`, dokładne symbole i aliasy, fragmenty pytania jako frazy w tytułach („One Faith”), treści państwa z tagu (`POL_ideas`, drzewa misji), BM25 po polskich rdzeniach słów, BM25 po angielskich terminach ze słownika, BM25 w rodzinach intencji, wektory E5 (gdy są) i indeksy specjalne: karta modyfikatora, karta prowincji. Dla pytań o warunki i odblokowanie najlepsze źródła rozwijane są grafem odwołań (personalizowany PageRank do dwóch kroków).
+3. **Fuzja.** Ważone Reciprocal Rank Fusion (k = 60) na poziomie dokumentu. Zgodność kilku niezależnych generatorów dodatkowo podnosi wynik.
+4. **Dywersyfikacja.** Maximal Marginal Relevance (λ = 0,78, podobieństwo Jaccarda słów) usuwa prawie identyczne źródła.
+5. **Pierwsze miejsce.** Pierwszy wynik kaskady zostaje pierwszy, chyba że co najmniej trzy inne generatory, w tym dokładne dopasowanie, wskazują inny dokument. Kaskada była strojona pod pierwszą pozycję, a fuzja poprawia pozycje 2–10.
+
+Terminów ze słownika nie przekazujemy do kaskady jako `extra_terms`. W próbie obniżyło to trafienie na pierwszej pozycji z 55% do 38%, bo ogólne słowa stają się odgadywanymi symbolami.
+
+### Oceń wyszukiwanie
+
+[`eval_retrieval.py`](eval_retrieval.py) mierzy dobór źródeł bez modelu na [148 polskich pytaniach](eval/retrieval-golden.json) w 11 kategoriach. Cele sprawdzono w bazie i w plikach gry. `--check` pokazuje cele nieobecne w danej bazie.
+
+```powershell
+python sources/eu4/mechanics/eval_retrieval.py --db outputs/eu4-gameplay/rag2/knowledge.sqlite3 --retriever search:context --retriever retrieve:hybrid_context --markdown raport.md
+```
+
+Pomiar z 2026-12-13 na pełnej bazie 1.37.5.0 (76 599 rekordów, bez wektorów E5), w procentach:
+
+| Wyszukiwanie | hit@1 | hit@3 | hit@10 | MRR | nDCG@10 | p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `search.context` na bazie bez rozszerzeń i bez pełnej wiki | 55,3 | 68,1 | 78,7 | 62,7 | 45,0 | 72 / 449 ms |
+| `search.context` na pełnej bazie | 57,4 | 73,0 | 80,4 | 65,8 | 46,7 | 68 / 247 ms |
+| `retrieve.hybrid_context` na pełnej bazie | 56,8 | 77,7 | 86,5 | 68,3 | 51,6 | 362 / 744 ms |
+
+Największa poprawa jest w źródłach modyfikatorów (hit@3 z 66,7 do 91,7), osiągnięciach (60 → 80), wiki (68,8 → 81,2) i treściach państw (46,7 → 60). Słabiej niż kaskada wypadają pytania o mechanikę i odblokowanie (hit@3 o 7–8 punktów niżej).
+
+Wyniki porównuj tylko na tej samej bazie, bo nowe rodziny zmieniają dostępne cele. Zbiór jest mały, więc różnice rzędu jednego punktu nie są rozstrzygające.
+
+### Narzędzia MCP z rozszerzeń
+
+- `explain_eu4_conditions(symbol, facts)` objaśnia warunki misji, decyzji lub wydarzenia. Z `facts`, czyli stanem kraju gracza, ocenia każdy warunek.
+- `eu4_modifier_sources(name, limit, choices_only)` pokazuje, skąd wziąć modyfikator. `choices_only` pomija modyfikatory zdarzeń i statyczne, np. poziomy trudności.
+- `eu4_province(name_or_id)` i `eu4_province_route(origin, destination, allow_sea)` opisują prowincję i wyznaczają drogę.
+- `eu4_mission_path(symbol)` podaje misje poprzedzające w kolejności wykonania.
+- `eu4_script_term(name, kind)` objaśnia termin skryptu.
+- `eu4_why_connected(source, target)` pokazuje łańcuch odwołań, np. misja → flaga → decyzja, z plikami i wierszami.
+
+Narzędzie bez tabeli rozszerzenia zwraca komunikat o brakujących danych.
+
+### Ograniczenia
+
+- Wektory E5 dla pełnej bazy (76 599 rekordów) nie były liczone w tej próbie. Bez nich generator semantyczny jest pominięty.
+- Teren prowincji pochodzi tylko z jawnych `terrain_override` (2336 prowincji). Kanały są krawędziami także przed ich zbudowaniem.
+- Ewaluator warunków nie obsługuje jeszcze triggerów handlu (`trade_share`), zmiennych ani wielkich projektów.
+- Opisy cwtools są po angielsku i dotyczą walidacji, a nie liczbowych skutków.
 
 ## Sprawdzone rozwiązania pokrewne
 

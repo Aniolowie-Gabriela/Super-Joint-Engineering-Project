@@ -15,6 +15,11 @@ from build_index import blocks
 from paged_reader import DECISION_SCHEMA, DECISION_TOKENS, quantities, quantity_match, read_sources
 from search import context, exact_question, guide_candidates, guide_context, trade_label, trade_question
 
+try:  # hybrid retrieval (retrieve.py) for the main source pool; `original=True` reads stay on the cascade
+    from retrieve import hybrid_context
+except ImportError:
+    hybrid_context = None
+
 
 DEFAULT_MODEL = "gemma4:e4b"
 DEFAULT_URL = "http://127.0.0.1:11434"
@@ -548,7 +553,7 @@ def ask(question, db_path=None, model=DEFAULT_MODEL, url=DEFAULT_URL, limit=6, t
         terms = search_terms(query, host, port, model)
         trace["search_terms"] = terms
         pool = min(20, max(limit, 12)) if _llama_backend() else limit
-        base_records = context(db_path, query, limit=pool, extra_terms=terms)
+        base_records = (hybrid_context or context)(db_path, query, limit=pool, extra_terms=terms)
         track(base_records)
         guide_ids = {guide["document_id"] for guide in guides}
         records = preferred + guides[:limit - len(preferred)] + rank_sources(
