@@ -4,18 +4,26 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 from eu4_supporter.contracts import ToolOutcome, ToolSpec
 from eu4_supporter.knowledge.store import (
-    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MAX_TITLE, MIN_TITLE, SHELVES,
+    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MAX_TITLE, MIN_TITLE, SHELF_FACTS, SHELVES,
     KnowledgeBase, KnowledgeError,
 )
+
+if TYPE_CHECKING:
+    from eu4_supporter.rag.tools import RagTools
+
+log = logging.getLogger("eu4_supporter.knowledge")
 
 SEARCH_TOOL = "knowledge_search"
 SAVE_TOOL = "knowledge_save"
 TAGS_TOOL = "knowledge_list_tags"
 MAX_LIMIT = 8
+GAME_FILES_LIMIT = 3
+"""Ile fragmentów plików gry z bazy RAG dokłada ``knowledge_search`` (półka faktów albo brak notatek)."""
 
 KIND_SCHEMA = {
     "type": "string", "enum": list(KINDS),
@@ -113,8 +121,9 @@ def _text(value: Any) -> list[dict[str, Any]]:
 class KnowledgeTools:
     """Obsługa narzędzi ``knowledge_*`` na danej bazie."""
 
-    def __init__(self, kb: KnowledgeBase) -> None:
+    def __init__(self, kb: KnowledgeBase, rag: RagTools | None = None) -> None:
         self.kb = kb
+        self.rag = rag  # None: bez bazy plików gry wyniki są dokładnie jak dawniej
 
     def specs(self) -> list[ToolSpec]:
         return list(KNOWLEDGE_SPECS)
@@ -137,15 +146,31 @@ class KnowledgeTools:
         limit = min(MAX_LIMIT, max(1, int(args.get("limit") or 5)))
         hits = self.kb.search(str(args["query"]), kind=args.get("kind"), tag=args.get("tag"), limit=limit,
                               shelf=args.get("shelf") or None)
+        shelf = args.get("shelf") or None
         if not hits:
-            return ToolOutcome(_text({
+            result: dict[str, Any] = {
                 "notes": [],
                 "hint": ("Brak pasujących notatek. Przy decyzji strategicznej poszukaj w sieci (Reddit, wiki, "
                          "forum; wpisy z 1.35+) i zapisz krótką notatkę ze źródłami."),
-            }))
-        notes = [{**hit.note.to_dict(game_version=self.kb.game_version), "score": round(hit.score, 2)}
-                 for hit in hits]
-        return ToolOutcome(_text({"notes": notes}))
+            }
+        else:
+            result = {"notes": [{**hit.note.to_dict(game_version=self.kb.game_version), "score": round(hit.score, 2)}
+                                for hit in hits]}
+        if self.rag is not None and (shelf == SHELF_FACTS or not hits):
+            game_files = self._game_files(str(args["query"]))
+            if game_files:
+                result["game_files"] = game_files
+        return ToolOutcome(_text(result))
+
+    def _game_files(self, query: str) -> list[dict[str, Any]]:
+        """Do 3 fragmentów plików gry z bazy RAG (etykieta, ``plik:linia``, przycięty tekst)."""
+        from eu4_supporter.rag.tools import format_record  # leniwie: pakiet rag importuje wersję z wiedzy
+        try:
+            records = self.rag.index.search(query, GAME_FILES_LIMIT, game_files_only=True)
+        except Exception:  # noqa: BLE001 - notatki wracają i bez bazy plików gry
+            log.warning("Baza plików gry nie odpowiedziała na %r", query, exc_info=True)
+            return []
+        return [format_record(record) for record in records[:GAME_FILES_LIMIT]]
 
     def _save(self, args: dict[str, Any]) -> ToolOutcome:
         result = self.kb.save(

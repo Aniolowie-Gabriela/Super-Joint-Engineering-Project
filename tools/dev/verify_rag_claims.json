@@ -1,0 +1,135 @@
+{
+  "game_version": "1.37.5",
+  "note": "Twierdzenia z oczekiwanym dowodem (plik:linia sprawdzone ręcznie w plikach gry 1.37.5). Słowa jak od modelu wyciągającego twierdzenia (EXTRACT_SYSTEM). 'text' to fragment oczekiwanej linii (kontrola, że numer się zgadza).",
+  "advices": [
+    {
+      "name": "Rzeczpospolita (Polska)",
+      "context": ["Form Polish-Lithuanian Commonwealth"],
+      "claims": [
+        {"id": 1, "claim": "Decyzja wymaga technologii administracyjnej 10.", "keywords": ["Polish-Lithuanian Commonwealth", "adm_tech"], "path": "decisions/TheCommonwealth.txt", "line": 53, "text": "adm_tech = 10"},
+        {"id": 2, "claim": "Decyzja wymaga stabilności 1.", "keywords": ["pol_commonwealth", "stability"], "path": "decisions/TheCommonwealth.txt", "line": 56, "text": "stability = 1"},
+        {"id": 3, "claim": "Trzeba mieć rdzenie Krakowa, Warszawy, Gdańska i Malborka.", "keywords": ["Krakow", "Warszawa", "Danzig", "owns_core_province"], "path": "decisions/TheCommonwealth.txt", "line": 58, "text": "# Krakow"},
+        {"id": 4, "claim": "Unię personalną można zintegrować po 50 latach.", "keywords": ["INTEGRATE_UNION", "integrate", "union"], "path": "common/defines.lua", "line": 359, "text": "INTEGRATE_UNION_MIN_YEARS = 50"}
+      ]
+    },
+    {
+      "name": "Kalibracja: aneksja unii (test_verify_calibration UNION_CLAIMS)",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Do aneksji Litwy przez dyplomację potrzeba 10 lat unii.", "keywords": ["INTEGRATE_UNION"], "path": "common/defines.lua", "line": 359, "text": "INTEGRATE_UNION_MIN_YEARS"}
+      ]
+    },
+    {
+      "name": "Kalibracja: słowa tematu (Wilno, Mińsk)",
+      "context": ["Form Polish-Lithuanian Commonwealth"],
+      "claims": [
+        {"id": 1, "claim": "Litwa tworzy Rzeczpospolitą, mając rdzenie Wilna i Mińska.", "keywords": ["Vilna", "Minsk"], "path": "decisions/TheCommonwealth.txt", "line": 213, "text": "# Vilna"}
+      ]
+    },
+    {
+      "name": "Budynki",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Świątynia kosztuje 100 dukatów.", "keywords": ["Temple", "cost"], "path": "common/buildings/00_buildings.txt", "line": 113, "text": "cost = 100"},
+        {"id": 2, "claim": "Warsztat kosztuje 100 dukatów.", "keywords": ["Workshop", "cost"], "path": "common/buildings/00_buildings.txt", "line": 83, "text": "cost = 100"},
+        {"id": 3, "claim": "Uniwersytet kosztuje 300 dukatów.", "keywords": ["University", "cost"], "path": "common/buildings/00_buildings.txt", "line": 1231, "text": "cost = 300"},
+        {"id": 4, "claim": "Manufaktura kosztuje 500 dukatów.", "keywords": ["manufactory", "cost"], "path": "common/buildings/00_buildings.txt", "line": 2213, "text": "cost = 500"}
+      ]
+    },
+    {
+      "name": "Idee administracyjne",
+      "context": ["Administrative Ideas"],
+      "claims": [
+        {"id": 1, "claim": "Stabilny rząd daje -25% kosztu stabilności.", "keywords": ["Stable Government", "stability_cost_modifier"], "path": "common/ideas/00_basic_ideas.txt", "line": 1516, "text": "stability_cost_modifier = -0.25"},
+        {"id": 2, "claim": "Służba cywilna daje -10% kosztu technologii administracyjnej.", "keywords": ["Civil Service", "adm_tech_cost_modifier"], "path": "common/ideas/00_basic_ideas.txt", "line": 1522, "text": "adm_tech_cost_modifier = -0.1"},
+        {"id": 3, "claim": "Adaptacyjność obniża koszt tworzenia rdzeni o 25%.", "keywords": ["administrative_ideas", "core_creation"], "path": "common/ideas/00_basic_ideas.txt", "line": 1510, "text": "core_creation = -0.25"}
+      ]
+    },
+    {
+      "name": "Idee ilości",
+      "context": ["Quantity Ideas"],
+      "claims": [
+        {"id": 1, "claim": "Młodzi mogą służyć dają +20% odnawiania siły roboczej.", "keywords": ["The Young can Serve", "manpower_recovery_speed"], "path": "common/ideas/00_basic_ideas.txt", "line": 1347, "text": "manpower_recovery_speed = 0.20"},
+        {"id": 2, "claim": "Armia masowa daje +33% siły roboczej.", "keywords": ["mass_army", "global_manpower_modifier"], "path": "common/ideas/00_basic_ideas.txt", "line": 1343, "text": "global_manpower_modifier = 0.33"}
+      ]
+    },
+    {
+      "name": "Idee narodowe Polski",
+      "context": ["POL_ideas"],
+      "claims": [
+        {"id": 1, "claim": "Husaria daje +30% siły kawalerii.", "keywords": ["Winged Hussars", "cavalry_power"], "path": "common/ideas/00_country_ideas.txt", "line": 1740, "text": "cavalry_power = 0.3"},
+        {"id": 2, "claim": "Nihil Novi daje -10% kosztu stabilności.", "keywords": ["Nihil Novi", "stability_cost_modifier"], "path": "common/ideas/00_country_ideas.txt", "line": 1732, "text": "stability_cost_modifier = -0.1"},
+        {"id": 3, "claim": "System folwarczny daje +10% wydajności produkcji.", "keywords": ["Promote the Folwark System", "production_efficiency"], "path": "common/ideas/00_country_ideas.txt", "line": 1729, "text": "production_efficiency = 0.1"}
+      ]
+    },
+    {
+      "name": "Idee narodowe Osmanów",
+      "context": ["TUR_ideas"],
+      "claims": [
+        {"id": 1, "claim": "Kanunname obniżają koszt rdzeni o 25%.", "keywords": ["Kanunnames", "core_creation"], "path": "common/ideas/00_country_ideas.txt", "line": 972, "text": "core_creation = -0.25"},
+        {"id": 2, "claim": "Ghazi dają +20% odnawiania siły roboczej.", "keywords": ["Ghazi", "manpower_recovery_speed"], "path": "common/ideas/00_country_ideas.txt", "line": 976, "text": "manpower_recovery_speed = 0.2"}
+      ]
+    },
+    {
+      "name": "Formowanie Niemiec",
+      "context": ["Form German Nation"],
+      "claims": [
+        {"id": 1, "claim": "Niemcy wymagają technologii administracyjnej 18.", "keywords": ["german_nation", "adm_tech"], "path": "decisions/GermanNation.txt", "line": 157, "text": "adm_tech = 18"},
+        {"id": 2, "claim": "Trzeba mieć rdzeń Berlina.", "keywords": ["Berlin", "owns_core_province"], "path": "decisions/GermanNation.txt", "line": 167, "text": "# Berlin"}
+      ]
+    },
+    {
+      "name": "Formowanie Rosji",
+      "context": ["Form Russian Nation"],
+      "claims": [
+        {"id": 1, "claim": "Rosja wymaga technologii administracyjnej 10.", "keywords": ["russian_nation", "adm_tech"], "path": "decisions/RussianNation.txt", "line": 92, "text": "adm_tech = 10"},
+        {"id": 2, "claim": "Trzeba mieć rdzeń Moskwy.", "keywords": ["Moskva", "owns_core_province"], "path": "decisions/RussianNation.txt", "line": 107, "text": "# Moskva"}
+      ]
+    },
+    {
+      "name": "Formowanie Włoch, Hiszpanii, Wielkiej Brytanii",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Włochy wymagają technologii administracyjnej 10.", "keywords": ["Form Italian Nation", "adm_tech"], "path": "decisions/ItalianNation.txt", "line": 66, "text": "adm_tech = 10"},
+        {"id": 2, "claim": "Hiszpania wymaga technologii administracyjnej 10.", "keywords": ["spanish_nation", "adm_tech"], "path": "decisions/SpanishNation.txt", "line": 85, "text": "adm_tech = 10"},
+        {"id": 3, "claim": "Wielka Brytania wymaga technologii administracyjnej 10.", "keywords": ["Form British Nation", "adm_tech"], "path": "decisions/BritishNation.txt", "line": 59, "text": "adm_tech = 10"}
+      ]
+    },
+    {
+      "name": "Reguły silnika (defines.lua)",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Rozejm po wojnie trwa 5 lat (plus zależnie od wyniku).", "keywords": ["TRUCE_YEARS", "truce", "years"], "path": "common/defines.lua", "line": 150, "text": "TRUCE_YEARS = 5"},
+        {"id": 2, "claim": "Rdzeń przepada po 50 latach.", "keywords": ["CORE_LOSE", "core", "lose"], "path": "common/defines.lua", "line": 836, "text": "CORE_LOSE = 50"},
+        {"id": 3, "claim": "Można mieć najwyżej 5 aktywnych polityk.", "keywords": ["MAX_ACTIVE_POLICIES", "active", "policies"], "path": "common/defines.lua", "line": 662, "text": "MAX_ACTIVE_POLICIES = 5"},
+        {"id": 4, "claim": "Wasala można zintegrować po 10 latach.", "keywords": ["INTEGRATE_VASSAL", "integrate", "vassal"], "path": "common/defines.lua", "line": 360, "text": "INTEGRATE_VASSAL_MIN_YEARS = 10"},
+        {"id": 5, "claim": "Punktów władzy można mieć najwyżej 999.", "keywords": ["POWER_MAX", "power", "maximum"], "path": "common/defines.lua", "line": 725, "text": "POWER_MAX = 999"},
+        {"id": 6, "claim": "Roszczenie przepada po 25 latach.", "keywords": ["CLAIM_LOSE", "claim", "lose"], "path": "common/defines.lua", "line": 835, "text": "CLAIM_LOSE = 25"}
+      ]
+    },
+    {
+      "name": "Misje osmańskie",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Misja Miasto Pożądania Świata wymaga Konstantynopola jako stolicy.", "keywords": ["City of World's Desire", "is_capital_of"], "path": "missions/DOM_Ottoman_Missions.txt", "line": 2095, "text": "is_capital_of = ROOT"},
+        {"id": 2, "claim": "Misja rozwoju Konstantynopola wymaga rozwoju 50.", "keywords": ["Develop Konstantiniyye", "development"], "path": "missions/DOM_Ottoman_Missions.txt", "line": 2229, "text": "development = 50"}
+      ]
+    },
+    {
+      "name": "Misja polska: Związek Pruski",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Misja Związek Pruski wymaga posiadania całych Prus Zachodnich.", "keywords": ["The Prussian Confederation", "west_prussia_area"], "path": "missions/Polish_Missions.txt", "line": 30, "text": "west_prussia_area = {"}
+      ]
+    },
+    {
+      "name": "Polityka, przywilej, reforma",
+      "context": [],
+      "claims": [
+        {"id": 1, "claim": "Combination Act daje +20% wydajności produkcji.", "keywords": ["The Combination Act", "production_efficiency"], "path": "common/policies/00_adm.txt", "line": 13, "text": "production_efficiency = 0.20"},
+        {"id": 2, "claim": "Prawa do ziemi szlachty dają +5% lojalności.", "keywords": ["estate_nobles_land_rights", "loyalty"], "path": "common/estate_privileges/02_noble_privileges.txt", "line": 6, "text": "loyalty = 0.05"},
+        {"id": 3, "claim": "Reforma feudalna daje +25% dochodu od wasali.", "keywords": ["feudalism_reform", "vassal_income"], "path": "common/government_reforms/01_government_reforms_monarchies.txt", "line": 26, "text": "vassal_income = 0.25"}
+      ]
+    }
+  ]
+}

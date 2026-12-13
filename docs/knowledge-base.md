@@ -98,3 +98,31 @@ najgorszy przypadek to ok. 0,003 USD, typowo 0,001 USD. Koszt w polach `verify_*
   `utm_*` są usuwane przy odczycie i zapisie notatki (źródła są osobną listą w nagłówku).
 - Wpisy pamięci z `"patch": "1.37"` są czytane jako 1.37.5 i działają dalej.
 - Stare rady sprawdzisz poleceniem `python -m eu4_supporter.community verify` (`--dry-run` pokazuje listę).
+
+## Baza plików gry (RAG)
+
+Obok notatek Supporter korzysta z lokalnej bazy SQLite zbudowanej z plików zainstalowanej gry
+(`sources/eu4/mechanics`, opis w [README mechanik](../sources/eu4/mechanics/README.md#rozszerzenia-bazy-i-wyszukiwanie-hybrydowe)).
+Kod: `eu4_supporter/rag/`. Baza zawiera treść plików gry, więc powstaje u gracza i nie jest rozpowszechniana.
+
+- **Budowa:** `python -m eu4_supporter.rag build` (gra z `find_game_dir()`, ok. 4–5 minut) zapisuje bazę
+  w `%LOCALAPPDATA%\EU4 Supporter\rag\`. Nowa baza powstaje w `rag.new` i zastępuje starą dopiero po udanej
+  budowie. `python -m eu4_supporter.rag status` pokazuje, której bazy Supporter użyje.
+- **Wybór bazy:** `SUPPORTER_RAG_DB` albo `EU4_RAG_DB` (tylko ta), potem folder danych Supportera, potem bazy
+  zespołu w `outputs/eu4-gameplay/`. Baza obowiązuje tylko przy tej samej wersji gry co przy budowie (tabela
+  `game_version`), tak jak notatki z półek. Bez bazy albo przy innej wersji Supporter działa jak wcześniej.
+- **Weryfikator rad:** `CombinedSnippets` najpierw bierze fragmenty wskazane przez bazę (dokładny symbol,
+  alias, wyszukiwanie hybrydowe), a resztę budżetu 8000 znaków dopełnia dotychczasowe `GameFileSnippets`.
+  Treść zawsze jest czytana na nowo z plików gry, więc `plik:linia` w werdykcie zgadza się z plikiem.
+  Pomiar bez modeli na 39 twierdzeniach (`tools/dev/measure_verify_rag.py`): dowód w fragmentach dla 35
+  (stara ścieżka), 38 (sama baza) i 39 (obie). Fragmentów jest więcej (ok. 5,4 tys. znaków zamiast 3,5 tys.
+  na radę), nadal w limicie.
+- **Narzędzia modelu** (`eu4_supporter/rag/tools.py`, typ `read`, na końcu listy): `game_facts_search`,
+  `game_conditions`, `game_modifier_sources`, `game_mission_path`, `game_province`, `game_province_route`,
+  `game_why_connected`, `game_choice_effects`. Wyniki mają cytat `plik:linia` i mieszczą się w 12 000 znaków.
+- **Stan kraju w warunkach:** po `game_country_overview` w danej rozmowie `game_conditions` sam dokłada
+  odczytane wartości (`eu4_supporter/rag/facts.py`: tag, rok, stabilność, złoto, prestiż, legitymizacja,
+  siła robocza, punkty ADM/DIP/MIL, rywale, doradcy, stany). Wartości zaokrąglone na pasku są przedziałami:
+  warunek blisko progu wychodzi „nieznany”, nie fałszywie spełniony. Fakty podane przez model nadpisują odczyt.
+- **`knowledge_search`** z półką „fakty z plików gry” (albo bez trafień w notatkach) dokłada do 3 fragmentów
+  z bazy pod kluczem `game_files`.

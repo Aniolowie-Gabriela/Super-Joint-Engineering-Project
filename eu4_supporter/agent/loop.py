@@ -21,9 +21,15 @@ from eu4_supporter.contracts import (
 )
 from eu4_supporter.knowledge.store import KnowledgeBase
 from eu4_supporter.knowledge.tools import KNOWLEDGE_NAMES, PROGRESS_NOTES as KNOWLEDGE_NOTES, KnowledgeTools
+from eu4_supporter.rag.tools import (
+    PROGRESS_NOTES as RAG_NOTES, RAG_NAMES, RagTools, not_configured as rag_not_configured,
+)
 from eu4_supporter.reddit.tools import PROGRESS_NOTES as REDDIT_NOTES, REDDIT_NAMES, RedditTools, not_configured
 
 log = logging.getLogger("eu4_supporter.agent")
+
+OVERVIEW_TOOL = "game_country_overview"
+"""Przegląd kraju: jego wynik daje ``game_conditions`` stan kraju (``RagTools.observe_overview``)."""
 
 SPEED_TOOLS = frozenset({"tongs_pause", "tongs_resume", "tongs_speed"})
 """Gdy model sam steruje czasem gry, Supporter nie wznawia gry po turze."""
@@ -39,6 +45,7 @@ READ_NOTES = {
     **KNOWLEDGE_NOTES,
     **COMMUNITY_NOTES,
     **REDDIT_NOTES,
+    **RAG_NOTES,
 }
 """Linijka postępu przed narzędziem (bez linijki: gracz widzi tylko notatkę modelu)."""
 GAME_READ_NOTE = "Sprawdzam w grze…"
@@ -69,20 +76,24 @@ class Agent:
         knowledge: KnowledgeBase | None = None,
         reddit: RedditTools | None = None,
         community: CommunityTools | None = None,
+        rag: RagTools | None = None,
     ) -> None:
         self.bridge = bridge
         self.model = model
         self.sink = sink
         self.clock = clock
         self.max_steps = max_steps
-        self.knowledge = KnowledgeTools(knowledge) if knowledge is not None else None
+        self.knowledge = KnowledgeTools(knowledge, rag=rag) if knowledge is not None else None
         self.reddit = reddit  # None: Reddit nie jest skonfigurowany, model nie widzi narzędzi reddit_*
         self.community = community  # None: brak kluczy Gemini/OpenAI, model nie widzi community_research
+        self.rag = rag  # None: brak bazy plików gry, model nie widzi game_facts_search i reszty
         self.messages: list[dict[str, Any]] = []
         self.busy = False
 
     def reset(self) -> None:
         self.messages = []
+        if self.rag is not None:
+            self.rag.new_conversation()  # stan kraju z przeglądu dotyczy tylko tej rozmowy
         if self.community is not None:
             self.community.new_conversation()  # id badań (follow_up_of) żyją tylko w jednej rozmowie
 
@@ -182,12 +193,13 @@ class Agent:
                     raise ModelError("Coś poszło nie tak. Spróbuj jeszcze raz.", "nieczytelne wejście narzędzia")
 
     def _with_local_tools(self, specs: list[ToolSpec]) -> list[ToolSpec]:
-        """Narzędzia gry + lokalne narzędzia wiedzy, rad graczy i Reddita (na końcu, w stałej kolejności,
-        żeby nie psuć cache)."""
+        """Narzędzia gry + lokalne narzędzia wiedzy, rad graczy, Reddita i bazy plików gry (na końcu,
+        w stałej kolejności, żeby nie psuć cache)."""
         local = [
             *(self.knowledge.specs() if self.knowledge else []),
             *(self.community.specs() if self.community else []),
             *(self.reddit.specs() if self.reddit else []),
+            *(self.rag.specs() if self.rag else []),
         ]
         if not local:
             return list(specs)
@@ -200,6 +212,8 @@ class Agent:
                 return not_configured()
             if use.name in COMMUNITY_NAMES:
                 return community_not_configured()
+            if use.name in RAG_NAMES:
+                return rag_not_configured()
             return ToolOutcome([text_block(f"Unknown tool: {use.name}")], is_error=True)
         problem = schema_problem(use.input, spec.input_schema)
         if problem:
@@ -218,7 +232,16 @@ class Agent:
                                                  progress=lambda text: self.sink(Progress(turn_id, text)))
             if self.reddit is not None and use.name in REDDIT_NAMES:
                 return await self.reddit.call(use.name, use.input)
-            return await self.bridge.call(use.name, use.input)
+            if self.rag is not None and use.name in RAG_NAMES:
+                # SQLite i wyszukiwanie hybrydowe (~0,5 s): poza pętlą zdarzeń.
+                return await asyncio.to_thread(self.rag.call, use.name, use.input)
+            outcome = await self.bridge.call(use.name, use.input)
+            if self.rag is not None and not outcome.is_error:
+                if use.name == OVERVIEW_TOOL:
+                    self.rag.observe_overview(outcome)  # game_conditions dostanie stan kraju bez przepisywania
+                elif spec.kind != "read":
+                    self.rag.forget_overview()  # coś zmieniło się w grze: stary odczyt już nie obowiązuje
+            return outcome
         except Exception as exc:  # noqa: BLE001 - most nie powinien rzucać, ale model musi dostać wynik
             log.exception("Narzędzie %s rzuciło wyjątek", use.name)
             return ToolOutcome([text_block(f"Tool failed: {exc}")], is_error=True)

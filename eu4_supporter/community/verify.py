@@ -588,10 +588,20 @@ class NoteVerifier:
     def from_config(cls, *, game_version: str) -> "NoteVerifier":
         from eu4_supporter.community.verify_models import build_json_model
 
-        def snippets() -> GameFileSnippets | None:
+        def snippets() -> Any:
+            """``GameFileSnippets``; z bazą RAG dla tej wersji gry najpierw jej fragmenty, stare
+            przeszukiwanie plików dopełnia budżet (``rag_snippets.CombinedSnippets``)."""
             from eu4_supporter.game.install import find_game_dir
             game_dir = find_game_dir()
-            return GameFileSnippets.for_dir(game_dir) if game_dir else None
+            if not game_dir:
+                return None
+            files = GameFileSnippets.for_dir(game_dir)
+            from eu4_supporter.rag import RagIndex
+            index = RagIndex.try_open(game_version=game_version)
+            if index is None:
+                return files
+            from eu4_supporter.community.rag_snippets import CombinedSnippets, RagSnippets
+            return CombinedSnippets(RagSnippets(index, files.files), files)
 
         return cls(build_json_model, snippets, game_version=game_version)
 

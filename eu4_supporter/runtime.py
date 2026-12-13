@@ -22,6 +22,7 @@ from eu4_supporter.contracts import (
     TurnFailed, TurnFinished, TurnStopped,
 )
 from eu4_supporter.knowledge.store import KnowledgeBase
+from eu4_supporter.rag.tools import RagTools
 from eu4_supporter.reddit.tools import RedditTools
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ class SupporterRuntime:
         knowledge_factory: Callable[[], KnowledgeBase | None] | None = None,
         reddit_factory: Callable[[], RedditTools | None] | None = None,
         community_factory: Callable[[KnowledgeBase | None], CommunityTools | None] | None = None,
+        rag_factory: Callable[[], RagTools | None] | None = None,
         input_guard: InputGuard | None = None,
     ) -> None:
         self._ui_sink = sink
@@ -60,6 +62,11 @@ class SupporterRuntime:
         self._knowledge_factory = knowledge_factory or _default_knowledge
         self._reddit_factory = reddit_factory or RedditTools.from_saved
         self._community_factory = community_factory or CommunityTools.from_saved
+        # Baza plików gry jak blokada myszy: domyślnie przy prawdziwej grze, przy atrapie mostu (testy)
+        # tylko wstrzyknięta, żeby testy nie szukały bazy na dysku.
+        if rag_factory is None:
+            rag_factory = _default_rag if bridge_factory is None else (lambda: None)
+        self._rag_factory = rag_factory
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, name="supporter-core", daemon=True)
         self._ready = threading.Event()
@@ -74,6 +81,7 @@ class SupporterRuntime:
         self.knowledge: KnowledgeBase | None = None
         self.reddit: RedditTools | None = None
         self.community: CommunityTools | None = None
+        self.rag: RagTools | None = None
         self._background: list[asyncio.Task] = []
         # Blokada prawdziwej myszy na czas kliknięć procedur: wspólna dla prawdziwej gry (procedury
         # mostu jej używają), bez niej przy atrapie mostu (testy nigdy nie zakładają haka myszy).
@@ -115,6 +123,12 @@ class SupporterRuntime:
         except Exception:  # noqa: BLE001 - bez rad graczy Supporter dalej działa
             log.exception("Nie udało się przygotować rad graczy")
             self.community = None
+        try:
+            # Baza plików gry tylko dla wersji zainstalowanej gry; nowa baza działa po restarcie.
+            self.rag = self._rag_factory()
+        except Exception:  # noqa: BLE001 - bez bazy Supporter dalej czyta pliki gry wprost
+            log.exception("Nie udało się otworzyć bazy plików gry")
+            self.rag = None
         self._build_model()
         self._background.append(asyncio.create_task(self._watch_status()))
 
@@ -134,7 +148,7 @@ class SupporterRuntime:
             self.resolver = None
             return
         self.agent = Agent(self.bridge, self.model, self._emit, knowledge=self.knowledge, reddit=self.reddit,
-                           community=self.community)
+                           community=self.community, rag=self.rag)
         self.resolver = EventResolver(
             self.bridge, self.model, self._emit, is_agent_busy=lambda: bool(self.agent and self.agent.busy)
         )
@@ -299,6 +313,13 @@ def _default_bridge() -> GameBridge:
 def _default_knowledge() -> KnowledgeBase:
     """Notatki: wbudowane z repo + własne w %LOCALAPPDATA%\\EU4 Supporter\\wiedza."""
     return KnowledgeBase.open_default()
+
+
+def _default_rag() -> RagTools | None:
+    """Baza RAG z plików gry (folder danych Supportera albo repo); ``None``, gdy jej nie ma."""
+    from eu4_supporter.rag.index import RagIndex
+    index = RagIndex.try_open()
+    return RagTools(index) if index is not None else None
 
 
 def _append_journal(event: ActionDone | EventDecided) -> None:

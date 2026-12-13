@@ -88,6 +88,13 @@ def create_server(db_path: Path):
         """Najkrótszy łańcuch odwołań w skryptach, np. decyzja → flaga → misja, z plikami i wierszami."""
         return tools.why_connected(db_path, source, target, max_hops)
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def eu4_choice_effects(kind: str, names: list[str]) -> dict:
+        """Porównaj do 8 opcji z ekranu wyboru: `kind` = idea_groups, policies, advisors,
+        estate_privileges lub government_reforms; `names` = identyfikatory skryptu albo nazwy (angielskie
+        lub polskie, np. „Jakość”). Modyfikatory z wartościami jak w grze, warunki, część wspólna i różnice."""
+        return tools.choice_effects(db_path, kind, names)
+
     return server
 
 

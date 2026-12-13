@@ -8,9 +8,11 @@ Facts schema (country scope, every key optional):
 
     tag, religion, religion_group, primary_culture, culture_group, government,
     technology_group, subject_type, dynasty, capital (province id)
-    adm_tech, dip_tech, mil_tech, treasury, stability, prestige, legitimacy, ...  (numbers,
-        in the units used by the game scripts: manpower and max_manpower in thousands of men,
-        army_size and navy_size in regiments and ships; every key of NUMERIC)
+    adm_tech, dip_tech, mil_tech, treasury, stability, prestige, legitimacy, adm_power,
+        dip_power, mil_power, ...  (numbers, in the units used by the game scripts: manpower and
+        max_manpower in thousands of men, army_size and navy_size in regiments and ships; every
+        key of NUMERIC). A number read from a rounded display can be given as a closed range
+        [low, high]: a comparison is then known only when every value of the range agrees.
     is_at_war, is_subject, is_emperor, has_regency, ai, ...  (bools; any yes/no trigger whose
         key is present as a bool is evaluated directly)
     owned_provinces, controlled_provinces, core_provinces, claimed_provinces (province ids)
@@ -402,6 +404,9 @@ NUMERIC = {
     "legitimacy": "Legitymizacja",
     "legitimacy_equivalent": "Legitymizacja (lub jej odpowiednik w danym ustroju)",
     "treasury": "Skarbiec (dukaty)",
+    "adm_power": "Punkty administracyjne (ADM)",
+    "dip_power": "Punkty dyplomatyczne (DIP)",
+    "mil_power": "Punkty wojskowe (MIL)",
     "adm_tech": "Technologia administracyjna",
     "dip_tech": "Technologia dyplomatyczna",
     "mil_tech": "Technologia wojskowa",
@@ -1127,9 +1132,39 @@ def as_number(value):
         return None
 
 
+def as_range(value):
+    """(low, high) of a fact given as a closed range [low, high], else None."""
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        low, high = as_number(value[0]), as_number(value[1])
+        if low is not None and high is not None and low <= high:
+            return low, high
+    return None
+
+
+def compare_range(low, high, op, limit):
+    """Three-valued comparison of a value known to lie in [low, high]."""
+    shown = f"obecnie {low:g}" if low == high else f"obecnie od {low:g} do {high:g} (wartość zaokrąglona)"
+    if op in ("=", ">="):
+        state = True if low >= limit else False if high < limit else None
+    elif op == "<":
+        state = True if high < limit else False if low >= limit else None
+    elif op == "<=":
+        state = True if high <= limit else False if low > limit else None
+    elif op == "==":
+        state = True if low == high == limit else False if not low <= limit <= high else None
+    elif op == ">":
+        state = True if low > limit else False if high < limit else None
+    else:
+        return None, f"nieobsługiwany operator {op}"
+    return state, shown
+
+
 def compare(actual, op, threshold):
     """Numeric trigger comparison; `=` means at least (game tooltips: AT_LEAST / LESS_THAN)."""
-    actual, limit = as_number(actual), as_number(threshold)
+    span, limit = as_range(actual), as_number(threshold)
+    if span is not None and limit is not None:
+        return compare_range(span[0], span[1], op, limit)
+    actual = as_number(actual)
     if actual is None or limit is None:
         return None, f"nieliczbowa wartość: {actual!r}"
     shown = f"obecnie {actual:g}"
