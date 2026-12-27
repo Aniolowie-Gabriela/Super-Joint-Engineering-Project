@@ -409,7 +409,7 @@ def test_rows_unfold_and_missing_key_is_unfolded_from_the_start(make):
     assert sv.quick.name.text() == "Przyciski w rozmowie: 2 ▾"
     assert sv.open_talks.isHidden()
     sv.save_talks.setChecked(True)
-    assert not sv.open_talks.isHidden()
+    assert not sv.open_talks.isHidden() and not sv.export_talks.isHidden()
 
 
 def test_settings_fit_without_scrolling_at_first(make):

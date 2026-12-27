@@ -15,7 +15,9 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
+from eu4_supporter import __version__
 from eu4_supporter.config import data_dir
 from eu4_supporter.contracts import (
     GameStatus, Spoken, SupporterEvent, ToolOutcome, ToolUse, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
@@ -31,6 +33,26 @@ KEYS = re.compile(r"\b(sk-|AIza)[A-Za-z0-9_\-]{16,}")
 
 def folder() -> Path:
     return data_dir() / "rozmowy"
+
+
+def export(target: Path, now: datetime | None = None) -> Path | None:
+    """Wszystkie zapisane rozmowy w jednym pliku ZIP w folderze ``target``; ``None``, gdy nic nie zapisano.
+
+    Niczego nie wysyła. Plik niesie same rozmowy i numer wersji, bez ustawień, logu i kluczy."""
+    talks = sorted(f for f in folder().glob("*.md") if f.is_file() and f.stat().st_size)
+    if not talks:
+        return None
+    path = target / f"Supporter-rozmowy-{(now or datetime.now()):%Y-%m-%d-%H%M}.zip"
+    tmp = path.with_suffix(".tmp")
+    try:
+        with ZipFile(tmp, "w", ZIP_DEFLATED) as archive:
+            for talk in talks:
+                archive.writestr(talk.name, KEYS.sub(r"\1…", talk.read_text(encoding="utf-8", errors="replace")))
+            archive.writestr("wersja.txt", f"EU4 Supporter {__version__}\n")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
 
 
 def enabled() -> bool:

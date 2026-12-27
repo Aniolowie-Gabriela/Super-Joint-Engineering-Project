@@ -146,3 +146,40 @@ def test_the_window_and_the_core_use_the_same_setting(data):
     settings.save_talks = True
     settings.save()
     assert talk_log.enabled() and ui_settings.UiSettings.load().save_talks is True
+
+
+def test_export_packs_every_talk_and_hides_keys(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    monkeypatch.setenv("SUPPORTER_DATA_DIR", str(tmp_path / "dane"))
+    desktop = tmp_path / "pulpit"
+    desktop.mkdir()
+    assert talk_log.export(desktop) is None and not list(desktop.iterdir())
+    talk_log.folder().mkdir(parents=True)
+    key = "sk-ant-" + "a" * 40
+    (talk_log.folder() / "2026-12-26.md").write_text("Pytanie: żółw", encoding="utf-8")
+    (talk_log.folder() / "2026-12-27.md").write_text(f"klucz {key}", encoding="utf-8")
+    path = talk_log.export(desktop)
+    with ZipFile(path) as archive:
+        assert archive.namelist() == ["2026-12-26.md", "2026-12-27.md", "wersja.txt"]
+        assert archive.read("2026-12-26.md").decode() == "Pytanie: żółw"
+        assert key not in archive.read("2026-12-27.md").decode()
+    assert [f.name for f in desktop.iterdir()] == [path.name]
+
+
+def test_export_from_settings_says_what_happened(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from eu4_supporter.ui import main_window, texts
+
+    said = []
+    window = SimpleNamespace(line=SimpleNamespace(set=lambda slot, message, timeout_ms: said.append(message.text)))
+
+    def refuse(_target):
+        raise PermissionError
+
+    for result, text in ((lambda _t: tmp_path, texts.TALKS_EXPORTED), (lambda _t: None, texts.NO_TALKS),
+                         (refuse, texts.TALKS_EXPORT_FAILED)):
+        monkeypatch.setattr(talk_log, "export", result)
+        main_window.MainWindow._export_talks(window)
+        assert said[-1] == text

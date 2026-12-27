@@ -8,11 +8,13 @@ Pamięta to, co sam postanowisz w danej kampanii („nie chcę kolonii”), osob
 
 ## Instalacja (Windows 10 i 11)
 
-1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.1/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
+1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.2/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
 2. Supporter włączy się sam i pokaże, czego mu brakuje: gra EU4 1.37.5, dodatek [Anvil](https://anvil.happydwarf.dev/docs/install/) z wtyczką Tongs, klucz Claude, klucz OpenAI (głos i rady graczy, można pominąć). Klucz wystarczy skopiować ze strony, Supporter wklei go sam.
 3. Włącz EU4, wczytaj kampanię, kliknij **Zapytaj** (albo stuknij **F8**) i mów. Supporter sam pozna, że skończyłeś, i odpowie na głos. Pisanie: klik w **S**.
 
 Odpowiedź kosztuje ok. 5 centów na koncie Claude. Klucze leżą w Menedżerze poświadczeń Windows, a ustawienia i pamięć kampanii w `%LOCALAPPDATA%\EU4 Supporter`; odinstalowanie programu ich nie usuwa.
+
+Chcesz pomóc w ulepszaniu rad? W Ustawieniach włącz „Zapisuj rozmowy na tym komputerze”, a po grze kliknij „Spakuj rozmowy do wysłania”: na pulpicie powstanie jeden plik ZIP. Supporter sam niczego nie wysyła.
 
 Pasek złapiesz myszą i przeciągniesz, gdzie chcesz, także na drugi monitor. Mowa idzie przez OpenAI (`gpt-transcribe`, `gpt-realtime-2.1-mini`): razem ok. 0,3 centa za pytanie z odpowiedzią.
 

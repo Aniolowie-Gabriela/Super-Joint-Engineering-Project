@@ -12,7 +12,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, QStandardPaths, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
@@ -316,6 +316,7 @@ class MainWindow(QObject):
         sv.save_talks.setChecked(self.ui_settings.save_talks)
         sv.save_talks_changed.connect(self._on_save_talks)
         sv.talks_folder_requested.connect(self._open_talks)
+        sv.talks_export_requested.connect(self._export_talks)
         sv.key_entered.connect(lambda key, source: self._handle_key(key, source, "settings"))
         sv.key_page_requested.connect(lambda: self._open_link(texts.KEY_PAGE_URL))
         sv.delete_key_requested.connect(self._delete_community_key)
@@ -1295,6 +1296,15 @@ class MainWindow(QObject):
         folder = talk_log.folder()
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _export_talks(self) -> None:
+        desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
+        try:
+            text = texts.TALKS_EXPORTED if talk_log.export(Path(desktop)) else texts.NO_TALKS
+        except OSError:
+            log.exception("Nie można spakować rozmów")
+            text = texts.TALKS_EXPORT_FAILED
+        self.line.set("confirm", LineMessage(text), timeout_ms=15_000)
 
     def _save_ui_settings(self) -> None:
         if not self.ui_settings.save(self.ui_settings_path):

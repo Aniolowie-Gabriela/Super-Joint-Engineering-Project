@@ -48,6 +48,7 @@ class SettingsView(QWidget):
     read_aloud_changed = Signal(bool)
     save_talks_changed = Signal(bool)
     talks_folder_requested = Signal()
+    talks_export_requested = Signal()
     key_entered = Signal(str, str)          # (klucz po clean_key, źródło)
     key_page_requested = Signal()
     delete_key_requested = Signal(str)      # "openai" | "gemini"
@@ -74,8 +75,14 @@ class SettingsView(QWidget):
         self.open_talks.clicked.connect(self.talks_folder_requested)
         self.open_talks.hide()
         self.save_talks.toggled.connect(self.open_talks.setVisible)
-        self.save_talks.toggled.connect(self.resized)
         lay.addWidget(self.open_talks, 0, Qt.AlignmentFlag.AlignLeft)
+        self.export_talks = link_button(texts.EXPORT_TALKS, parent=self)
+        self.export_talks.setStyleSheet("padding-left: 28px;")
+        self.export_talks.clicked.connect(self.talks_export_requested)
+        self.export_talks.hide()
+        self.save_talks.toggled.connect(self.export_talks.setVisible)
+        self.save_talks.toggled.connect(self.resized)
+        lay.addWidget(self.export_talks, 0, Qt.AlignmentFlag.AlignLeft)
 
         # klucze
         self.keys = Fold(self)
