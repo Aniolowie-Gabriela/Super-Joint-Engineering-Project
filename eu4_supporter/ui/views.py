@@ -5,10 +5,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from eu4_supporter.config import tester_mode
 from eu4_supporter.contracts import MemoryEntry
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.keys import classify_key, clean_key
+from eu4_supporter.ui.rating import NoteBox
 from eu4_supporter.ui.widgets import CheckBox, KeyField, NoteRow, discard, label, link_button, outline_button, set_prop
 
 
@@ -52,6 +54,7 @@ class SettingsView(QWidget):
     save_talks_changed = Signal(bool)
     talks_folder_requested = Signal()
     talks_export_requested = Signal()
+    test_export_requested = Signal()
     key_entered = Signal(str, str)          # (klucz po clean_key, źródło)
     key_page_requested = Signal()
     openai_page_requested = Signal()
@@ -87,6 +90,15 @@ class SettingsView(QWidget):
         self.save_talks.toggled.connect(self.export_talks.setVisible)
         self.save_talks.toggled.connect(self.resized)
         lay.addWidget(self.export_talks, 0, Qt.AlignmentFlag.AlignLeft)
+        self.test_note: NoteBox | None = None
+        if tester_mode():
+            self.save_talks.hide()   # zapis i tak działa zawsze
+            lay.addWidget(label(texts.TEST_TITLE, wrap=True, parent=self))
+            self.test_note = NoteBox(texts.TEST_NOTE, self)
+            lay.addWidget(self.test_note)
+            self.test_export = outline_button(texts.TEST_EXPORT, self)
+            self.test_export.clicked.connect(self.test_export_requested)
+            lay.addWidget(self.test_export)
 
         # klucze
         self.keys = Fold(self)

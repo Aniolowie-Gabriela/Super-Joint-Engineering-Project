@@ -76,6 +76,7 @@ QPushButton#outline {{
     font-size: 14px; font-weight: 600; padding: 0 10px; min-height: 30px;
 }}
 QPushButton#outline:hover {{ border-color: {GOLD}; color: {GOLD_HOVER}; }}
+QPushButton#outline[chosen="true"] {{ background: {GOLD}; color: {ON_GOLD}; border-color: {GOLD}; }}
 QPushButton#outline:pressed {{ background: {BUBBLE}; }}
 
 QPushButton#stop {{
@@ -102,12 +103,14 @@ QPushButton#quick {{
 }}
 QPushButton#quick:hover {{ border-color: {GOLD}; color: {GOLD_HOVER}; }}
 
-QPlainTextEdit#ask, QLineEdit#keyField, QLineEdit#nameField {{
+QPlainTextEdit#ask, QPlainTextEdit#noteField, QLineEdit#keyField, QLineEdit#nameField {{
     background: {BUBBLE}; color: {TEXT}; border: 1px solid {DIVIDER}; border-radius: 3px;
     font-size: 15px; padding: 6px 8px; selection-background-color: {GOLD_PRESS};
 }}
 QLineEdit#keyField, QLineEdit#nameField {{ font-size: 14px; padding: 4px 8px; }}
-QPlainTextEdit#ask:focus, QLineEdit#keyField:focus, QLineEdit#nameField:focus {{ border-color: {FRAME}; }}
+QPushButton#link:disabled {{ color: {DIVIDER}; }}
+QPlainTextEdit#noteField {{ font-size: 14px; }}
+QPlainTextEdit#ask:focus, QPlainTextEdit#noteField:focus, QLineEdit#keyField:focus, QLineEdit#nameField:focus {{ border-color: {FRAME}; }}
 QPlainTextEdit#ask[flash="true"] {{ border: 2px solid {GOLD}; }}
 
 QCheckBox {{ spacing: 8px; font-size: 14px; min-height: 28px; }}

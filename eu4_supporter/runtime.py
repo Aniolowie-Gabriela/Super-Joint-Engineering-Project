@@ -24,6 +24,7 @@ from eu4_supporter.contracts import (
 from eu4_supporter.knowledge.store import KnowledgeBase
 from eu4_supporter.memory import CampaignMemory
 from eu4_supporter.reddit.tools import RedditTools
+from eu4_supporter import tester
 from eu4_supporter.talk_log import TalkLog
 
 if TYPE_CHECKING:
@@ -165,6 +166,7 @@ class SupporterRuntime:
         self._call(apply)
 
     def new_conversation(self) -> None:
+        tester.record("new_conversation")
         def reset() -> None:
             self._stop_turn()
             if self.agent:

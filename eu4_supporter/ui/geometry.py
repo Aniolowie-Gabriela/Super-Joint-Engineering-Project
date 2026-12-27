@@ -20,6 +20,9 @@ LINE_H = 32
 SCROLL_GAP = 8
 SCROLL_MAX = 360       # rozmowa ma zostawić widok na grę; dłuższa treść się przewija
 SCROLL_MIN = 160
+SIZES = ((MIN_WIDTH, 280), (WIDTH, SCROLL_MAX), (420, 480), (500, 620), (600, 780))
+"""Wielkości do wyboru przyciskami „−” i „+”: (szerokość, najwyższa rozmowa)."""
+SIZE = 1
 ROWS_ROOM = 280        # tyle miejsca zabiera zwojowi karta zgody z pięcioma zmianami
 FIX_H = 72
 KEY_H = 224
@@ -56,10 +59,11 @@ class Layout:
     fix: Rect            # karta naprawy (nad linią zmian)
     key: Rect            # karta klucza (dół na dole paska)
     on_game: bool
+    tall: int = SCROLL_MAX   # najwyższa rozmowa przy wybranej wielkości
 
     def scroll_limit(self, rows: int) -> int:
         """Maks. wysokość zwoju, gdy rzędy nad linią (karta zgody) zabierają mu ``rows`` pikseli."""
-        return max(SCROLL_MIN, min(self.room - rows, max(240, SCROLL_MAX - rows)))
+        return max(SCROLL_MIN, min(self.room - rows, max(240, self.tall - rows)))
 
     @property
     def scroll_max(self) -> int:
@@ -104,10 +108,11 @@ def position_of(x: int, y: int, area: tuple[int, int, int, int]) -> Position:
     return (min(1.0, max(0.0, (x - left) / free_w)), min(1.0, max(0.0, (y - top) / free_h)))
 
 
-def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool) -> Layout:
+def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, size: int = SIZE) -> Layout:
     """Układ wokół paska, który gracz sam przestawił."""
     left, top, right, bottom = area
-    width = max(MIN_WIDTH, min(WIDTH, right - left))
+    wide, tall = SIZES[size]
+    width = max(MIN_WIDTH, min(wide, right - left))
     pill_x = _between(left + round(position[0] * (right - left - PILL_W)), left, right - PILL_W)
     y = _between(top + LINE_H + round(position[1] * (bottom - top - LINE_H - BAR_H)), top + LINE_H, bottom - BAR_H)
     # szerokie okna rosną w stronę środka ekranu, więc pasek pod kursorem nie ucieka
@@ -120,11 +125,11 @@ def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool) 
     key_y = bar.bottom - KEY_H if above else line.y
     return Layout(width, x, top, bar, Rect(pill_x, y, PILL_W, BAR_H), line, line.y - SCROLL_GAP, above,
                   room_above if above else room_below,
-                  Rect(x, fix_y, width, FIX_H), Rect(x, key_y, width, KEY_H), on_game)
+                  Rect(x, fix_y, width, FIX_H), Rect(x, key_y, width, KEY_H), on_game, tall)
 
 
 def compute(client: tuple[int, int, int, int] | None, work_area: tuple[int, int, int, int],
-            game_scale: float = 1.0) -> Layout:
+            game_scale: float = 1.0, size: int = SIZE) -> Layout:
     """``client`` = (L, T, R, B) obszaru klienta okna EU4 w pikselach logicznych albo None (gry nie ma);
     ``work_area`` = (L, T, R, B) obszaru roboczego głównego monitora.
 
@@ -143,7 +148,8 @@ def compute(client: tuple[int, int, int, int] | None, work_area: tuple[int, int,
         band_top, band_bottom = top + NO_GAME_MARGIN, bottom - NO_GAME_MARGIN
         on_game = False
     band = band_right - band_left
-    width = WIDTH if band >= WIDTH + 20 else max(MIN_WIDTH, band - 20)
+    wide, tall = SIZES[size]
+    width = wide if band >= wide + 20 else max(MIN_WIDTH, band - 20)
     x = band_right - width
     bar = Rect(x, band_bottom - BAR_H, width, BAR_H)
     line = Rect(x, bar.y - LINE_H, width, LINE_H)
@@ -152,4 +158,4 @@ def compute(client: tuple[int, int, int, int] | None, work_area: tuple[int, int,
     key = Rect(x, bar.bottom - KEY_H, width, KEY_H)
     pill = Rect(band_right - PILL_W, bar.y, PILL_W, BAR_H)
     return Layout(width, x, band_top, bar, pill, line, scroll_bottom, True, scroll_bottom - band_top, fix, key,
-                  on_game)
+                  on_game, tall)

@@ -3,14 +3,25 @@
   #error Uruchom tools/build-installer.py z opcja --iscc.
 #endif
 
+; wersja dla testera instaluje sie obok zwyklej
+#ifdef Tester
+  #define Name "EU4 Supporter Test"
+  #define Id "{{0C5D7A64-8F1E-4B7C-A2D3-57E19B6F40C8}"
+  #define Out "EU4-Supporter-Test-Setup-x64"
+#else
+  #define Name "EU4 Supporter"
+  #define Id "{{6B0E1B52-2C0B-4E0B-9B53-9C6B0D6E3A41}"
+  #define Out "EU4-Supporter-Setup-x64"
+#endif
+
 [Setup]
-AppId={{6B0E1B52-2C0B-4E0B-9B53-9C6B0D6E3A41}
-AppName=EU4 Supporter
+AppId={#Id}
+AppName={#Name}
 AppVersion={#AppVersion}
-AppVerName=EU4 Supporter {#AppVersion}
+AppVerName={#Name} {#AppVersion}
 AppPublisher=Aniolowie-Gabriela
 AppPublisherURL=https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project
-DefaultDirName={localappdata}\Programs\EU4 Supporter
+DefaultDirName={localappdata}\Programs\{#Name}
 ; bez pytan: folder, grupa i ikona na pulpicie sa wybrane za gracza
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -21,7 +32,7 @@ MinVersion=10.0
 WizardStyle=modern
 SetupIconFile={#PayloadDir}\Supporter.ico
 UninstallDisplayIcon={app}\Supporter.ico
-OutputBaseFilename=EU4-Supporter-Setup-x64
+OutputBaseFilename={#Out}
 Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=yes
@@ -42,8 +53,8 @@ Type: filesandordirs; Name: "{app}\python"
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\EU4 Supporter"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m eu4_supporter"; WorkingDir: "{app}"; IconFilename: "{app}\Supporter.ico"
-Name: "{autodesktop}\EU4 Supporter"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m eu4_supporter"; WorkingDir: "{app}"; IconFilename: "{app}\Supporter.ico"
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m eu4_supporter"; WorkingDir: "{app}"; IconFilename: "{app}\Supporter.ico"
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m eu4_supporter"; WorkingDir: "{app}"; IconFilename: "{app}\Supporter.ico"
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "-m eu4_supporter"; WorkingDir: "{app}"; Description: "Uruchom Supportera"; Flags: nowait postinstall skipifsilent

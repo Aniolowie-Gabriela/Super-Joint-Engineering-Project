@@ -177,3 +177,19 @@ def test_every_text_fits_in_the_window(world, window, game, addon):
             assert part.width() >= part.minimumSizeHint().width()
     assert w.active.line.height() >= w.active.line.heightForWidth(w.active.line.width())
     assert w.height() < 520
+
+
+def test_a_rejected_key_is_not_saved_on_the_first_start(world, window):
+    class Checker:
+        def run(self, kind, key, then):
+            self.then = then
+
+    w = window()
+    w.key_checker = checker = Checker()
+    QApplication.clipboard().setText(CLAUDE)
+    assert w.note.text() == texts.KEY_CHECKING and credentials.load_api_key() is None
+    checker.then("rejected")
+    assert credentials.load_api_key() is None and w.active.hint.text() == texts.KEY_REJECTED.format(name="Claude")
+    w._take_key(CLAUDE, "main_key")
+    checker.then("ok")
+    assert credentials.load_api_key() == CLAUDE and w.active is w.rows[3]

@@ -16,8 +16,11 @@ from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, QStandard
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from eu4_supporter import talk_log
+from shiboken6 import isValid
+
+from eu4_supporter import talk_log, tester
 from eu4_supporter.community import credentials as community_credentials
+from eu4_supporter.config import tester_mode
 from eu4_supporter.consent import consent
 from eu4_supporter.contracts import (
     ActionDone, AgentControl, AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress,
@@ -33,6 +36,7 @@ from eu4_supporter.ui.ribbon import Ribbon
 from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS, ScrollWindow
 from eu4_supporter.ui.settings import UiSettings
 from eu4_supporter.ui.speech import Speaker
+from eu4_supporter.ui.rating import NoteBox
 from eu4_supporter.ui.turn import FINISHED, PENDING, QUEUED, RUNNING, UNSENT, TurnCard
 from eu4_supporter.ui.voice import VoiceInput
 from eu4_supporter.ui.widgets import discard, open_external, set_outlined
@@ -210,6 +214,7 @@ class MainWindow(QObject):
         self.foreground_ok = True
         self.awaiting_dispatch = False
         self.failed_for_key: TurnCard | None = None
+        self.key_checker = None   # KeyChecker z app.py; bez niego klucze zapisujemy bez pytania dostawcy
         # rdzeń wczytywany w tle: utworzony, ale jeszcze nie po ``start`` (zamknięcie musi go też zamknąć)
         self.loading_control: AgentControl | None = None
         self._pending_key: str | None = None        # klucz wklejony w czasie wczytywania (tylko w pamięci)
@@ -221,6 +226,7 @@ class MainWindow(QObject):
         self.voice_ready = False          # jest klucz OpenAI
         self.voice_state = ""             # "" | "listening" | "writing"
         self.voice_held_since = 0.0
+        self.note_box: NoteBox | None = None   # nagranie idzie do tej notatki, a nie do Supportera
         self.drag_from: dict[object, QPoint] = {}   # gdzie stały okna, gdy gracz złapał pasek; puste: nie ciągnie
         self.voice_window_ok = True       # na wierzchu gra albo my: F8 nie zabieramy innym programom
         self.game_hwnd = 0
@@ -318,6 +324,11 @@ class MainWindow(QObject):
         sv.save_talks_changed.connect(self._on_save_talks)
         sv.talks_folder_requested.connect(self._open_talks)
         sv.talks_export_requested.connect(self._export_talks)
+        self.scroll.size_clicked.connect(self._resize)
+        self._sync_size()
+        if sv.test_note is not None:
+            sv.test_export_requested.connect(self._export_test)
+            self._wire_note(sv.test_note, 0)
         sv.openai_page_requested.connect(lambda: open_external(OPENAI_PAGE))
         sv.key_entered.connect(lambda key, source: self._handle_key(key, source, "settings"))
         sv.key_page_requested.connect(lambda: self._open_link(texts.KEY_PAGE_URL))
@@ -454,7 +465,7 @@ class MainWindow(QObject):
                 full = e.answer_markdown.replace("\n\n", "\n")   # co dokładnie zmieniłem, a nie samo „Zrobione”
             else:
                 full = card.said or texts.shorten(card.verdict or card.answer, 400)
-            self._show_result("answer", card, LineMessage(texts.WHOLE_ANSWER, suffix=" ›", full=full))
+            self._show_result("answer", card, LineMessage(texts.RATE_ANSWER if tester_mode() else texts.WHOLE_ANSWER, suffix=" ›", full=full))
         if self.speaking and self.line.get("answer") is not None:
             self._show_speech()
         fetch = getattr(self.control, "search_suggestions", None)
@@ -513,6 +524,7 @@ class MainWindow(QObject):
         if card is self.current:
             self.current = None
         self.stopping = False
+        self._ask_for_rating(card)
         self.thinking_timer.stop()
         self.pending_stop_timer.stop()
         self.line.clear("progress")
@@ -1208,7 +1220,8 @@ class MainWindow(QObject):
         except Exception:  # noqa: BLE001
             return False
 
-    def _handle_key(self, key: str, source: str, where: str, sure: bool = False) -> None:
+    def _handle_key(self, key: str, source: str, where: str, sure: bool = False,
+                    checked: str | None = None) -> None:
         """Rozpoznaje klucz i zapisuje go. Klucza nigdy nie pokazujemy ani nie logujemy."""
         kind = classify_key(key)
         if where == "card":
@@ -1218,12 +1231,22 @@ class MainWindow(QObject):
                 self.scroll.show_hint(text, ms=8000, flash=error)
         else:
             show = self.scroll.settings_view.show_key_result
+        name = {"anthropic": "Claude", **community_credentials.LABELS}.get(kind, "")
+        if name and self.key_checker is not None and checked is None:
+            show(texts.KEY_CHECKING, False)
+            self._place()
+            self.key_checker.run(kind, key, lambda result: self._handle_key(key, source, where, sure, result))
+            return
+        if name and checked == "rejected":
+            show(texts.KEY_REJECTED.format(name=name), True)
+            self._place()
+            return
+        note = {"ok": texts.KEY_WORKS, "unknown": texts.KEY_UNCHECKED}.get(checked or "", "")
         if where != "card" and not sure and kind in ("anthropic", "openai", "gemini") and self._key_exists(kind):
-            if where == "field":
+            if where == "field" or checked and not self.scroll.settings_view.isVisible():
                 self.open_settings("keys")
-            name = "Claude" if kind == "anthropic" else community_credentials.LABELS[kind]
             self.scroll.settings_view.ask_replace_key(
-                name, lambda: self._handle_key(key, source, "settings", sure=True))
+                name, lambda: self._handle_key(key, source, "settings", sure=True, checked=checked or "sure"))
             self._place()
             return
         if kind in ("empty", "unknown"):
@@ -1249,9 +1272,9 @@ class MainWindow(QObject):
                 self.key.stop_watching()
                 self._apply_visibility()
                 self.open_scroll(CONVERSATION, focus=True)
-                self.scroll.show_hint(texts.KEY_SAVED_START, ms=8000)
+                self.scroll.show_hint(texts.KEY_SAVED_START + (note if checked == "unknown" else ""), ms=8000)
             else:
-                show(texts.MAIN_KEY_SAVED_MSG, False)
+                show(texts.MAIN_KEY_SAVED_MSG + note, False)
                 self._refresh_key_status(main_saved=True)
                 card = self.failed_for_key
                 self.turn_failed = False
@@ -1263,7 +1286,6 @@ class MainWindow(QObject):
                                                          on_link=lambda c=card: self.resend(c)),
                                   timeout_ms=15000)
         else:   # openai / gemini
-            name = community_credentials.LABELS[kind]
             try:
                 community_credentials.save_key(kind, key)
             except Exception:  # noqa: BLE001 - keyring niedostępny
@@ -1274,7 +1296,7 @@ class MainWindow(QObject):
             if where == "card":
                 show(texts.KEY_COMMUNITY_ON_START, False)
             else:
-                show(texts.OPENAI_KEY_SAVED if kind == "openai" else texts.COMMUNITY_KEY_SAVED.format(name=name), False)
+                show((texts.OPENAI_KEY_SAVED if kind == "openai" else texts.COMMUNITY_KEY_SAVED.format(name=name)) + note, False)
                 self._refresh_key_status()
         self._place()
 
@@ -1314,6 +1336,40 @@ class MainWindow(QObject):
         folder = talk_log.folder()
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _wire_note(self, box: NoteBox, turn_id: int) -> None:
+        box.changed.connect(lambda text: box.show_saved(tester.record("note", turn_id, value=text)))
+        box.dictate_requested.connect(self.dictate_note)
+        box.record_button.setVisible(self.voice_ready)
+
+    def _ask_for_rating(self, card: TurnCard) -> None:
+        if not tester_mode() or card.turn_id is None or card.rating is not None:
+            return
+        row = card.ask_for_rating()
+        row.rated.connect(lambda score: row.show_score(score, tester.record("score", card.turn_id, value=score)))
+        self._wire_note(row.note, card.turn_id)
+
+    def dictate_note(self, box: NoteBox) -> None:
+        """Głos do notatki zamiast do Supportera. Drugi klik kończy nagranie."""
+        self.talk()
+        if self.voice_state == "listening":
+            self.note_box = box
+            self._show_listening(texts.NOTE_LISTENING)
+
+    def _export_test(self) -> None:
+        self.scroll.settings_view.test_note.save()
+        for card in self.scroll.cards:
+            if card.rating is not None:
+                card.rating.note.save()
+        desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
+        try:
+            packed = tester.export(Path(desktop))
+            text = texts.NO_TALKS if packed is None else \
+                texts.TEST_EXPORTED + (texts.TEST_UNRATED.format(n=packed[1]) if packed[1] else "")
+        except OSError:
+            log.exception("Nie można spakować testu")
+            text = texts.TALKS_EXPORT_FAILED
+        self.line.set("confirm", LineMessage(text), timeout_ms=15_000)
 
     def _export_talks(self) -> None:
         desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
@@ -1489,12 +1545,24 @@ class MainWindow(QObject):
     def _compute_layout(self) -> geometry.Layout:
         client, settings = self._game_client_logical(), self.ui_settings
         if settings.bar_position is None:
-            return geometry.compute(client, self._work_area(), 1.0 / self._game_dpr())
+            return geometry.compute(client, self._work_area(), 1.0 / self._game_dpr(), settings.size)
         area = client or self._work_area()
         for screen in QGuiApplication.screens():
             if settings.bar_screen and screen.name() == settings.bar_screen:   # odłączony monitor: jak bez niego
                 area = _corners(screen.availableGeometry())
-        return geometry.dragged(area, settings.bar_position, client is not None)
+        return geometry.dragged(area, settings.bar_position, client is not None, settings.size)
+
+    def _resize(self, step: int) -> None:
+        self.ui_settings.size = max(0, min(self.ui_settings.size + step, len(geometry.SIZES) - 1))
+        self._sync_size()
+        self._save_ui_settings()
+        self._place()
+        self.scroll.request_fit()
+
+    def _sync_size(self) -> None:
+        self.scroll.set_compact(self.ui_settings.size == 0)
+        self.scroll.smaller.setEnabled(self.ui_settings.size > 0)
+        self.scroll.bigger.setEnabled(self.ui_settings.size < len(geometry.SIZES) - 1)
 
     def _on_drag_started(self) -> None:
         self.drag_from = {w: w.pos() for w in (self.ribbon, self.scroll, self.fix) if w.isVisible()}
@@ -1685,6 +1753,9 @@ class MainWindow(QObject):
             ask.set_hint(texts.ASK_HINT_VOICE_ONLY if self.hotkey_voice_taken else texts.ASK_HINT_VOICE)
         else:
             ask.set_hint("" if self.hotkey_ask_taken else texts.ASK_HINT)
+        for box in (self.scroll.settings_view.test_note, *(c.rating.note for c in self.scroll.cards if c.rating)):
+            if box is not None:
+                box.record_button.setVisible(voice)
         self.scroll.field.setPlaceholderText(texts.INPUT_PLACEHOLDER_VOICE if voice else texts.INPUT_PLACEHOLDER)
 
     def talk(self) -> None:
@@ -1747,7 +1818,7 @@ class MainWindow(QObject):
 
     def _voice_over(self) -> None:
         self.voice_timer.stop()
-        self.voice_state = ""
+        self.voice_state, self.note_box = "", None
         self.ribbon.ask.set_listening(False)
         self.line.clear("voice")
         self._sync_seal()
@@ -1755,7 +1826,12 @@ class MainWindow(QObject):
 
     def _on_voice_heard(self, text: str) -> None:
         """Pytanie idzie od razu, a „Popraw” cofa je do pola. Zaczętego tekstu nie wysyłamy za gracza."""
+        box = self.note_box
         self._voice_over()
+        if box is not None:
+            if isValid(box):   # kartę mogło już zdjąć z długiej rozmowy
+                box.add(text)
+            return
         draft = self.scroll.field.toPlainText().rstrip()
         if draft:
             self._to_field(f"{draft} {text}")

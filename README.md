@@ -8,13 +8,15 @@ Pamięta to, co sam postanowisz w danej kampanii („nie chcę kolonii”), osob
 
 ## Instalacja (Windows 10 i 11)
 
-1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.3/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
+1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.4/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
 2. Supporter włączy się sam i pokaże, czego mu brakuje: gra EU4 1.37.5, dodatek [Anvil](https://anvil.happydwarf.dev/docs/install/) z wtyczką Tongs, klucz Claude, klucz OpenAI (głos i rady graczy, można pominąć). Klucz wystarczy skopiować ze strony, Supporter wklei go sam.
 3. Włącz EU4, wczytaj kampanię, kliknij **Zapytaj** (albo stuknij **F8**) i mów. Supporter sam pozna, że skończyłeś, i odpowie na głos. Pisanie: klik w **S**.
 
 Odpowiedź kosztuje ok. 5 centów na koncie Claude. Klucze leżą w Menedżerze poświadczeń Windows, a ustawienia i pamięć kampanii w `%LOCALAPPDATA%\EU4 Supporter`; odinstalowanie programu ich nie usuwa.
 
 Chcesz pomóc w ulepszaniu rad? W Ustawieniach włącz „Zapisuj rozmowy na tym komputerze”, a po grze kliknij „Spakuj rozmowy do wysłania”: na pulpicie powstanie jeden plik ZIP. Supporter sam niczego nie wysyła.
+
+Wersja dla testera (`EU4-Supporter-Test-Setup-x64.exe` w wydaniu) instaluje się obok zwykłej. Pod każdą odpowiedzią ma ocenę 1–5 i notatkę, a w Ustawieniach „Spakuj test do wysłania”. Buduje ją `tools/build-installer.py --tester`.
 
 Pasek złapiesz myszą i przeciągniesz, gdzie chcesz, także na drugi monitor. Mowa idzie przez OpenAI (`gpt-transcribe`, `gpt-realtime-2.1-mini`): razem ok. 0,3 centa za pytanie z odpowiedzią.
 
@@ -32,7 +34,7 @@ Kod: folder `eu4_supporter`. Rady graczy (klucz OpenAI albo Gemini): [docs/commu
 
 # Luna do Europa Universalis IV
 
-**[Pobierz Lunę 2.0 preview 3 dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.3/Luna-EU4-Windows-x64.zip)**. Rozpakuj cały ZIP i uruchom `Atlas-Polska.exe`. Do odczytu mapy na żywo potrzebujesz EU4 1.37.5 z Anvil i Tongs. Instrukcja drużyny prowadzi od instalacji do pierwszego pytania i pokazuje, gdzie zmienić poszczególne części aplikacji. [Luna dla drużyny](docs/luna-dla-zespolu.md)
+**[Pobierz Lunę 2.0 preview 3 dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.4/Luna-EU4-Windows-x64.zip)**. Rozpakuj cały ZIP i uruchom `Atlas-Polska.exe`. Do odczytu mapy na żywo potrzebujesz EU4 1.37.5 z Anvil i Tongs. Instrukcja drużyny prowadzi od instalacji do pierwszego pytania i pokazuje, gdzie zmienić poszczególne części aplikacji. [Luna dla drużyny](docs/luna-dla-zespolu.md)
 
 Uruchom `Atlas-Polska.exe`. Możesz od razu zapytać o kampanię albo wybrać jedno z przykładowych pytań. W zakładce **Połączenie z OpenAI** wklej klucz i wybierz **Zapisz i włącz**. Jeden klucz obsługuje odpowiedzi online, dyktowanie i czytanie na głos. Na pasku w grze **Napisz** otwiera pole tekstowe, a **Nagraj pytanie** uruchamia mikrofon. Przy wyłączonym mikrofonie pasek pokazuje **Napisz do Luny** i **Ustaw mikrofon**.
 
@@ -62,7 +64,7 @@ Próby lokalne korzystają z danych testowych. `dotnet run --project tests/atlas
 
 Pierwsze opublikowane demo głosowego doradcy dla Windows x64 dotyczyło kampanii Polską. Przytrzymaj **F8**, powiedz **„Co teraz?”** i puść klawisz. Luna ogląda okno EU4. Gdy rozpozna skarbiec, Atlas otacza go ramką i czyta krótką wskazówkę po polsku.
 
-1. [Pobierz Atlas-Polska.exe dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.3/Atlas-Polska.exe). Uruchom aplikację, wpisz swój klucz API OpenAI i kliknij **Włącz doradcę**. Aplikacja może też pobrać klucz ze zmiennej `OPENAI_API_KEY`.
+1. [Pobierz Atlas-Polska.exe dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.4/Atlas-Polska.exe). Uruchom aplikację, wpisz swój klucz API OpenAI i kliknij **Włącz doradcę**. Aplikacja może też pobrać klucz ze zmiennej `OPENAI_API_KEY`.
 2. Uruchom EU4 w trybie okienkowym bez ramek, wybierz Polskę i wejdź na mapę kampanii. Pozostaw Atlas w tle.
 3. Przytrzymaj **F8** na czas pytania. Po odpowiedzi Luny usłyszysz wskazówkę. Jeśli wskazane miejsce jest nadal widoczne, Atlas pokaże też ramkę. Ostatnie pytanie i odpowiedź odczytasz w oknie Atlasu.
 

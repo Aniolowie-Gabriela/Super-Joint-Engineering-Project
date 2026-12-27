@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from eu4_supporter.contracts import JournalEntry, Source
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.suggestions import SuggestionsView
+from eu4_supporter.ui.rating import RateRow
 from eu4_supporter.ui.widgets import (
     discard, AutoHeightBrowser, NoteRow, label, link_button, open_external, outline_button,
 )
@@ -263,6 +264,7 @@ class TurnCard(QWidget):
         gl.addWidget(self.suggestions)
         self.google_box.hide()
         lay.addWidget(self.google_box)
+        self.rating: RateRow | None = None    # tylko w wersji dla testera, po zakończonej odpowiedzi
         lay.addWidget(self.meta)
         lay.addWidget(self.name_row)
 
@@ -404,6 +406,13 @@ class TurnCard(QWidget):
     def set_suggestions(self, html: list[str]) -> None:
         self.suggestions.set_html(html)
         self.google_box.setVisible(bool(self.suggestions.html))
+
+    def ask_for_rating(self) -> "RateRow":
+        if self.rating is None:
+            self.rating = RateRow(self)
+            self.layout().insertWidget(self.layout().indexOf(self.meta), self.rating)
+            self.resized.emit()
+        return self.rating
 
     # ------------------------------------------------------------------ wnętrze
 

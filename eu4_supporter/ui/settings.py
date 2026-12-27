@@ -8,17 +8,19 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eu4_supporter.config import data_dir, replace_file
+from eu4_supporter.config import data_dir, replace_file, tester_mode
+from eu4_supporter.ui import geometry
 
 log = logging.getLogger("eu4_supporter.ui.settings")
 
 MOUSE_LOCK_KEY = "mouse_lock"      # = input_guard.SETTING_KEY (sprawdza test)
 LEGACY_MOUSE_LOCK_KEY = "lock_mouse"   # pierwsza wersja UI zapisywała pod tą nazwą
 READ_ALOUD_KEY = "read_aloud"
+SIZE_KEY = "size"
 SAVE_TALKS_KEY = "save_talks"      # = talk_log.SETTING_KEY (sprawdza test)
 BAR_KEY = "bar"                    # {"screen": nazwa monitora albo "", "x": 0..1, "y": 0..1}
 
@@ -34,12 +36,18 @@ def _read(path: Path) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def default_size() -> int:
+    """Tester dostaje większe okno, bo pod odpowiedzią ma jeszcze ocenę i notatkę."""
+    return geometry.SIZE + 1 if tester_mode() else geometry.SIZE
+
+
 @dataclass
 class UiSettings:
     lock_mouse: bool = True
     read_aloud: bool = True
     save_talks: bool = False
     bar_position: tuple[float, float] | None = None   # None: pasek w domyślnym miejscu nad minimapą
+    size: int = field(default_factory=lambda: default_size())                         # która z geometry.SIZES
     bar_screen: str = ""                              # "" = okno gry (albo główny monitor, gdy gry nie ma)
 
     @staticmethod
@@ -61,6 +69,8 @@ class UiSettings:
         if isinstance(raw.get(READ_ALOUD_KEY), bool):
             settings.read_aloud = raw[READ_ALOUD_KEY]
         settings.save_talks = raw.get(SAVE_TALKS_KEY) is True
+        if type(raw.get(SIZE_KEY)) is int and 0 <= raw[SIZE_KEY] < len(geometry.SIZES):
+            settings.size = raw[SIZE_KEY]
         bar = raw.get(BAR_KEY)
         if isinstance(bar, dict):
             x, y = bar.get("x"), bar.get("y")
@@ -78,6 +88,9 @@ class UiSettings:
         data[MOUSE_LOCK_KEY] = self.lock_mouse
         data[READ_ALOUD_KEY] = self.read_aloud
         data[SAVE_TALKS_KEY] = self.save_talks
+        data.pop(SIZE_KEY, None)
+        if self.size != default_size():
+            data[SIZE_KEY] = self.size
         if self.bar_position is None:
             data.pop(BAR_KEY, None)
         else:

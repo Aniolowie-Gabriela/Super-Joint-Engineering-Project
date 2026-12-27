@@ -185,7 +185,7 @@ def write_icon(path: Path) -> None:
     del app
 
 
-def build(target: Path) -> None:
+def build(target: Path, tester: bool = False) -> None:
     if target.exists():
         if not (target / "app" / "eu4_supporter").is_dir():
             raise SystemExit(f"{target} istnieje i nie wygląda na poprzednią paczkę. Usuń go samodzielnie.")
@@ -193,6 +193,8 @@ def build(target: Path) -> None:
     copy_python(target / "python")
     listing = copy_packages(target / "python" / "Lib" / "site-packages")
     copy_app(target / "app")
+    if tester:
+        (target / "app" / "eu4_supporter" / "tester.txt").write_text("Wersja dla testera.\n", encoding="utf-8")
     write_icon(target / "Supporter.ico")
     (target / "LICENCJE.txt").write_text(
         "EU4 Supporter korzysta z tych bibliotek. Pełne teksty licencji: python/LICENSE.txt i foldery *.dist-info\n"
@@ -267,18 +269,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--iscc", type=Path, help="ISCC.exe z Inno Setup 6: zbuduj od razu instalator")
     parser.add_argument("--only-installer", action="store_true", help="użyj folderu złożonego wcześniej")
+    parser.add_argument("--tester", action="store_true", help="wersja dla testera: oceny, notatki i pełny zapis")
     args = parser.parse_args()
+    target = OUTPUTS / "EU4-Supporter-Test" if args.tester else TARGET
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     if not args.only_installer:
-        build(TARGET)
-    check(TARGET)
-    size = sum(f.stat().st_size for f in TARGET.rglob("*") if f.is_file())
-    print(f"{TARGET}: {size / 1e6:.0f} MB, {sum(1 for f in TARGET.rglob('*') if f.is_file())} plików")
+        build(target, args.tester)
+    if (target / "app" / "eu4_supporter" / "tester.txt").is_file() != args.tester:
+        raise SystemExit(f"{target}: znacznik wersji dla testera nie zgadza się z opcją --tester.")
+    check(target)
+    size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+    print(f"{target}: {size / 1e6:.0f} MB, {sum(1 for f in target.rglob('*') if f.is_file())} plików")
     if args.iscc:
         sys.path.insert(0, str(ROOT))
         from eu4_supporter import __version__
-        subprocess.run([args.iscc, "/Qp", f"/DAppVersion={__version__}", f"/DPayloadDir={TARGET}", f"/O{OUTPUTS}",
+        subprocess.run([args.iscc, "/Qp", f"/DAppVersion={__version__}", f"/DPayloadDir={target}", f"/O{OUTPUTS}",
+                        *(["/DTester"] if args.tester else []),
                         ROOT / "tools" / "EU4-Supporter.iss"], check=True)
 
 

@@ -40,6 +40,11 @@ MAX_AGENT_STEPS = 40
 """Ile razy w jednej odpowiedzi Supporter może sięgnąć po narzędzia."""
 
 
+def tester_mode() -> bool:
+    """Wersja dla testera: osobne dane, oceny odpowiedzi i pełny zapis. Znacznik dokłada ``build-installer.py --tester``."""
+    return os.environ.get("SUPPORTER_TESTER") == "1" or Path(__file__).with_name("tester.txt").is_file()
+
+
 def data_dir() -> Path:
     """Folder danych Supportera: %LOCALAPPDATA%\\EU4 Supporter (albo SUPPORTER_DATA_DIR)."""
     override = os.environ.get("SUPPORTER_DATA_DIR")
@@ -47,7 +52,7 @@ def data_dir() -> Path:
         root = Path(override)
     else:
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        root = Path(base) / "EU4 Supporter"
+        root = Path(base) / ("EU4 Supporter Test" if tester_mode() else "EU4 Supporter")
     root.mkdir(parents=True, exist_ok=True)
     return root
 

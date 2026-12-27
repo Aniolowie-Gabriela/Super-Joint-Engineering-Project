@@ -714,3 +714,44 @@ def test_a_named_key_is_never_taken_for_another_service():
     assert classify_key(clean_key("OPENAI_API_KEY=sk-proj-" + "a" * 40)) == "openai"
     assert classify_key(clean_key('export ANTHROPIC_API_KEY="sk-ant-' + "a" * 60 + '"')) == "anthropic"
     assert classify_key("cokolwiek-sk-" + "a" * 40) == "unknown"
+
+
+class Checker:
+    """Sprawdzanie klucza, które kończy się wtedy, gdy powie test."""
+
+    def __init__(self) -> None:
+        self.then = None
+
+    def run(self, kind, key, then) -> None:
+        self.kind, self.then = kind, then
+
+
+def test_a_rejected_key_never_replaces_the_old_one(win, fake_keyring):
+    old, new = "sk-proj-" + "a" * 60, "sk-proj-" + "b" * 60
+    fake_keyring.store[("EU4 Supporter", "openai")] = old
+    win.key_checker = checker = Checker()
+    win.open_settings(section="keys")
+    sv = win.scroll.settings_view
+    win._handle_key(new, "paste", "settings")
+    assert checker.kind == "openai" and sv.key_result.text() == texts.KEY_CHECKING
+    checker.then("rejected")
+    assert sv.key_result.text() == texts.KEY_REJECTED.format(name="OpenAI") and sv.key_question.isHidden()
+    assert fake_keyring.store[("EU4 Supporter", "openai")] == old
+    win._handle_key(new, "paste", "settings")
+    checker.then("ok")
+    assert not sv.key_question.isHidden()
+    checker.then = None
+    sv.replace_key.click()   # sprawdzony już klucz nie idzie drugi raz do dostawcy
+    assert checker.then is None and fake_keyring.store[("EU4 Supporter", "openai")] == new
+    assert sv.key_result.text() == texts.OPENAI_KEY_SAVED + texts.KEY_WORKS
+
+
+def test_without_internet_the_key_is_saved_with_a_note(win, control):
+    win.key_checker = checker = Checker()
+    win.status_code = "no_key"
+    win.open_settings(section="keys")
+    win._handle_key(ANTHROPIC, "paste", "settings")
+    assert ("save_api_key", ANTHROPIC) not in control.calls
+    checker.then("unknown")
+    assert ("save_api_key", ANTHROPIC) in control.calls
+    assert win.scroll.settings_view.key_result.text() == texts.MAIN_KEY_SAVED_MSG + texts.KEY_UNCHECKED

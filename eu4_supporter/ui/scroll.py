@@ -78,6 +78,7 @@ class ScrollWindow(OverlayWindow):
     quick_clicked = Signal(object)        # QuickAction
     escaped = Signal()
     height_wanted = Signal(int)
+    size_clicked = Signal(int)            # -1 albo 1
 
     def __init__(self) -> None:
         super().__init__(accept_focus=True)
@@ -100,6 +101,14 @@ class ScrollWindow(OverlayWindow):
         self.title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.title.setContentsMargins(0, 0, 6, 0)   # równo z „Ustawienia” w nagłówku rozmowy
         hl.addWidget(self.title, 1)
+        self.smaller = link_button("−", texts.SMALLER, parent=header)
+        self.bigger = link_button("+", texts.BIGGER, parent=header)
+        for button, step, name in ((self.smaller, -1, texts.SMALLER), (self.bigger, 1, texts.BIGGER)):
+            button.setStyleSheet("font-size: 20px; padding: 0; min-width: 0;")
+            button.setFixedSize(30, 32)
+            button.setAccessibleName(name)
+            button.clicked.connect(lambda _=False, s=step: self.size_clicked.emit(s))
+            hl.addWidget(button)
         self.settings_link = link_button(texts.SETTINGS, parent=header)
         self.settings_link.clicked.connect(self.settings_clicked)
         hl.addWidget(self.settings_link)
@@ -127,6 +136,7 @@ class ScrollWindow(OverlayWindow):
         # szybkie akcje
         self.quick_bar = QWidget(self)
         self.quick_flow = FlowLayout(self.quick_bar, spacing=6)
+        self.compact = False            # najmniejsze okno: przyciski zabrałyby pół odpowiedzi
         self.quick_allowed = True       # False: widać kartę zgody i miejsce należy się odpowiedzi
         outer.addWidget(self.quick_bar)
 
@@ -179,7 +189,8 @@ class ScrollWindow(OverlayWindow):
         self.stack.setCurrentWidget(self.conversation if conv else self.settings)
         self.left_link.setText(texts.NEW_CONVERSATION if conv else texts.BACK)
         self.title.setText("" if conv else texts.SETTINGS_TITLE)
-        self.settings_link.setVisible(conv)
+        for button in (self.settings_link, self.smaller, self.bigger):
+            button.setVisible(conv)
         self._sync_quick_bar()
         self.footer.setVisible(conv)
         if view == SETTINGS:
@@ -247,8 +258,13 @@ class ScrollWindow(OverlayWindow):
             self.quick_allowed = allowed
             self._sync_quick_bar()
 
+    def set_compact(self, compact: bool) -> None:
+        self.compact = compact
+        self._sync_quick_bar()
+
     def _sync_quick_bar(self) -> None:
-        self.quick_bar.setVisible(self.view == CONVERSATION and self.quick_allowed and self.quick_flow.count() > 0)
+        self.quick_bar.setVisible(self.view == CONVERSATION and self.quick_allowed and not self.compact
+                                  and self.quick_flow.count() > 0)
 
     # ------------------------------------------------------------------ stopka
 

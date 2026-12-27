@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from keyring.errors import PasswordDeleteError
 
@@ -43,3 +45,12 @@ def isolated_data_dir(monkeypatch, tmp_path) -> None:
     """Żaden test nie pisze do prawdziwego folderu danych gracza (%LOCALAPPDATA%) (liczniki, notatki, dziennik).
     Test, który sam ustawia SUPPORTER_DATA_DIR, nadpisuje tę wartość."""
     monkeypatch.setenv("SUPPORTER_DATA_DIR", str(tmp_path / "supporter-data"))
+
+
+@pytest.fixture(autouse=True)
+def _empty_clipboard():
+    """Karta klucza sama bierze klucz ze schowka, więc jeden test nie może go zostawić następnemu."""
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets is not None and widgets.QApplication.instance() is not None:
+        widgets.QApplication.clipboard().clear()

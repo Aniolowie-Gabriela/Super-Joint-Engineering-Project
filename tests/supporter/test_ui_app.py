@@ -86,7 +86,7 @@ def test_the_bar_appears_after_the_first_start_window(qapp, monkeypatch, ready):
     monkeypatch.setattr("eu4_supporter.config.setup_logging", lambda: None)
     monkeypatch.setattr(setup_check, "use_saved_game_dir", lambda: None)
     monkeypatch.setattr(setup_check, "check", lambda: state)
-    monkeypatch.setattr(welcome.Welcome.__init__, "__defaults__", (lambda: state,))
+    monkeypatch.setattr(welcome.Welcome.__init__, "__defaults__", (lambda: state, None))
     monkeypatch.setattr(main_window, "MainWindow", Window)
     monkeypatch.setattr(app_mod, "load_core_in_background", lambda window: QTimer.singleShot(0, qapp.quit))
     seen = []

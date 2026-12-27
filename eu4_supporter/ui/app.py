@@ -106,7 +106,8 @@ def welcome_window():
         if setup_check.check().ready:
             return None
         from eu4_supporter.ui.welcome import Welcome
-        return Welcome()
+        from eu4_supporter.ui.key_checker import KeyChecker
+        return Welcome(key_checker=KeyChecker())
     except Exception:  # noqa: BLE001 - brakujące rzeczy pokażą też karty na pasku
         log.exception("Nie można sprawdzić, czego brakuje")
         return None
@@ -177,19 +178,23 @@ def load_core_in_background(window) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    from eu4_supporter.config import setup_logging
+    from eu4_supporter.config import setup_logging, tester_mode
     try:
         setup_logging()
     except OSError:
         logging.basicConfig(level=logging.INFO)
 
-    name = INSTANCE_NAME + ("-demo" if args.demo else "")
+    names = [INSTANCE_NAME, INSTANCE_NAME + "Test"]
+    name, other = reversed(names) if tester_mode() else names
+    name += "-demo" if args.demo else ""
     if args.quit:
         QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
         return 0 if quit_running(name) else 1
     app = create_app()
     if _already_running(name):
         return 0
+    if not args.demo:
+        quit_running(other, 3.0)   # zwykła wersja i wersja dla testera biorą te same skróty i tę samą grę
 
     def begin() -> None:
         nonlocal window, show
@@ -204,7 +209,9 @@ def main(argv: list[str] | None = None) -> int:
             control.sink = window.sink
             start_core = control.start
         else:
+            from eu4_supporter.ui.key_checker import KeyChecker
             window = MainWindow(None, voice=VoiceInput(), speaker=Speaker())
+            window.key_checker = KeyChecker()
             start_core = lambda: load_core_in_background(window)   # noqa: E731
         show = window.show_overlay
         window.quit_requested.connect(app.quit)

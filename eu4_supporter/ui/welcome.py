@@ -163,11 +163,12 @@ class Welcome(QWidget):
 
     finished = Signal()
 
-    def __init__(self, check: Callable[[], SetupState] = setup_check.check) -> None:
+    def __init__(self, check: Callable[[], SetupState] = setup_check.check, key_checker=None) -> None:
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowMinimizeButtonHint)
         from eu4_supporter.ui.main_window import seal_icon
         self._check = check
+        self.key_checker = key_checker
         self.state = check()
         self.voice_skipped = False
         self._closed = False
@@ -301,6 +302,22 @@ class Welcome(QWidget):
             self._save(kind, key)
 
     def _save(self, kind: str, key: str) -> None:
+        if self.key_checker is None:
+            self._store(kind, key)
+            return
+        self._say(texts.KEY_CHECKING)
+        self.key_checker.run(kind, key, lambda result: self._checked(kind, key, result))
+
+    def _checked(self, kind: str, key: str, result: str) -> None:
+        if self._closed:
+            return
+        if result == "rejected":
+            self._say("")
+            self._hint(texts.KEY_REJECTED.format(name="Claude" if kind == "anthropic" else "OpenAI"))
+            return
+        self._store(kind, key, texts.KEY_WORKS if result == "ok" else texts.KEY_UNCHECKED)
+
+    def _store(self, kind: str, key: str, note: str = "") -> None:
         try:
             if kind == "anthropic":
                 credentials.save_api_key(key)
@@ -310,7 +327,7 @@ class Welcome(QWidget):
             log.error("Nie można zapisać klucza w Menedżerze poświadczeń")
             self._hint(texts.KEY_STORE_FAILED)
             return
-        self._say(KEY_SAVED)
+        self._say(KEY_SAVED + ("." + note if note else ""))
         self.refresh()
 
     # ------------------------------------------------------------------ okno

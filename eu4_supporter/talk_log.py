@@ -18,7 +18,8 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from eu4_supporter import __version__
-from eu4_supporter.config import data_dir
+from eu4_supporter import tester
+from eu4_supporter.config import data_dir, tester_mode
 from eu4_supporter.contracts import (
     GameStatus, Spoken, SupporterEvent, ToolOutcome, ToolUse, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
 )
@@ -56,7 +57,9 @@ def export(target: Path, now: datetime | None = None) -> Path | None:
 
 
 def enabled() -> bool:
-    """Brak klucza albo zepsuty plik znaczy: nie zapisuj."""
+    """Brak klucza albo zepsuty plik znaczy: nie zapisuj. W wersji dla testera zapis działa zawsze."""
+    if tester_mode():
+        return True
     try:
         return json.loads((data_dir() / "ui.json").read_text(encoding="utf-8-sig")).get(SETTING_KEY) is True
     except (OSError, ValueError, AttributeError):
@@ -72,6 +75,7 @@ class _Talk:
     reads: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     spoken: str = ""
+    full: list[dict] = field(default_factory=list)   # odczyty bez ucinania, tylko dla testera
 
 
 class TalkLog:
@@ -101,6 +105,9 @@ class TalkLog:
             return
         text = "\n".join(str(b.get("text", "")) if b.get("type") == "text" else "(obraz)"
                          for b in outcome.content).strip()
+        if tester_mode():
+            talk.full.append({"tool": use.name, "input": use.input, "seconds": round(seconds, 1),
+                              "error": outcome.is_error, "text": text})
         if len(text) > MAX_RESULT:
             text = f"{text[:MAX_RESULT]}\n(ucięte, razem {len(text)} znaków)"
         head = f"{use.name} {json.dumps(use.input, ensure_ascii=False, default=str)}"
@@ -125,5 +132,9 @@ class TalkLog:
         text = (f"## {title}\n\nPYTANIE: {talk.question}\n\nPOWIEDZIAŁ: {talk.spoken or 'nic'}\n\n"
                 f"ODPOWIEDŹ:\n{answer}\n\n{notes}ODCZYTY ({len(talk.reads)}):\n{reads}\n\n\n")
         folder().mkdir(parents=True, exist_ok=True)
+        tester.record("turn", end.turn_id, asked=talk.at.isoformat(timespec="seconds"), game=talk.game,
+                      question=talk.question, spoken=talk.spoken, answer=answer, result=type(end).__name__,
+                      seconds=round(time.monotonic() - talk.began), prompt=self.version, notes=talk.notes,
+                      sources=[s.url for s in getattr(end, "sources", ())], reads=talk.full)
         with (folder() / f"{talk.at:%Y-%m-%d}.md").open("a", encoding="utf-8") as file:
             file.write(KEYS.sub("[klucz]", text))
