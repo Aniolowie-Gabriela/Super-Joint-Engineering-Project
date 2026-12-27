@@ -1,22 +1,23 @@
-"""Zwój: rozmowa, „Zmiany w grze” i „Ustawienia” w jednym oknie (docs/ux-spec.md, p. 2)."""
+"""Zwój: rozmowa i „Ustawienia” w jednym oknie (docs/ux-spec.md, p. 2)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.turn import TurnCard
-from eu4_supporter.ui.views import JournalView, SettingsView
+from eu4_supporter.ui.views import SettingsView
 from eu4_supporter.ui.widgets import (
     discard,
     AskField, Divider, FlowLayout, OverlayWindow, label, link_button, set_prop,
 )
 
-CONVERSATION, JOURNAL, SETTINGS = "conversation", "journal", "settings"
+CONVERSATION, SETTINGS = "conversation", "settings"
 HEADER_H = 36
 MAX_TURNS = 50
 
@@ -32,10 +33,11 @@ class ScrollPage(QScrollArea):
         self.inner = inner
         self.setWidget(inner)
         self.setMinimumHeight(24)   # inaczej minimumSizeHint (~62 px) rozpycha okno w dół
-        self._stick = True          # przyklejony do dołu, dopóki gracz sam nie przewinie w górę
+        self._first: QWidget | None = None   # co trzymamy na górze strony, dopóki gracz sam nie przewinie
+        self._holding = False
         bar = self.verticalScrollBar()
-        bar.valueChanged.connect(lambda v: setattr(self, "_stick", v >= bar.maximum() - 4))
-        bar.rangeChanged.connect(lambda _lo, hi: bar.setValue(hi) if self._stick else None)
+        bar.valueChanged.connect(self._scrolled)
+        bar.rangeChanged.connect(self._hold)
 
     def content_height(self, width: int) -> int:
         lay = self.inner.layout()
@@ -43,21 +45,34 @@ class ScrollPage(QScrollArea):
             return lay.totalHeightForWidth(width)
         return self.inner.sizeHint().height()
 
-    def scroll_to_bottom(self) -> None:
-        self._stick = True
-        bar = self.verticalScrollBar()
-        bar.setValue(bar.maximum())
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+    def show_from(self, widget: QWidget) -> None:
+        """Pokazuje stronę od ``widget``: długą odpowiedź czyta się od początku, także gdy dopiero powstaje."""
+        self._first = widget
+        self._hold()
+        QTimer.singleShot(0, self, self._hold)   # świeżo dodany widżet nie ma jeszcze swojego miejsca
+
+    def _hold(self) -> None:
+        if self._first is None:
+            return
+        if not isValid(self._first) or not self.inner.isAncestorOf(self._first):   # karta zdjęta z rozmowy
+            self._first = None
+            return
+        self._holding = True
+        self.verticalScrollBar().setValue(self._first.mapTo(self.inner, QPoint(0, 0)).y())
+        self._holding = False
+
+    def _scrolled(self) -> None:
+        if not self._holding:
+            self._first = None
 
     def scroll_to_top(self) -> None:
-        self._stick = False
+        self._first = None
         self.verticalScrollBar().setValue(0)
 
 
 class ScrollWindow(OverlayWindow):
     new_conversation_clicked = Signal()
     settings_clicked = Signal()
-    hide_clicked = Signal()
     back_clicked = Signal()
     submitted = Signal(str)
     quick_clicked = Signal(object)        # QuickAction
@@ -73,7 +88,7 @@ class ScrollWindow(OverlayWindow):
         outer.setSpacing(6)
 
         # nagłówek
-        header = QWidget(self)
+        header = self.header = QWidget(self)
         header.setFixedHeight(HEADER_H)
         hl = QHBoxLayout(header)
         hl.setContentsMargins(0, 0, 0, 0)
@@ -82,16 +97,12 @@ class ScrollWindow(OverlayWindow):
         self.left_link.clicked.connect(self._left_clicked)
         hl.addWidget(self.left_link)
         self.title = label("", "title", parent=header)
-        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.title.setContentsMargins(0, 0, 6, 0)   # równo z „Ustawienia” w nagłówku rozmowy
         hl.addWidget(self.title, 1)
         self.settings_link = link_button(texts.SETTINGS, parent=header)
         self.settings_link.clicked.connect(self.settings_clicked)
         hl.addWidget(self.settings_link)
-        self.dot = label("·", "muted", parent=header)
-        hl.addWidget(self.dot)
-        self.hide_link = link_button(texts.HIDE, parent=header)
-        self.hide_link.clicked.connect(self.hide_clicked)
-        hl.addWidget(self.hide_link)
         outer.addWidget(header)
         outer.addWidget(Divider(self))
 
@@ -108,9 +119,6 @@ class ScrollWindow(OverlayWindow):
         self.conversation = ScrollPage(conv_inner)
         self.stack.addWidget(self.conversation)
 
-        self.journal_view = JournalView()
-        self.journal = ScrollPage(self._padded(self.journal_view))
-        self.stack.addWidget(self.journal)
         self.settings_view = SettingsView()
         self.settings = ScrollPage(self._padded(self.settings_view))
         self.stack.addWidget(self.settings)
@@ -119,6 +127,7 @@ class ScrollWindow(OverlayWindow):
         # szybkie akcje
         self.quick_bar = QWidget(self)
         self.quick_flow = FlowLayout(self.quick_bar, spacing=6)
+        self.quick_allowed = True       # False: widać kartę zgody i miejsce należy się odpowiedzi
         outer.addWidget(self.quick_bar)
 
         # stopka
@@ -150,7 +159,6 @@ class ScrollWindow(OverlayWindow):
         self._fit_timer.setSingleShot(True)
         self._fit_timer.setInterval(0)
         self._fit_timer.timeout.connect(self._emit_height)
-        self.journal_view.resized.connect(self.request_fit)
         self.settings_view.resized.connect(self.request_fit)
         self.show_view(CONVERSATION)
 
@@ -168,16 +176,12 @@ class ScrollWindow(OverlayWindow):
     def show_view(self, view: str) -> None:
         self.view = view
         conv = view == CONVERSATION
-        self.stack.setCurrentWidget({CONVERSATION: self.conversation, JOURNAL: self.journal,
-                                     SETTINGS: self.settings}[view])
+        self.stack.setCurrentWidget(self.conversation if conv else self.settings)
         self.left_link.setText(texts.NEW_CONVERSATION if conv else texts.BACK)
-        self.title.setText({CONVERSATION: "", JOURNAL: texts.JOURNAL_TITLE, SETTINGS: texts.SETTINGS_TITLE}[view])
+        self.title.setText("" if conv else texts.SETTINGS_TITLE)
         self.settings_link.setVisible(conv)
-        self.dot.setVisible(conv)
-        self.quick_bar.setVisible(conv and self.quick_flow.count() > 0)
+        self._sync_quick_bar()
         self.footer.setVisible(conv)
-        if view == JOURNAL:
-            self.journal.scroll_to_top()
         if view == SETTINGS:
             self.settings.scroll_to_top()
         self.request_fit()
@@ -200,22 +204,22 @@ class ScrollWindow(OverlayWindow):
             self.turns_lay.removeWidget(old)
             discard(old)
         self.request_fit()
-        self.conversation.scroll_to_bottom()
+        self.conversation.show_from(card)
 
-    def add_separator(self, text: str) -> None:
+    def add_separator(self, text: str, before: TurnCard | None = None) -> None:
         holder = QWidget()
         lay = QVBoxLayout(holder)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addWidget(Divider(holder))
         lay.addWidget(label(text, "muted", wrap=True, parent=holder))
-        self.turns_lay.insertWidget(self.turns_lay.count() - 1, holder)
+        at = self.turns_lay.count() - 1 if before is None else self.turns_lay.indexOf(before)
+        self.turns_lay.insertWidget(at, holder)
         self.request_fit()
-        self.conversation.scroll_to_bottom()
+        self.conversation.show_from(holder)
 
     def scroll_to_card(self, card: TurnCard) -> None:
-        self.conversation._stick = card is (self.cards[-1] if self.cards else None)
-        QTimer.singleShot(0, lambda: self.conversation.ensureWidgetVisible(card, 0, 0))
+        self.conversation.show_from(card)
 
     # ------------------------------------------------------------------ szybkie akcje
 
@@ -235,8 +239,16 @@ class ScrollWindow(OverlayWindow):
             b.clicked.connect(lambda _=False, a=action: self.quick_clicked.emit(a))
             self.quick_flow.addWidget(b)
             b.show()
-        self.quick_bar.setVisible(self.view == CONVERSATION and bool(items))
+        self._sync_quick_bar()
         self.request_fit()
+
+    def allow_quick(self, allowed: bool) -> None:
+        if allowed != self.quick_allowed:
+            self.quick_allowed = allowed
+            self._sync_quick_bar()
+
+    def _sync_quick_bar(self) -> None:
+        self.quick_bar.setVisible(self.view == CONVERSATION and self.quick_allowed and self.quick_flow.count() > 0)
 
     # ------------------------------------------------------------------ stopka
 
@@ -269,7 +281,7 @@ class ScrollWindow(OverlayWindow):
         page = self.stack.currentWidget()
         parts = [HEADER_H, 1, page.content_height(inner_w) if isinstance(page, ScrollPage) else 200]
         if self.view == CONVERSATION:
-            if self.quick_flow.count():
+            if not self.quick_bar.isHidden():
                 parts.append(self.quick_flow.heightForWidth(inner_w))
             footer = self.field.height()
             for extra in (self.hint, self.advisor):
@@ -283,7 +295,7 @@ class ScrollWindow(OverlayWindow):
         """Treść mieści się w zwoju → bez paska przewijania. Inaczej pasek raz pokazany zwęża treść,
         tekst zawija się o linijkę więcej i pasek zostaje na stałe przy pustym miejscu nad zwojem."""
         policy = Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits else Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        for page in (self.conversation, self.journal, self.settings):
+        for page in (self.conversation, self.settings):
             if page.verticalScrollBarPolicy() != policy:
                 page.setVerticalScrollBarPolicy(policy)
 

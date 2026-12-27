@@ -1,7 +1,10 @@
 """Pamięć odpowiedzi społeczności (RAG): to samo pytanie drugi raz nic nie kosztuje.
 
-Dwa poziomy, oba przed płatnym zapytaniem:
+Trzy poziomy, wszystkie przed płatnym zapytaniem:
 
+0. Rzecz z gry (``subject.py``): ``event:flavor_pol.5``, ``advisor:dip`` + kraj + wersja gry. Pytanie
+   może brzmieć dowolnie, ważne, że dotyczy tego samego. Tu pamiętamy też „szukałem i nic nie ma”
+   (``EMPTY_TTL_DAYS``), żeby drobne wydarzenie nie kosztowało za każdym razem.
 1. Dokładny: znormalizowane pytanie (małe litery, bez polskich znaków i interpunkcji, pojedyncze
    spacje) + tag kraju + wersja gry -> zapisany wynik w ``odpowiedzi.jsonl``. Ważny, dopóki gra
    ma tę samą wersję (decyzja właściciela 2026-12-10: ważność po patchu, nie po dniach), z długim
@@ -47,6 +50,8 @@ TTL_DAYS = 365
 dostawcy: linki pośrednie Google (wygasają), widżet sugestii Google i tekst sprzed sprawdzenia w plikach
 gry. EU4 1.37.5 może już nie dostać łatki, więc bez limitu taki wpis żyłby wiecznie; po roku wolimy
 jedno płatne pytanie (ok. 0,01 USD) niż wieczny wpis. Notatki (sprawdzone, z poprawkami) limitu dni nie mają."""
+EMPTY_TTL_DAYS = 30
+"""Jak długo pamiętamy, że gracze o czymś nie piszą. Krócej niż radę: wyszukiwarka mogła źle trafić."""
 COMPACT_SLACK = 100
 """Ile nadmiarowych (nadpisanych/wygasłych) linii tolerujemy przed przepisaniem pliku."""
 
@@ -291,6 +296,16 @@ class CacheEntry:
     result: ResearchResult
     note_id: str | None = None
 
+    @property
+    def about(self) -> str | None:
+        """Rzecz z gry, gdy wpis jest zapisany pod nią (``subject.py``)."""
+        return self.key[1:].partition("|")[0] if self.key.startswith(ABOUT_MARK) else None
+
+    @property
+    def empty(self) -> bool:
+        """Badacz szukał i nic nie znalazł."""
+        return not self.result.summary_pl.strip()
+
     def to_json(self) -> str:
         return json.dumps({
             "key": self.key, "question": self.question, "country_tag": self.country_tag, "patch": self.patch,
@@ -335,6 +350,14 @@ def cache_key(question: str, country_tag: str | None, patch: str, follow_up: Fol
     for step in follow_up_path(follow_up):
         asked += ">" + normalize_question(step)
     return f"{asked}|{country_tag or '-'}|{canonical_version(patch)}"
+
+
+ABOUT_MARK = "@"
+"""Początek klucza rzeczy z gry; ``normalize_question`` usuwa ten znak, więc pytanie się z nim nie zderzy."""
+
+
+def about_key(about: str, country_tag: str | None, patch: str) -> str:
+    return f"{ABOUT_MARK}{about}|{country_tag or '-'}|{canonical_version(patch)}"
 
 
 class ResultCache:
@@ -388,7 +411,8 @@ class ResultCache:
         return entries
 
     def _fresh(self, entry: CacheEntry) -> bool:
-        return self._now() - entry.saved_at <= self.ttl
+        ttl = min(self.ttl, timedelta(days=EMPTY_TTL_DAYS)) if entry.empty else self.ttl
+        return self._now() - entry.saved_at <= ttl
 
     def get(self, question: str, country_tag: str | None, patch: str, *,
             follow_up: FollowUp = None) -> CacheEntry | None:
@@ -397,6 +421,17 @@ class ResultCache:
             entry = self._load().get(cache_key(question, country_tag, patch, follow_up))
             return entry if entry is not None and self._fresh(entry) else None
 
+    def get_about(self, about: str, country_tag: str | None, patch: str) -> CacheEntry | None:
+        """Odpowiedź o tej samej rzeczy z gry, niezależnie od słów pytania."""
+        with self._lock:
+            entry = self._load().get(about_key(about, country_tag, patch))
+            return entry if entry is not None and self._fresh(entry) else None
+
+    def abouts_of(self, note_id: str) -> set[str]:
+        """Rzeczy z gry, których dotyczy notatka (puste: nie wiadomo)."""
+        with self._lock:
+            return {e.about for e in self._load().values() if e.note_id == note_id and e.about}
+
     def for_note(self, note_id: str) -> CacheEntry | None:
         """Najnowszy zapis powiązany z notatką (np. po widżet sugestii Google)."""
         with self._lock:
@@ -404,10 +439,12 @@ class ResultCache:
             return max(found, key=lambda e: e.saved_at) if found else None
 
     def put(self, question: str, country_tag: str | None, patch: str, result: ResearchResult,
-            note_id: str | None = None, *, follow_up: FollowUp = None) -> CacheEntry:
+            note_id: str | None = None, *, follow_up: FollowUp = None, about: str | None = None) -> CacheEntry:
+        """``about``: zapis pod rzeczą z gry zamiast pod treścią pytania."""
         asked = FOLLOW_UP_ARROW.join(" ".join(q.split()) for q in (question, *follow_up_path(follow_up)))
         entry = CacheEntry(
-            key=cache_key(question, country_tag, patch, follow_up), question=asked,
+            key=about_key(about, country_tag, patch) if about else cache_key(question, country_tag, patch, follow_up),
+            question=asked,
             country_tag=country_tag, patch=canonical_version(patch), saved_at=self._now().replace(microsecond=0),
             result=result, note_id=note_id,
         )

@@ -1,0 +1,152 @@
+"""Pamięć kampanii w nakładce: „Zapamiętałem… Cofnij”, lista w Ustawieniach i nowa rozmowa po wczytaniu innej kampanii."""
+
+from __future__ import annotations
+
+from tests.supporter.overlay import (  # noqa: F401 - qapp i make to fixtury
+    answered, line_text, make, qapp, settle, started,
+)
+
+from eu4_supporter.contracts import (  # noqa: E402
+    ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, TurnFinished,
+)
+from eu4_supporter.ui import texts  # noqa: E402
+from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
+from eu4_supporter.ui.widgets import NoteRow  # noqa: E402
+
+NOTE = "Zapamiętałem: „Gracz nie chce kolonii, stawia na podboje na lądzie i nie da się od tego odwieść.”"
+RESET = "To inna kampania, więc zaczynam nową rozmowę."
+
+
+def told(w, turn_id: int = 1, note: str = NOTE, undo: bool = True) -> None:
+    started(w, turn_id, f"Pytanie {turn_id}")
+    w.handle_event(MemoryNote(turn_id, note, undo))
+    w.handle_event(TurnFinished(turn_id, "**Dobrze.**\n\nBędę o tym pamiętał."))
+    settle(w)
+
+
+def test_note_stands_under_the_answer_on_the_bar(make):
+    w = make()
+    told(w)
+    row = w.ribbon.memory
+    assert w.ribbon.heard.isVisible() and row.isVisible() and row.label.text() == NOTE
+    assert row.y() > w.ribbon.heard.y() and row.label.height() >= row.label.heightForWidth(row.label.width())
+    row.link.click()
+    assert ("undo_memory", 1) in w.control.calls and row.label.text() == NOTE    # zmieni to dopiero rdzeń
+    w.handle_event(MemoryNote(1, "Cofnąłem, jest jak przedtem.", undo=False))
+    assert row.label.text() == "Cofnąłem, jest jak przedtem." and not row.link.isVisible()
+    started(w, 2, "Następne")
+    assert not row.isVisible()
+
+
+def test_note_in_the_conversation_and_undo_only_in_the_last_answer(make):
+    w = make()
+    told(w, 1)
+    w.open_scroll(CONVERSATION)
+    first = w.scroll.cards[0].memory_row
+    assert first.isVisible() and first.label.text() == NOTE and first.link.isVisible()
+    assert not w.ribbon.memory.isVisible()                    # to samo jest już w rozmowie
+    first.link.click()
+    assert ("undo_memory", 1) in w.control.calls
+    told(w, 2)
+    second = w.scroll.cards[1].memory_row
+    assert first.isVisible() and not first.link.isVisible() and second.link.isVisible()
+    w.handle_event(MemoryNote(2, "Nie mogę tego zapisać na dysku. Spróbuj jeszcze raz."))
+    assert second.link.isVisible() and second.label.text().startswith("Nie mogę")
+    w.new_conversation()
+    assert second.isVisible() and not second.link.isVisible()
+
+
+def test_undo_waits_for_the_end_of_the_turn(make):
+    w = make()
+    started(w)
+    w.open_scroll(CONVERSATION)
+    w.handle_event(MemoryNote(1, NOTE))
+    assert w.scroll.cards[-1].memory_row.isVisible() and not w.scroll.cards[-1].memory_row.link.isVisible()
+
+
+# --------------------------------------------------------------------------- lista w Ustawieniach
+
+ENTRIES = (
+    MemoryEntry("1", "Gracz chce unii z Litwą", "1444.11.11"),
+    MemoryEntry("2", "Gracz nie chce kolonii", "1445.2.3"),
+    MemoryEntry("4", "Gracz woli krótkie wojny"),
+)
+
+
+def rows(w) -> list[NoteRow]:
+    lay = w.scroll.settings_view.memory_rows
+    return [lay.itemAt(i).widget() for i in range(lay.count())]
+
+
+def shown(w) -> list[tuple[str, str]]:
+    return [(row.label.text(), "" if row.link.isHidden() else row.link.text()) for row in rows(w)]
+
+
+def test_list_is_newest_first_and_every_entry_can_go(make):
+    w = make()
+    w.open_settings()
+    assert shown(w) == [(texts.MEMORY_UNKNOWN, "")]
+    w.handle_event(MemoryChanged(True))
+    assert shown(w) == [(texts.MEMORY_EMPTY, "")]
+    w.handle_event(MemoryChanged(True, ENTRIES))
+    assert shown(w) == [("Gracz woli krótkie wojny", "Usuń"), ("Gracz nie chce kolonii (3 lutego 1445)", "Usuń"),
+                        ("Gracz chce unii z Litwą (11 listopada 1444)", "Usuń")]
+    rows(w)[1].link.click()
+    assert w.control.calls[-1] == ("forget", "2")
+    gone = MemoryEntry("2", "Gracz nie chce kolonii", "1445.2.3", removed=True)
+    w.handle_event(MemoryChanged(True, (ENTRIES[0], gone, ENTRIES[2])))
+    assert shown(w)[1] == ("Usunąłem: „Gracz nie chce kolonii”", "Cofnij")        # na tym samym miejscu
+    rows(w)[1].link.click()
+    assert w.control.calls[-1] == ("remember", "2")
+    w.handle_event(MemoryChanged(False, ENTRIES))
+    assert shown(w) == [(texts.MEMORY_UNKNOWN, "")]
+
+
+def test_long_entries_stay_inside_the_window(make):
+    w = make()
+    w.handle_event(MemoryChanged(True, tuple(
+        MemoryEntry(str(i), "Gracz " + "nie-chce-żadnych-kolonii-i-bardzo-lubi-podboje " * 3, "1445.2.3")
+        for i in range(15))))
+    w.open_settings()
+    w.scroll.settings_view.keys.open()
+    settle(w)
+    page = w.scroll.settings
+    assert page.inner.width() <= page.viewport().width() <= 340
+    for row in rows(w):
+        assert row.link.mapTo(page.inner, row.link.rect().topRight()).x() <= page.viewport().width()
+        assert row.label.height() >= row.label.heightForWidth(row.label.width())
+
+
+def test_problem_with_saving_is_said_once(make):
+    w = make()
+    w.handle_event(MemoryChanged(True, ENTRIES, "Nie mogę tego zapisać. Spróbuj jeszcze raz."))
+    assert line_text(w) == "Nie mogę tego zapisać. Spróbuj jeszcze raz." and w.line.current_slot() == "confirm"
+
+
+# --------------------------------------------------------------------------- inna kampania
+
+def test_other_campaign_between_questions(make):
+    w = make()
+    told(w)
+    w.handle_event(ConversationReset(RESET))
+    assert w.scroll.cards[0].dimmed and w.line.get("answer") is None and not w.ribbon.heard.isVisible()
+    assert not w.scroll.cards[0].memory_row.link.isVisible()
+
+
+def test_other_campaign_noticed_after_the_question_started(make):
+    w = make()
+    answered(w, 1, "Stare")
+    started(w, 2, "Nowe")
+    w.submit("W kolejce")
+    w.handle_event(ConversationReset(RESET))
+    old, new, queued = w.scroll.cards
+    assert old.dimmed and not new.dimmed and not queued.dimmed
+    lay = w.scroll.turns_lay
+    assert lay.indexOf(old) < lay.indexOf(new) - 1             # kreska stoi między starą a nową rozmową
+    assert lay.itemAt(lay.indexOf(new) - 1).widget().findChildren(type(old.meta_note))[0].text() == RESET
+    w.handle_event(TurnFinished(2, "Odpowiedź."))
+    assert line_text(w) == "Cała odpowiedź ›" and not new.dimmed
+
+
+def test_new_conversation_says_what_stays():
+    assert texts.NEW_CONVERSATION_DONE == "Zacząłem nową rozmowę. Z poprzedniej zostaje to, co zapamiętałem."

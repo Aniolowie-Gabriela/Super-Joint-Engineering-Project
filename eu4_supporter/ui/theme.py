@@ -89,6 +89,11 @@ QPushButton#link {{
     font-size: 13px; text-align: left; min-height: 28px; min-width: 44px;
 }}
 QPushButton#link:hover {{ text-decoration: underline; }}
+QPushButton#fold {{
+    background: transparent; color: {TEXT}; border: none; padding: 0;
+    font-size: 14px; text-align: left; min-height: 28px;
+}}
+QPushButton#fold:hover {{ color: {GOLD_HOVER}; }}
 QPushButton#link[danger="true"] {{ color: {ERROR}; font-weight: 600; }}
 
 QPushButton#quick {{

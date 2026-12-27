@@ -255,6 +255,7 @@ class OpenAIProvider:
             # „BRAK” po wyszukiwaniach też jest opłacony: zużycie idzie z błędem do liczników
             error = _error("empty", detail=f"status={parsed['status']} incomplete={parsed['incomplete']}")
             error.usage = usage
+            error.conclusive = bool(summary.strip()) and parsed["incomplete"] is None and usage.get("searches", 0) > 0
             raise error
         sources = select_sources(parsed["cited"] or parsed["consulted"], max_sources)
         return ResearchResult(

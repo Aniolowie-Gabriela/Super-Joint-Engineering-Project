@@ -39,11 +39,14 @@ class CommunityError(Exception):
     """Błąd badacza; ``message_pl`` to jedna krótka linijka dla gracza/modelu.
 
     ``status`` to kod HTTP (gdy był), ``detail`` idzie tylko do logu (bez kluczy). ``usage`` to
-    zużycie już opłaconej odpowiedzi (np. „BRAK” po wyszukiwaniach): liczniki muszą je doliczyć."""
+    zużycie już opłaconej odpowiedzi (np. „BRAK” po wyszukiwaniach): liczniki muszą je doliczyć.
+    ``conclusive``: dostawca szukał do końca i nic nie znalazł. Taki wynik warto pamiętać, w odróżnieniu
+    od odpowiedzi uciętej, zablokowanej albo błędu sieci."""
 
     def __init__(self, kind: ErrorKind, message_pl: str, *, provider: str = "", status: int | None = None,
-                 detail: str = "", usage: dict[str, Any] | None = None) -> None:
+                 detail: str = "", usage: dict[str, Any] | None = None, conclusive: bool = False) -> None:
         self.kind = kind
+        self.conclusive = conclusive
         self.message_pl = message_pl
         self.provider = provider
         self.status = status

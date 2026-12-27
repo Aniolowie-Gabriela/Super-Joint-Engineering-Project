@@ -15,12 +15,13 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import jsonschema
 
-from eu4_supporter.contracts import GameBridge, GameStatus, ToolKind, ToolOutcome, ToolSpec
+from eu4_supporter.contracts import GameBridge, GameStatus, PlannedCall, ToolKind, ToolOutcome, ToolSpec
 from eu4_supporter.game.files import READ_SPEC, READ_TOOL, SEARCH_SPEC, SEARCH_TOOL, GameFileError, GameFiles
 from eu4_supporter.game.install import find_game_dir, read_tongs_settings
 from eu4_supporter.game.screenshot import png_to_jpeg
@@ -43,6 +44,8 @@ SCREENSHOT_TOOL = "game_screenshot"
 UI_READ_TOOL = "game_ui_read"
 UI_WINDOWS_TOOL = "game_ui_windows"
 TOOLTIP_TOOL = "game_tooltip"
+EVENTS_TOOL = "game_events"
+EVENT_DESCRIPTION_CHARS = 1500
 
 # Tongs tools the model never gets: cheats, save loading, the escape hatch, long waits and
 # plumbing the bridge handles itself; tongs_screenshot is replaced by game_screenshot and
@@ -53,10 +56,63 @@ EXCLUDED_TOOLS = frozenset({
     "tongs_ready", "tongs_screenshot", "tongs_ui_tree",
 })
 
+# What the model gets (owner's decision 2026-12-26): it opens windows and reads them to advise, and changes
+# nothing in the country. An allow list, so a new Tongs tool or procedure stays out until someone adds it.
+# No free clicks, keys or text here: any of them could agree to a dialog or pick an event option.
+ADVISOR_TOOLS = frozenset({
+    # state of the game
+    "tongs_state", "tongs_player", "tongs_country", "tongs_province", "tongs_units", "tongs_selection",
+    "tongs_cursor",
+    # what is on screen, and the game files
+    "game_ui_windows", "game_ui_read", "game_tooltip", "game_screenshot", "tongs_ui_find",
+    "game_files_search", "game_file_read",
+    # opening things to read them
+    "game_open_view", "game_alert_open", "game_close_windows", "tongs_province_open", "tongs_province_goto",
+    "tongs_map_mode", "tongs_scroll",
+    # ready-made reports (they open what they need and close it again)
+    "game_events", "game_country_overview", "game_alerts", "game_advisor_candidates", "game_rival_candidates",
+    "game_sejm_issues", "game_estates", "game_estate_privileges", "game_edicts",
+})
+
+# What the model may only propose (owner's decision 2026-12-27): ``plan`` turns the call into a sentence for the
+# player, ``perform`` runs it after his yes, and ``call`` always refuses it. Left out on purpose:
+# game_advisors_fill (spends nearly all the gold), game_sejm_debate (its start was never measured), diplomacy,
+# marches, dismissing alerts, event options, free clicks and keys.
+CONSENT_TOOLS = frozenset({
+    "game_budget_set", "game_advisor_hire", "game_rivals_set", "game_estate_privilege_grant", "game_crown_land",
+    "game_general_recruit", "game_edict_set",
+})
+PROPOSAL_ONLY = (
+    "PROPOSAL ONLY: nothing happens in the game when you call this. It stores the change until the player agrees. "
+    "Call it only when the player explicitly told you to set something. "
+)
+# Not for a proposal: the view is always closed, a candidate's number changes between the proposal and the
+# consent, handing a general to an army was never measured, and what an edict replaces the player reads himself.
+UNPROPOSABLE_ARGS = ("keep_open", "candidate", "assign_to", "replace")
+
+# Clicks sent straight to Tongs. The checked ones are refused, never
+# misplaced, when the player's mouse takes the pointer; the blind ones click whatever is there.
+CHECKED_CLICKS = frozenset({"tongs_ui_click", "tongs_event_choose"})
+BLIND_CLICKS = frozenset({"tongs_click_point", "tongs_scroll"})
+POINTER_ERRORS = frozenset({"covered", "not_visible"})
+
 UI_TREE_DEPTH = 32
 UI_TREE_LIMIT = 5000
 TOOLTIP_DELAY_S = 0.6  # after the wiggle, before the cursor and ToolTip reads (measured live)
 TOOLTIP_TRIES = 3
+
+
+def _consent_spec(spec: ToolSpec) -> ToolSpec:
+    """A changing procedure as the model sees it: a proposal, with only the arguments the player can agree to."""
+    schema = json.loads(json.dumps(spec.input_schema))
+    for name in UNPROPOSABLE_ARGS:
+        schema["properties"].pop(name, None)
+    if spec.name == "game_advisor_hire":
+        schema["required"] = ["slot", "name"]
+    return ToolSpec(spec.name, PROPOSAL_ONLY + spec.description, schema, "propose")
+
+
+CONSENT_SPECS = {spec.name: _consent_spec(spec) for spec in PROCEDURE_SPECS if spec.name in CONSENT_TOOLS}
 
 SCREENSHOT_SPEC = ToolSpec(
     name=SCREENSHOT_TOOL,
@@ -77,7 +133,7 @@ UI_READ_SPEC = ToolSpec(
         "Read the game's interface as short plain lines, one per useful widget: buttons (with their "
         "text, [wyłączony] when disabled), texts, edit boxes and check boxes; icons, backgrounds, rects "
         "and map icons are left out. Each line starts with the widget kind and the widget's FULL path, "
-        "which is a selector you can pass to tongs_ui_click as it is. A row of a list (path ending in "
+        "which is a selector you can pass to game_ui_read and game_tooltip. A row of a list (path ending in "
         "[n]) with one button is one line: the button, then the row's texts after ' — '. Without a "
         "selector it reads every open window (long); pass a window or part of one, e.g. \"topbar\" "
         "for gold, manpower, stability, monarch points and envoys, \"countrycourtview\", "
@@ -97,7 +153,7 @@ UI_READ_SPEC = ToolSpec(
                 "type": "boolean",
                 "default": False,
                 "description": "Also show widgets whose visible flag is false (marked [ukryty]). The game still "
-                "draws some of them (rival slots, alerts); tongs_ui_click refuses them, game_tooltip works.",
+                "draws some of them (rival slots, alerts); game_tooltip works on them.",
             },
             "max_lines": {
                 "type": "integer",
@@ -141,7 +197,18 @@ TOOLTIP_SPEC = ToolSpec(
         "additionalProperties": False,
     },
 )
-OWN_SPECS = (SCREENSHOT_SPEC, SEARCH_SPEC, READ_SPEC, UI_READ_SPEC, UI_WINDOWS_SPEC, TOOLTIP_SPEC)
+EVENTS_SPEC = ToolSpec(
+    name=EVENTS_TOOL,
+    kind="read",
+    description=(
+        "The events now open on the player's screen: title, description, the options as shown (number, text, "
+        "option key, disabled or not) and the event's definition from the game files with what every option "
+        "really does. Match an option to its block by the option key: the block with the same name. Options "
+        "whose trigger fails are not shown in the game. Chooses nothing."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+OWN_SPECS = (SCREENSHOT_SPEC, SEARCH_SPEC, READ_SPEC, UI_READ_SPEC, UI_WINDOWS_SPEC, TOOLTIP_SPEC, EVENTS_SPEC)
 
 MSG_OK = "Gra połączona."
 MSG_NO_GAME = "Uruchom EU4 przez Anvil, a potem kliknij Połącz ponownie."
@@ -273,6 +340,16 @@ def answer_data(result: Any) -> dict[str, Any] | None:
             if isinstance(value, dict):
                 return value
     return None
+
+
+def _event_rows(data: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The events of a tongs_event_list answer."""
+    if data is None:
+        return []
+    events = data.get("events")
+    if not isinstance(events, list):
+        events = next((v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+    return [e for e in events if isinstance(e, dict)]
 
 
 def _error_text(data: Mapping[str, Any]) -> str:
@@ -492,7 +569,9 @@ class TongsGameBridge(GameBridge):
         command_types: CommandTypes = _default_command_types,
         find_dir: GameDirFinder = find_game_dir,
         sleep: Sleep = asyncio.sleep,
+        read_only: bool = True,
     ) -> None:
+        self._read_only = read_only  # only ADVISOR_TOOLS and CONSENT_TOOLS exist; False: every tool (procedure tests)
         self._factory = server_factory
         self._sleep = sleep
         self._command_types = command_types
@@ -504,12 +583,12 @@ class TongsGameBridge(GameBridge):
         self._files: GameFiles | None = None
         self._specs: list[ToolSpec] | None = None
         self._by_name: dict[str, ToolSpec] = {}
-        self._player: tuple[str, str | None, str | None] | None = None  # (date, tag, name)
+        self._player: tuple[str | None, str, str | None, str | None] | None = None  # (run, date, tag, name)
         self._paused_by_luna = False
         self._ui_texts: dict[str, str] = {}  # widget path -> its text, from the last UI reads
         # Whole player actions (advisor, diplomacy, march, closing windows) with their own journal
-        # line. No country_name: GameFiles gives English names, the procedures' own table Polish.
-        self._procedures = GameProcedures(raw_from_bridge(self), sleep=sleep)
+        # line. GameFiles gives English names, the procedures' own table Polish ones first.
+        self._procedures = GameProcedures(raw_from_bridge(self), sleep=sleep, english_name=self._english_name)
 
     # ---- lazy parts
 
@@ -537,11 +616,19 @@ class TongsGameBridge(GameBridge):
             self._files = GameFiles(self.game_dir)
         return self._files
 
+    def _english_name(self, tag: str) -> str | None:
+        files = self._game_files()
+        return files.country_name(tag) if files is not None else None
+
     # ---- tools
 
     async def tool_specs(self) -> list[ToolSpec]:
         if self._specs is None:
             specs = list(OWN_SPECS) + list(PROCEDURE_SPECS) + await self._tongs_specs()
+            if self._read_only:
+                # "read": opening a window is no change in the game: no pause, no journal line
+                specs = [replace(s, kind="read") for s in specs if s.name in ADVISOR_TOOLS | CONSENT_TOOLS]
+            specs = [CONSENT_SPECS.get(s.name, s) for s in specs]
             specs.sort(key=lambda s: s.name)
             self._specs = specs
             self._by_name = {s.name: s for s in specs}
@@ -583,7 +670,45 @@ class TongsGameBridge(GameBridge):
             return error_outcome(MSG_REGISTRY)
         return outcome
 
+    # ---- changes the player agreed to
+
+    async def plan(self, name: str, args: dict[str, Any]) -> PlannedCall | ToolOutcome:
+        """See ``GameBridge.plan``: only the last reads, no call to the game."""
+        spec = CONSENT_SPECS.get(name)
+        if spec is None:
+            return error_outcome(f"{name!r} cannot be proposed. Proposals: {', '.join(sorted(CONSENT_SPECS))}.")
+        problem = _schema_problem(spec, args or {})
+        if problem is not None:
+            return error_outcome(problem)
+        try:
+            return self._procedures.plan(name, args or {})
+        except Exception as e:
+            log.exception("Planning %s failed", name)
+            return error_outcome(f"{name}: could not prepare the proposal ({type(e).__name__}).")
+
+    async def perform(self, call: PlannedCall) -> ToolOutcome:
+        """See ``GameBridge.perform``. The caller pauses the game and gives it back."""
+        if not isinstance(call, PlannedCall) or call.tool not in CONSENT_TOOLS:
+            return _refused("Tej zmiany nie wykonuję sam.")
+        expect = dict(call.expect)
+        status = await self.status()
+        if status.code != "ok":
+            return _refused(status.message_pl)
+        if (status.run or "") != expect.pop("run", None):
+            return _refused("Coś się zmieniło: w grze jest teraz inna rozgrywka. Niczego nie zrobiłem.")
+        try:
+            args = json.loads(call.args_json)
+            if _schema_problem(CONSENT_SPECS[call.tool], args) is not None:
+                return _refused("Nie rozumiem już tej propozycji. Niczego nie zrobiłem.")
+            return await self._procedures.perform(call.tool, args, expect)
+        except Exception:
+            log.exception("Performing %s failed", call.tool)
+            message = "Przerwałem przez nieoczekiwany błąd. Sprawdź w grze, czy coś się zmieniło."
+            return ToolOutcome([text_block(message)], True, message, "unknown")
+
     async def _call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        if name in CONSENT_TOOLS:
+            return error_outcome(f"{name} changes the game, so it only runs after the player agrees. Nothing was done.")
         try:
             await self.tool_specs()
             spec = self._by_name.get(name)
@@ -592,6 +717,8 @@ class TongsGameBridge(GameBridge):
             args = dict(args or {})
             if name == SCREENSHOT_TOOL:
                 return await self._screenshot()
+            if name == EVENTS_TOOL:
+                return await self._events()
             if name in (SEARCH_TOOL, READ_TOOL):
                 return await self._files_tool(spec, args)
             if name in PROCEDURE_NAMES:
@@ -605,7 +732,7 @@ class TongsGameBridge(GameBridge):
                 if name == UI_WINDOWS_TOOL:
                     return await self._ui_windows()
                 return await self._tooltip(args)
-            outcome, data = await self._call_tongs_full(name, args)
+            outcome, data = await self._call_input(name, args)
             if name == "tongs_ui_find" and not outcome.is_error and data is not None:
                 self._remember_texts(data.get("matches"))
             if spec.kind == "act" and not outcome.is_error:
@@ -616,6 +743,20 @@ class TongsGameBridge(GameBridge):
         except Exception as e:
             log.exception("Tool %s failed", name)
             return error_outcome(f"{name} failed: {type(e).__name__}: {e}")
+
+    async def _call_input(self, name: str, args: dict[str, Any]) -> tuple[ToolOutcome, dict[str, Any] | None]:
+        """``_call_tongs_full`` that the player's moving mouse cannot spoil. A blind click runs with the
+        real mouse blocked (~0.3 s). A checked click runs with the mouse free first and is repeated
+        with it blocked only when Tongs refused because of what is under the pointer."""
+        guard = self._procedures.guard
+        if name in BLIND_CLICKS:
+            with guard.hold():
+                return await self._call_tongs_full(name, args)
+        outcome, data = await self._call_tongs_full(name, args)
+        if name in CHECKED_CLICKS and outcome.is_error and data is not None and data.get("error") in POINTER_ERRORS:
+            with guard.hold():
+                return await self._call_tongs_full(name, {k: v for k, v in args.items() if k != "wait"})
+        return outcome, data
 
     async def _call_tongs(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         return (await self._call_tongs_full(name, args))[0]
@@ -874,21 +1015,26 @@ class TongsGameBridge(GameBridge):
         date = data.get("date") if in_game and isinstance(data.get("date"), str) else None
         paused = data.get("paused") if in_game and isinstance(data.get("paused"), bool) else None
         tag = name = None
+        run = None
+        if in_game and data.get("session") is not None and data.get("process_start_ms") is not None:
+            run = f"{data['process_start_ms']}-{data['session']}"
+        self._procedures.new_run(run)
         if in_game:
-            tag, name = await self._player_for(date)
+            tag, name = await self._player_for(run, date)
         input_on = True
         if self.game_dir is not None:
             settings = await asyncio.to_thread(read_tongs_settings, self.game_dir)
             input_on = settings.get("input") is True
         if not input_on:
-            return GameStatus("no_input", MSG_NO_INPUT, date, tag, name, paused)
+            return GameStatus("no_input", MSG_NO_INPUT, date, tag, name, paused, run)
         if not in_game:
             return GameStatus("menu", MSG_MENU)
-        return GameStatus("ok", MSG_OK, date, tag, name, paused)
+        return GameStatus("ok", MSG_OK, date, tag, name, paused, run)
 
-    async def _player_for(self, date: str | None) -> tuple[str | None, str | None]:
-        if date is not None and self._player is not None and self._player[0] == date:
-            return self._player[1], self._player[2]
+    async def _player_for(self, run: str | None, date: str | None) -> tuple[str | None, str | None]:
+        """The player's country, asked once a day of one run: two campaigns can stand on the same date."""
+        if date is not None and self._player is not None and self._player[:2] == (run, date):
+            return self._player[2:]
         data, error = await self._tongs_json("tongs_player", {})
         tag = data.get("tag") if data and error is None and isinstance(data.get("tag"), str) else None
         name = None
@@ -896,7 +1042,7 @@ class TongsGameBridge(GameBridge):
         if tag and files is not None:
             name = await asyncio.to_thread(files.country_name, tag)
         if date is not None and error is None:
-            self._player = (date, tag, name)
+            self._player = (run, date, tag, name)
         return tag, name
 
     # ---- pause, release, events
@@ -930,17 +1076,42 @@ class TongsGameBridge(GameBridge):
             except Exception as e:
                 log.debug("%s failed: %s", name, e)
 
+    async def _events(self) -> ToolOutcome:
+        """Open events with their options and, from the game files, what each option really does."""
+        data, error = await self._tongs_json("tongs_event_list", {})
+        if error is not None:
+            return error_outcome(error)
+        events = _event_rows(data)
+        if not events:
+            return ToolOutcome([{"type": "text", "text": "No event is open."}])
+        parts = []
+        for position, event in enumerate(events, start=1):
+            event_id = str(event.get("id") or "")
+            about = f", about: event:{event_id}" if event_id else ""
+            lines = [f"Event {event.get('number', position)}: {event.get('title') or '?'} (id: {event_id or '?'}{about})"]
+            if event.get("description"):
+                lines.append(truncate(str(event["description"]), EVENT_DESCRIPTION_CHARS))
+            lines.append("Options:")
+            for at, option in enumerate((o for o in event.get("options") or [] if isinstance(o, dict)), start=1):
+                key = f" [{option['option_key']}]" if option.get("option_key") else ""
+                blocked = " (disabled)" if option.get("enabled") is False else ""
+                lines.append(f"  {option.get('number', at)}. {option.get('text') or '?'}{key}{blocked}")
+            definition = await self.event_definition(event_id) if event_id else None
+            lines.append("Definition from the game files:\n" + definition if definition
+                         else "Definition from the game files: not found; hover the options with game_tooltip.")
+            parts.append("\n".join(lines))
+        return ToolOutcome([{"type": "text", "text": truncate("\n\n".join(parts))}])
+
     async def open_events(self) -> list[dict[str, Any]]:
         data, error = await self._tongs_json("tongs_event_list", {})
-        if error is not None or data is None:
-            return []
-        events = data.get("events")
-        if not isinstance(events, list):
-            events = next((v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)), [])
-        return [e for e in events if isinstance(e, dict)]
+        return [] if error is not None else _event_rows(data)
 
-    async def choose_event(self, event_number: int, option_number: int) -> ToolOutcome:
-        return await self.call("tongs_event_choose", {"event": int(event_number), "option": int(option_number)})
+    async def warm_up(self) -> None:
+        """Slow first steps done before the player asks: the Tongs server and the index of events."""
+        await self.tool_specs()
+        files = self._game_files()
+        if files is not None:
+            await asyncio.to_thread(files.warm_up)
 
     async def event_definition(self, event_id: str) -> str | None:
         files = self._game_files()
@@ -956,6 +1127,11 @@ class TongsGameBridge(GameBridge):
 def _outcome_registry_broken(outcome: ToolOutcome) -> bool:
     return any(isinstance(block, Mapping) and block.get("type") == "text" and registry_broken(str(block.get("text") or ""))
                for block in outcome.content)
+
+
+def _refused(message_pl: str) -> ToolOutcome:
+    """``perform`` did not start: the same line for the model and the player."""
+    return ToolOutcome([text_block(message_pl)], is_error=True, summary=message_pl)
 
 
 def _schema_problem(spec: ToolSpec, args: Mapping[str, Any]) -> str | None:

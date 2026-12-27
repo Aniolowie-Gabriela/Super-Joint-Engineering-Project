@@ -25,11 +25,12 @@ def replace_file(tmp: Path | str, path: Path | str) -> None:
         shutil.copyfile(tmp, path)
         Path(tmp).unlink(missing_ok=True)
 
-MAIN_MODEL = "claude-sonnet-5-5"
-"""Model rozmowy i działań w grze."""
+MAIN_MODEL = "claude-sonnet-5-6"
+"""Model rozmowy i działań w grze. Zamiennie "claude-opus-5-6" (2x drożej; wymaga 30-dniowej
+retencji danych na koncie). Zmieniaj tylko między rozmowami: bloki myślenia są związane z modelem."""
 
 FAST_MODEL = "claude-haiku-5-5"
-"""Model szybkich decyzji (wybór opcji w wydarzeniach)."""
+"""Tani model do porządkowania zebranych wątków (``reddit/harvest.py``); z graczem nie rozmawia."""
 
 COMMUNITY_DOMAINS = ("eu4.paradoxwikis.com", "forum.paradoxplaza.com")
 """Strony dla web_search/web_fetch. Bez reddit.com: robot Anthropic dostaje tam odmowę (400
@@ -53,9 +54,9 @@ def data_dir() -> Path:
 
 @dataclass
 class Settings:
-    auto_events: bool = False
     window_x: int | None = None
     window_y: int | None = None
+    game_dir: str = ""   # wskazany przez gracza, gdy gra nie jest ze Steam
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":

@@ -26,8 +26,8 @@ REDDIT_SPECS: tuple[ToolSpec, ...] = (
         kind="read",
         description=(
             "Searches r/eu4 through the official Reddit API: the best source of strategy advice from experienced "
-            "players. Query in English, short: country and topic, e.g. \"Poland rivals\", \"Commonwealth idea "
-            "groups\", \"Ottomans opening\". Returns posts with score, comment count, date, patch, permalink and "
+            "players. Query in English, short: the country and the topic of "
+            "the player's question. Returns posts with score, comment count, date, patch, permalink and "
             "id. Posts marked \"stary patch\" are older than 1.35: treat their numbers with caution. Then read "
             "the best one or two threads with reddit_thread."
         ),

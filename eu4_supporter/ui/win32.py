@@ -45,10 +45,16 @@ if IS_WINDOWS:
     _user32.GetAncestor.restype = wintypes.HWND
     _user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
     _user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
     _user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, wintypes.UINT]
+    _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _user32.MonitorFromWindow.restype = wintypes.HMONITOR
     _user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -64,11 +70,16 @@ WM_HOTKEY = 0x0312
 WM_MOUSEACTIVATE = 0x0021
 MA_NOACTIVATE = 3
 GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SPI_GETCLIENTAREAANIMATION = 0x1042
 GA_ROOT = 2
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_ORDER_ONLY = 0x0001 | 0x0002 | 0x0010 | 0x0200   # NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+MONITOR_DEFAULTTONULL = 0
 
 GAME_EXE = "eu4.exe"
 GAME_TITLE = "Europa Universalis IV"
@@ -82,10 +93,21 @@ def native() -> bool:
     return app is not None and QGuiApplication.platformName() == "windows"
 
 
-def _process_name(hwnd: int) -> str:
+def window_pid(hwnd: int) -> int:
+    if not native() or not hwnd:
+        return 0
     pid = wintypes.DWORD()
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    return pid.value
+
+
+def game_running(pid: int) -> bool:
+    """Czy proces gry jeszcze działa, także gdy przez chwilę nie ma okna."""
+    return bool(native() and pid and _process_name(pid) == GAME_EXE)
+
+
+def _process_name(pid: int) -> str:
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return ""
     try:
@@ -110,15 +132,12 @@ MIN_GAME_CLIENT_W = 200
 def pick_game_window(candidates: list[tuple[int, str, str, int]]) -> int | None:
     """Wybór okna gry z (hwnd, nazwa procesu, tytuł, szerokość klienta) w kolejności Z.
 
-    Proces ``eu4.exe`` wygrywa zawsze (najpierw okno z prawdziwym obszarem gry, nie np. mały splash).
+    Proces ``eu4.exe`` wygrywa zawsze, a z jego okien największe (nie mały splash ani okienko z błędem).
     Sam tytuł liczy się tylko wtedy, gdy nazwy procesu nie da się odczytać — inaczej karta przeglądarki
     „Europa Universalis IV Wiki – Google Chrome” stałaby się „grą” i nakładka jeździłaby za przeglądarką."""
     game = [c for c in candidates if c[1] == GAME_EXE]
-    for hwnd, _name, _title_, width in game:
-        if width >= MIN_GAME_CLIENT_W:
-            return hwnd
     if game:
-        return game[0][0]
+        return max(game, key=lambda c: c[3])[0]
     for hwnd, name, title, _width in candidates:
         if not name and title.startswith(GAME_TITLE):
             return hwnd
@@ -135,7 +154,7 @@ def find_game_window() -> int | None:
         try:
             if not _user32.IsWindowVisible(hwnd):
                 return True
-            name = _process_name(hwnd)
+            name = _process_name(window_pid(hwnd))
             title = _title(hwnd)
             if name == GAME_EXE or (not name and title.startswith(GAME_TITLE)):
                 rect = wintypes.RECT()
@@ -176,11 +195,7 @@ def foreground_window() -> int:
 
 
 def is_own_window(hwnd: int) -> bool:
-    if not native() or not hwnd:
-        return False
-    pid = wintypes.DWORD()
-    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return pid.value == os.getpid()
+    return window_pid(hwnd) == os.getpid()
 
 
 def same_window(a: int, b: int) -> bool:
@@ -191,6 +206,54 @@ def same_window(a: int, b: int) -> bool:
     if not native():
         return False
     return int(_user32.GetAncestor(a, GA_ROOT) or 0) == int(_user32.GetAncestor(b, GA_ROOT) or 0)
+
+
+def same_monitor(a: int, b: int) -> bool:
+    if not native():
+        return True
+    return _user32.MonitorFromWindow(a, MONITOR_DEFAULTTONULL) == _user32.MonitorFromWindow(b, MONITOR_DEFAULTTONULL)
+
+
+# --------------------------------------------------------------------------- kolejność okien
+
+def is_topmost(hwnd: int) -> bool:
+    return bool(native() and _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)
+
+
+def game_is_above(game: int, ours: list[int]) -> bool:
+    """Czy gra leży nad którymś z naszych okien (``EnumWindows`` idzie od góry)."""
+    if not native() or not game:
+        return False
+    left, above = set(ours), False
+
+    def visit(hwnd, _lparam):  # noqa: ANN001 - sygnatura WinAPI
+        nonlocal above
+        left.discard(int(hwnd))
+        above = bool(left) and int(hwnd) == game
+        return bool(left) and not above
+
+    _user32.EnumWindows(_EnumWindowsProc(visit), 0)
+    return above
+
+
+def _order(hwnd: int, after: int) -> None:
+    if not _user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_ORDER_ONLY):
+        log.warning("SetWindowPos nie powiodło się (błąd %s)", ctypes.get_last_error())
+
+
+def put_on_top(hwnd: int) -> None:
+    """Nad wszystkie okna, bez zabierania fokusu."""
+    if not native():
+        return
+    if is_topmost(hwnd):   # dokumentacja nie obiecuje, że drugi HWND_TOPMOST przesunie okno nad inne „na wierzchu”
+        _order(hwnd, HWND_NOTOPMOST)
+    _order(hwnd, HWND_TOPMOST)
+
+
+def put_among_others(hwnd: int) -> None:
+    """Zwykłe okno, na razie nad innymi zwykłymi."""
+    if native():
+        _order(hwnd, HWND_NOTOPMOST)
 
 
 def set_foreground(hwnd: int) -> None:
@@ -245,6 +308,18 @@ def message_id(message: object) -> tuple[int, int]:
 
 # --------------------------------------------------------------------------- skróty globalne
 
+def key_code(key: str) -> int:
+    """Kod klawisza Windows: litera albo F1–F12."""
+    if len(key) > 1 and key[0].upper() == "F" and key[1:].isdigit():
+        return 0x70 + int(key[1:]) - 1
+    return ord(key.upper())
+
+
+def key_down(key: str) -> bool:
+    """Czy klawisz jest teraz wciśnięty (RegisterHotKey mówi tylko o wciśnięciu, nie o puszczeniu)."""
+    return native() and bool(_user32.GetAsyncKeyState(key_code(key)) & 0x8000)
+
+
 class HotkeyFilter(QAbstractNativeEventFilter):
     """Odbiera WM_HOTKEY z kolejki wątku GUI (RegisterHotKey z hwnd=NULL)."""
 
@@ -265,7 +340,7 @@ class HotkeyFilter(QAbstractNativeEventFilter):
 
 
 class GlobalHotkeys:
-    """Rejestracja Ctrl+Shift+<litera>. ``register`` zwraca False, gdy skrót zajął inny program."""
+    """Rejestracja Ctrl+Shift+<litera> albo samego klawisza (``bare``, np. F8). ``register`` zwraca False, gdy skrót zajął inny program."""
 
     def __init__(self, on_hotkey: Callable[[int], None]) -> None:
         self._registered: set[int] = set()
@@ -281,17 +356,17 @@ class GlobalHotkeys:
     def is_registered(self, hotkey_id: int) -> bool:
         return hotkey_id in self._registered
 
-    def register(self, hotkey_id: int, letter: str) -> bool:
+    def register(self, hotkey_id: int, key: str, *, bare: bool = False) -> bool:
         if not self.available:
             return False
         if hotkey_id in self._registered:
             return True
-        ok = bool(_user32.RegisterHotKey(None, hotkey_id, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                                         ord(letter.upper())))
+        modifiers = MOD_NOREPEAT if bare else MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT
+        ok = bool(_user32.RegisterHotKey(None, hotkey_id, modifiers, key_code(key)))
         if ok:
             self._registered.add(hotkey_id)
         else:
-            log.warning("Skrót Ctrl+Shift+%s zajęty (błąd %s)", letter, ctypes.get_last_error())
+            log.warning("Skrót %s%s zajęty (błąd %s)", "" if bare else "Ctrl+Shift+", key, ctypes.get_last_error())
         return ok
 
     def unregister(self, hotkey_id: int) -> None:

@@ -16,18 +16,48 @@ log = logging.getLogger("supporter.claude")
 BETAS = [
     "server-side-fallback-2026-07-01",   # fallbacks="default": odmowa modelu -> inny model w tym samym wywołaniu
     "thinking-display-updates-2026-08-18",  # krótkie notatki modelu między narzędziami
-    "compact-2026-01-12",                 # kompakcja po stronie serwera przy długiej rozmowie
+    "compact-2026-09-04",                 # streszczanie rozmowy na żądanie; potrzebne też, gdy wraca samo streszczenie
 ]
 
-COMPACTION_TRIGGER = 150_000
-"""Od ilu tokenów wejścia serwer streszcza starszą część rozmowy (minimum API: 50 000)."""
+COMPACTION_INSTRUCTIONS = """\
+Streść tę rozmowę wewnątrz znaczników <summary></summary>. Streszczenie zastąpi całą dotychczasową rozmowę: \
+dalej będziesz mieć tylko je i nowe wiadomości gracza, więc czego tu nie zapiszesz, to przepadnie.
 
-CONTEXT_MANAGEMENT: dict[str, Any] = {
-    "edits": [{"type": "compact_20260112", "trigger": {"type": "input_tokens", "value": COMPACTION_TRIGGER}}],
-}
-"""Kompakcja progowa (beta ``compact-2026-01-12``). API zwraca blok ``compaction`` na początku
-odpowiedzi; pętla dopisuje całe ``content`` do historii bez zmian, więc blok wraca w kolejnych
-zapytaniach. Historii nie przycinamy po stronie klienta: serwer sam pomija to, co przed blokiem."""
+Nie wywołuj żadnych narzędzi. Odpowiedz samym tekstem streszczenia: bez rady dla gracza i bez znaczników \
+<glos> i <ustalenie>.
+
+Zapisz po kolei (punkt bez treści pomiń):
+1. Kampania: kraj z tagiem i data w grze z ostatniej wiadomości gracza.
+2. Plan: cel kampanii, tylko jeśli podał go gracz, jego słowami, i to, co sam teraz robi. Celu, który to ty \
+proponowałeś, tu nie wpisuj.
+3. Decyzje gracza: co postanowił, kiedy (data w grze) i dlaczego. Tylko to, co sam powiedział albo potwierdził. \
+Twoja rada, na którą nie odpowiedział, nie jest jego decyzją: jej miejsce jest w punkcie 7.
+4. Zmiany, które wykonałeś w grze za jego zgodą, i te, których nie chciał.
+5. Odrzucone: czego gracz nie chciał i z jakiego powodu, żebyś nie proponował tego znowu.
+6. Styl: jak gracz lubi grać, o co prosił w sprawie twoich odpowiedzi i które pojęcia z gry już mu wyjaśniłeś.
+7. Ostatnia rada: co poleciłeś, dlaczego, skąd to wiesz (pliki gry, rady graczy, twoja ocena) i czy wiadomo, \
+że gracz to zrobił.
+8. Otwarte sprawy: tylko to, o co gracz prosił i na co nadal czeka. Swoich rad nie zamieniaj w listę zadań.
+
+Pomiń:
+- odczyty, które się starzeją: dukaty, siłę ludzką, stabilność, punkty władzy, armie, oblężenia, alerty, listy \
+kandydatów, otwarte okna. Gdy będą potrzebne, odczytasz je z gry od nowa. Liczbę zostaw tylko wtedy, gdy była \
+powodem decyzji, i podaj przy niej datę z gry;
+- surowe wyniki narzędzi, treść plików gry i notatek, przebieg szukania;
+- sprawy zakończone, które nie wpływają na dalszą grę.
+
+Jeśli rozmowa zaczyna się od wcześniejszego streszczenia, ustaleń z graczem albo ostatnich pytań sprzed przerwy, \
+przenieś z nich wszystko, co nadal obowiązuje, a gdy coś się zmieniło, zapisz tylko nową wersję. Słowa gracza \
+oddawaj blisko tego, jak je powiedział; swoje wyjaśnienia skracaj do wniosku. Nie dopisuj niczego, czego nie \
+było w rozmowie. Po polsku, w krótkich punktach, najwyżej 600 słów. Gdy brakuje miejsca, skracaj najpierw \
+punkt 7, nigdy 2, 3 i 5.
+"""
+"""Zastępuje domyślne polecenie API. Streszczenia nigdy nie pokazujemy graczowi: może powtórzyć wszystko z rozmowy."""
+
+CACHE: dict[str, Any] = {"type": "ephemeral", "ttl": "1h"}
+"""Gracz pyta co kilka albo kilkanaście minut, a domyślna pamięć promptu żyje 5: każde pytanie płaciłoby
+od nowa za opis narzędzi (22,5 tys. tokenów, zmierzone 2026-12-27) i całą rozmowę. Godzinna kosztuje
+2x cenę wejścia zamiast 1,25x przy zapisie, a zwraca się już przy drugim pytaniu."""
 
 COMMUNITY_TOOLS: list[dict[str, Any]] = [
     {
@@ -46,11 +76,25 @@ COMMUNITY_TOOLS: list[dict[str, Any]] = [
 
 SEARCH_NOTE = "Szukam na wiki i forum…"
 FETCH_NOTE = "Czytam stronę…"
-COMPACTION_NOTE = "Porządkuję pamięć długiej rozmowy…"
+
+
+NO_CREDIT = "Na koncie Claude skończyły się środki. Doładuj je na platform.claude.com/spending/billing."
+
+
+def _out_of_credit(exc: Exception) -> bool:
+    if isinstance(exc, (anthropic.PaymentRequiredError, anthropic.EnforcedSpendLimitReachedError,
+                        anthropic.ContractSpendLimitReachedError)):
+        return True
+    if getattr(exc, "type", None) == "billing_error":
+        return True
+    # to samo bywa zwykłym 400; bez tego gracz czytałby „Zacznij nową rozmowę” i kręcił się w kółko
+    return isinstance(exc, anthropic.BadRequestError) and "credit balance" in str(exc).lower()
 
 
 def player_message(exc: Exception) -> str:
     """Jedna linijka dla gracza: co się stało i co zrobić."""
+    if _out_of_credit(exc):
+        return NO_CREDIT
     if isinstance(exc, anthropic.AuthenticationError):
         return "Klucz Claude nie działa. Wklej nowy klucz."
     if isinstance(exc, anthropic.PermissionDeniedError):
@@ -102,15 +146,15 @@ class ClaudeClient:
             async with self._client.beta.messages.stream(
                 model=self.main_model,
                 max_tokens=64000,
-                system=[{"type": "text", "text": system}],
+                # osobny znacznik: „Nowa rozmowa” dalej korzysta z zapamiętanych narzędzi i poleceń
+                system=[{"type": "text", "text": system, "cache_control": CACHE}],
                 messages=messages,
                 tools=[*tools, *COMMUNITY_TOOLS],
                 betas=BETAS,
                 fallbacks="default",
                 thinking={"type": "adaptive", "display": "updates"},
                 output_config={"effort": "medium"},
-                cache_control={"type": "ephemeral"},
-                context_management=CONTEXT_MANAGEMENT,
+                cache_control=CACHE,
             ) as stream:
                 async for event in stream:
                     self._forward(event, on_progress, on_text)
@@ -126,9 +170,34 @@ class ClaudeClient:
             "tura: stop=%s model=%s usage=%s", message.stop_reason, message.model,
             getattr(message, "usage", None),
         )
-        if any(getattr(block, "type", "") == "compaction" for block in message.content):
-            log.info("serwer skompaktował rozmowę (blok compaction w odpowiedzi)")
         return to_model_turn(message)
+
+    async def compact(
+        self, *, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> list[Any] | None:
+        """Streszczenie całej rozmowy jednym zapytaniem. Model, polecenie, narzędzia i znaczniki cache jak w
+        ``stream_turn``: inaczej zapłacilibyśmy za całą rozmowę od nowa, zamiast odczytać ją z cache."""
+        try:
+            async with self._client.beta.messages.stream(
+                model=self.main_model,
+                max_tokens=16000,
+                system=[{"type": "text", "text": system, "cache_control": CACHE}],
+                messages=messages,
+                tools=[*tools, *COMMUNITY_TOOLS],
+                betas=BETAS,
+                thinking={"type": "adaptive", "display": "updates"},
+                output_config={"effort": "medium"},
+                cache_control=CACHE,
+                compaction={"type": "summarize", "instructions": COMPACTION_INSTRUCTIONS},
+            ) as stream:
+                message = await stream.get_final_message()
+        except (anthropic.APIError, ValueError) as exc:
+            log.warning("Streszczenie rozmowy nie powiodło się (%s): %s", type(exc).__name__, exc)
+            return None
+        log.info("streszczenie: stop=%s usage=%s", message.stop_reason, getattr(message, "usage", None))
+        if message.stop_reason != "compaction" or not message.content or not message.content[0].content:
+            return None
+        return list(message.content)
 
     @staticmethod
     def _forward(event: Any, on_progress: Callable[[str], None], on_text: Callable[[str], None]) -> None:
@@ -139,8 +208,6 @@ class ClaudeClient:
             block = event.content_block
             if getattr(block, "type", "") == "server_tool_use":
                 on_progress(FETCH_NOTE if block.name == "web_fetch" else SEARCH_NOTE)
-            elif getattr(block, "type", "") == "compaction":
-                on_progress(COMPACTION_NOTE)
         elif kind == "content_block_stop":
             block = getattr(event, "content_block", None)
             if getattr(block, "type", "") == "thinking":
@@ -179,12 +246,26 @@ def first_line(text: str, limit: int = 140) -> str:
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
+def kept_blocks(content: list[Any]) -> list[Any]:
+    """Gdy model odmówił w połowie i dokończył zapasowy, jego urwanych myśli i wywołań narzędzi nie wykonujemy
+    ani nie odsyłamy (dokumentacja: „Send the turn back”). Zwykła odpowiedź przechodzi bez zmian."""
+    kinds = [getattr(block, "type", "") for block in content]
+    if "fallback" not in kinds:
+        return list(content)
+    last = len(kinds) - 1 - kinds[::-1].index("fallback")
+    answered = {getattr(block, "tool_use_id", None) for block in content}
+    return [block for n, (kind, block) in enumerate(zip(kinds, content)) if n >= last
+            or kind not in ("tool_use", "thinking", "redacted_thinking", "connector_text", "server_tool_use")
+            or kind == "server_tool_use" and block.id in answered]
+
+
 def to_model_turn(message: Any) -> ModelTurn:
+    content = kept_blocks(message.content)
     tool_uses: list[ToolUse] = []
     texts: list[str] = []
     cited: dict[str, Source] = {}
     found: dict[str, Source] = {}
-    for block in message.content:
+    for block in content:
         kind = getattr(block, "type", "")
         if kind == "tool_use":
             raw = block.input if isinstance(block.input, dict) else {}
@@ -205,12 +286,23 @@ def to_model_turn(message: Any) -> ModelTurn:
     # Pokazujemy źródła, na które odpowiedź się powołuje; bez cytatów - kilka pierwszych wyników.
     sources = list(cited.values()) or list(found.values())[:MAX_UNCITED_SOURCES]
     return ModelTurn(
-        content=list(message.content),
+        content=content,
         stop_reason=message.stop_reason,
         tool_uses=tool_uses,
         text="".join(texts).strip(),
         sources=sources,
+        context_tokens=context_tokens(getattr(message, "usage", None)),
     )
+
+
+def context_tokens(usage: Any) -> int:
+    """Ile tokenów ma rozmowa po tej odpowiedzi. Z ostatniego przebiegu modelu: suma na górze liczy ten sam cache
+    kilka razy, gdy w jednej odpowiedzi było wyszukiwanie w sieci."""
+    passes = [step for step in getattr(usage, "iterations", None) or []
+              if getattr(step, "type", "") in ("message", "fallback_message")]
+    last = passes[-1] if passes else usage
+    return sum(getattr(last, name, None) or 0 for name in
+               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
 
 
 MAX_UNCITED_SOURCES = 4

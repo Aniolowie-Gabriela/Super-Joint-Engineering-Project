@@ -27,10 +27,19 @@ i `DefaultConfirm/Description`.
 
 ## Blokada prawdziwej myszy na czas kliknięć
 
-`eu4_supporter/game/input_guard.py`. Procedura obejmuje blokadą tylko sekwencję „wskaż, sprawdź,
-kliknij”: `_Run.click`, `click_by_point`, `_click_row`, kliknięcie suwaka budżetu, alertu, armii
-na mapie i rozkaz marszu (razem ze skokiem kamery). Odczyty, podpowiedzi i cała tura modelu działają
-bez blokady.
+`eu4_supporter/game/input_guard.py`. Od 2026-12-26 mysz jest blokowana tylko wtedy, gdy musi:
+
+- **Kliknięcia sprawdzane przez Tongs** (`tongs_ui_click`, `tongs_event_choose`) idą najpierw z wolną
+  myszą. Gdy mysz gracza zabrała wskaźnik, Tongs odmawia (`covered`, `not_visible`), zamiast kliknąć
+  obok. Dopiero wtedy druga próba idzie z blokadą, a reszta kliknięć tej procedury od razu z blokadą.
+- **Kliknięcia w punkt, najechania po podpowiedź i praca na mapie** (`tongs_click_point`, suwak
+  budżetu, alert, armia, marsz) nie mają tego sprawdzenia, więc zawsze idą z blokadą.
+- Te same zasady obejmują narzędzia wołane wprost przez model i wybór opcji wydarzenia
+  (`TongsGameBridge._call_input`); wcześniej szły zupełnie bez blokady.
+- **Po blokadzie kursor dogania rękę:** hak sumuje połknięte ruchy i na koniec stawia kursor tam,
+  gdzie gracz go doprowadził. Połkniętych kliknięć nie powtarzamy.
+
+Pierwsza próba z wolną myszą nie była jeszcze sprawdzona w działającej grze.
 
 - Hak `WH_MOUSE_LL` (bez uprawnień administratora) na osobnym wątku połyka ruch, wciśnięcia
   przycisków i kółko prawdziwej myszy. Puszczenie przycisku zawsze przechodzi, żeby przycisk nie
@@ -411,17 +420,21 @@ wierzch); wyniki z oboma oknami na wierzchu się nie różniły.
   jeszcze raz, potem dopiero klika herb.
 - Zakładki: Dwór `1`, Dyplomacja `3`, Gospodarka `4`, Stany `k`. **Wojsko nie ma klawisza w Tongs** —
   zostaje klik `countryview/countryview_tabs/tab_military`.
-- `Return` zatwierdza `DefaultConfirm` (Ok). Używany tylko w trybie „szybkim” (niżej).
+- `Return` zatwierdza `DefaultConfirm` (Ok), ale trafia do okna, które akurat jest na wierzchu. Od
+  2026-12-27 żadna procedura go nie naciska: zgoda idzie tylko przez przycisk `AgreeButton` okna,
+  którego treść procedura sprawdziła (niżej, „Zmiany za zgodą gracza”).
 - Otwarcie Sejmu (klik alertu) zamyka widok kraju (zmierzone). Okno Sejmu zamyka jego `close_button`
   (zmierzone). Lista spraw (`select_new_issue_window`) jest dzieckiem `parliament_window`, więc procedura
   nie klika już „Back”; tej ścieżki nie zmierzyłem na żywo, bo w tej kampanii trwa debata.
 
-### Kiedy wolno klikać punktem i zatwierdzać Return („tryb szybki”)
+### Kiedy wolno klikać punktem („tryb szybki”)
 
 Gra zatrzymana (`tongs_state.paused`) i w drzewie poziomu 0 tylko HUD, widoki kraju, ToolTip, sieroty,
 ikony mapy i okno, którego procedura się spodziewa (`DefaultConfirm`, `parliament_window`). Wtedy nic
 nie zasłoni widżetu i nie wyskoczy wydarzenie, więc `tongs_click_point` w punkt z ostatniego odczytu
-(w krótkiej blokadzie myszy) zastępuje `tongs_ui_click`, a `Return` — klik Ok. Inaczej stara droga.
+(w krótkiej blokadzie myszy) zastępuje `tongs_ui_click`. Inaczej stara droga. Ok w oknie potwierdzenia
+zawsze klika `tongs_ui_click` (ok. 1 s zamiast 0,12 s klawisza `Return`, więc czasy zatrudniania z tabeli
+niżej są dziś dłuższe o ok. 1 s na doradcę).
 
 ### Drzewu można ufać po własnej akcji
 
@@ -454,3 +467,82 @@ dostawały po 3 próby na każdą ikonę.
 Cały ciąg overview → advisors_fill → sejm_issues → estates → budget_set → close_windows:
 21,9 s (pierwsza wersja, z jednym zatrudnieniem) i 13,8 s (wersja końcowa, bez wolnych miejsc);
 z jednym zatrudnieniem ok. 17 s. Przed zmianami ten sam ciąg kosztował ok. 60 s.
+
+## Zmiany za zgodą gracza (2026-12-27)
+
+Model może zmianę tylko zaproponować: `TongsGameBridge.plan` układa zdanie z ostatnich odczytów i niczego
+nie wysyła do gry, a `perform` klika dopiero po zgodzie gracza. Lista: `CONSENT_TOOLS` w `bridge.py`.
+Nigdy w tej liście: `game_advisors_fill`, `game_sejm_debate` (początku debaty nikt nie zmierzył), dyplomacja,
+marsze, odrzucanie alertów, opcje wydarzeń, wolne kliknięcia i klawisze.
+
+Zasady procedur, które coś zmieniają:
+
+- nie ruszają, gdy na ekranie jest już okno potwierdzenia (`DefaultConfirm`, `DefaultDiplomacyDialog`,
+  `ConfirmAndNameLeaderDialog`). Każde późniejsze jest więc ich własne;
+- zgadzają się tylko na okno, którego tytuł i opis nazywają to, co kliknęły. Inny albo pusty tekst to
+  `DeclineButton` i błąd;
+- po Ok czytają skutek z gry. Bez widocznego skutku wynik to `changed = "unknown"`, nigdy sukces, i żadna
+  nie próbuje drugi raz. Tak samo, gdy po kliknięciu wyboru gra o nic nie zapytała: mogła go przyjąć od razu.
+  Edykt jest wtedy sprawdzany na liście stanów;
+- gdy skutek jest już odczytany, nieudany odczyt złota albo zamykanie okna nie zmienia wyniku w błąd;
+- swoje okno zamykają przez `DeclineButton` i sprawdzają, czy zniknęło (do 3 kliknięć), także po Stop
+  (`tongs_cancel`) i po nieudanych odczytach. Gdy nie wiadomo, czy zniknęło, gracz dostaje prośbę o Cancel.
+  Że pierwsze Cancel bywa zgubione jak pierwsze Ok, to założenie, nie pomiar;
+- przywilej jest wybierany z listy po tytule, nie po numerze wiersza.
+
+Teksty listy przywilejów w grze (dziennik z 2026-12-27): `effects` zaczyna się od „Effect:” (gdy skutki są) albo
+„Effects:” (gdy ich nie ma), a `cooldown` to „Can't be revoked until 1469.11.11”. Ta data jest liczona od dziś, więc
+przesuwa się z kalendarzem gry.
+
+| Zmiana | Tytuł okna | Co musi być w opisie | Skutek czytany po Ok |
+|---|---|---|---|
+| doradca | (nie sprawdzany) | imię i nazwisko | nazwisko na miejscu doradcy |
+| rywal | „Confirm Rival” | nazwa kraju | flaga w `rivals_box` |
+| przywilej | „Grant Privilege” | tytuł przywileju i stan w pierwszym pytaniu | liczba przywilejów albo lojalność stanu |
+| ziemie korony | słowo akcji: „Titles”, „Diet”, „Seize” | niepusty | udział ziem korony; sejmik: nowe wydarzenie |
+| generał | „Confirm new leader” | cena w MIL, bez „Conquistador” | nowe nazwisko albo wydane MIL |
+| edykt | „Confirm State Edict” | „Enacting”, nazwa edyktu i stan | wiersz stanu na liście edyktów |
+
+Tytuły (poza edyktem) są zmierzone. Opisy okien rywala i przywileju oraz wszystkie teksty edyktów pochodzą
+z plików lokalizacji 1.37.5: gdyby gra pisała co innego, procedura anuluje okno i niczego nie zmieni.
+
+## Edykty stanów — NIE ZMIERZONE NA ŻYWO
+
+`eu4_supporter/game/state_edicts.py` (`game_edicts`, `game_edict_set`). Selektory i teksty pochodzą z plików
+`interface/macrobuildinterface_override.gui`, `interface/provinceview.gui` i z lokalizacji. Testy sprawdzają
+logikę na atrapie, nie w grze. Dlatego każdy etap poddaje się po 4 s, a cały odczyt po 12 s (sprzątanie osobno).
+`game_edicts` po błędzie odstawia ekran i mówi modelowi, żeby gracz sam otworzył edykty. Przy drugim błędzie w tej
+samej grze już o to nie prosi, a `plan` zamiast odsyłać do odczytu mówi, że gracz musi ustawić edykt sam.
+
+- Okno budowy: klawisz `b`, zapasowo `topbar/open_build_interface_button`. Oba przełączają, więc procedura
+  najpierw czyta. Okno `macro_build_interface` wjeżdża z x = -400 w 250 ms.
+- Strona stanów: `macro_build_interface/states_button` (pole wyboru; nie jego klawisz `9`, bo w widoku kraju to
+  decyzje). Karta edyktów: `states_header/tabs_gridbox/tab_entry[n]/button` z ikoną
+  `GFX_macro_states_tab_edict`.
+- Wiersze: `states_tab_edicts/listbox//states_tab_edicts_entry[i]/` z polami `state_name`, `current_edict`,
+  `time` i przyciskiem `pick_edict`.
+- Lista edyktów: `//edicts_window` (nie wiadomo, pod którym oknem), w niej `edicts_list_title`,
+  `edicts_listbox/state_edict_entry[i]/select_edicts_button` i `close_edicts_button`.
+- `game_edicts` nie zamyka tego, na co gracz patrzy: przy otwartej prowincji, armii, przywilejach, Sejmie albo
+  innej karcie okna budowy odmawia. Widok kraju otwarty przez gracza zamyka i otwiera z powrotem.
+- `game_edict_set` przełącza otwarte okno budowy gracza na kartę edyktów i zostawia je tam, mówiąc o tym w wyniku.
+
+Do zmierzenia (na osobnym zapisie, bo edykt blokuje się na 12 miesięcy):
+
+1. Sam odczyt:
+   - czy `b` otwiera i zamyka okno budowy, i czy zamknięte znika z drzewa poziomu 0 (jeśli zostaje: jakie ma `rect`);
+   - `checked` na `states_button`; ikony w `tab_entry`;
+   - dokładne teksty `state_name`, `current_edict` i `time`; czy terytoria też są na liście;
+   - czy strona stanów zmienia tryb mapy, a `tongs_map_mode` przyjmuje numer z `tongs_state`;
+   - czy `pick_edict` otwiera `//edicts_window`, pod którym oknem i z jakim tytułem;
+   - czy na liście jest wiersz „No Edict!”; co mówi `enabled` i podpowiedź przy edykcie zablokowanym;
+   - czy wiersze poza ramką listy mówią `visible`, i ile pikseli przesuwa jeden krok kółka;
+   - czy otwarcie okna budowy zamyka okno prowincji, armii i widok kraju.
+2. Jedno wydanie edyktu i jedno „Cancel”:
+   - czy gra zawsze pyta, oraz tytuł i opis `DefaultConfirm` (przy wydaniu, zamianie i zdjęciu);
+   - czy wiersz stanu zmienia się przy zatrzymanej grze, czy lista sama się zamyka i czy zmienia kolejność;
+   - porównanie z ręcznym zapisem: `map_area_data/<obszar>/state/country_state/active_edict`.
+3. Czasy: szacunek z kosztów wywołań to ok. 11 s odczyt, 15 s wydanie edyktu, 5–8 s odczyt, który się nie uda.
+
+Do zmierzenia przy okazji: `game_general_recruit`, `game_rivals_set` i `game_estate_privilege_grant` z nowym
+sprawdzaniem okien, oraz zatrudnienie doradcy na zajęte miejsce.

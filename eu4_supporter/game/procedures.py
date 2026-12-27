@@ -33,21 +33,27 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import jsonschema
 
-from eu4_supporter.contracts import ToolOutcome, ToolSpec
+from eu4_supporter.contracts import Changed, PlannedCall, ToolOutcome, ToolSpec
 from eu4_supporter.game import input_guard, ui_reader
 from eu4_supporter.game.setup_specs import KEEP_OPEN_SCHEMA, SETUP_NAMES, SETUP_SPECS
+
+if TYPE_CHECKING:
+    from eu4_supporter.game.country_setup import CrownAction, Estate, Privilege, RivalCandidate, Slider
+    from eu4_supporter.game.state_edicts import Choice, StateRow
 
 log = logging.getLogger(__name__)
 
 Raw = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 Sleep = Callable[[float], Awaitable[Any]]
 CountryNamer = Callable[[str], "str | None"]
+T = TypeVar("T")
 
 # --------------------------------------------------------------------------- timing and limits
 
@@ -63,6 +69,10 @@ POINTER_TRIES = 3     # re-moves while tongs_cursor says the real mouse has the 
 CLEANUP_RESERVE = 40  # steps over the cap for closing what the procedure opened: two windows() reads
                       # (1 + 2 per non-HUD window each) and a probe + click per window to close
 KEPT_TTL = 180.0      # s: a country view a procedure left open (keep_open) is trusted this long without a probe
+ABANDON_S = 8.0       # s: at most this long to cancel our dialog (and close our windows) after the player's Stop
+PRICE_SLACK = 0.5     # a price may rise by this much between the player's consent and the click
+PAY_SLACK = 0.05      # what is paid every month: only the rounding
+SUMMARY_CHARS = 300   # the player's line after ``perform``; a reason from the game can be long
 # A diplomatic request icon (measured 2026-12-10 at 1920×1080: 96×96 px at (480, 117), a row under the topbar)
 # is no window over ours: the fast mode allows it while it stays in that top band.
 DIPLO_ICON = "diplomessageicon_entry_window"
@@ -117,20 +127,34 @@ ALERT_WINDOW = "alerts_parent/alerticon_window[{i}]"
 
 # Keyboard (measured 2026-12-10, EU4 1.37.5, game in the background too): tongs_key takes ~0.12 s,
 # tongs_ui_click ~1 s. F1 is the shield's shortcut (topbar.gui) and toggles the country view like the
-# shield; the tab shortcuts (countryview.gui) switch an open country view and do nothing without one;
-# Return is DefaultConfirm/AgreeButton's extra_shortcut (eu3dialog.gui). Military's "." has no Tongs key.
+# shield; the tab shortcuts (countryview.gui) switch an open country view and do nothing without one.
+# Return agrees in DefaultConfirm too, but it goes to whatever window is on top: never used, a dialog is
+# agreed to only with its own button. Military's "." has no Tongs key.
 COUNTRY_KEY = "f1"
-TAB_KEYS = {"court": "1", "diplomacy": "3", "economy": "4", "estates": "k"}
-CONFIRM_KEY = "return"
+# 1, 3, 4 and k are measured; the rest are the shortcuts countryview.gui gives (1.37.5). A key that does
+# not take is noticed and the tab button is clicked instead (_switch_tab). Religion ",", military "." and
+# subjects "'" have no Tongs key.
+TAB_KEYS = {"court": "1", "government": "2", "diplomacy": "3", "economy": "4", "trade": "5", "technology": "6",
+            "ideas": "7", "missions": "8", "decisions": "9", "stability": "0", "estates": "k"}
 TAB = "countryview/countryview_tabs/tab_{}"
 VIEWS = {
     "court": "countrycourtview", "diplomacy": "countrydiplomacyview", "economy": "countryeconomyview",
-    "estates": "countryestatesview", "military": "countrymilitaryview",
+    "estates": "countryestatesview", "military": "countrymilitaryview", "government": "countrygovernmentview",
+    "trade": "countrytradeview", "technology": "countrytechnologyview", "ideas": "countryideasview",
+    "missions": "countrymissionsview", "decisions": "countrydecisionsview", "stability": "countrystabilityview",
+    "religion": "countryreligionview", "subjects": "countrysubjectsview",
 }
-TABS_PL = {"court": "Dwór", "diplomacy": "Dyplomacja", "economy": "Gospodarka", "estates": "Stany", "military": "Wojsko"}
+TAB_BUTTONS = {"government": "gov"}  # tab_gov; every other button is tab_<name>
+TABS_PL = {"court": "Dwór", "diplomacy": "Dyplomacja", "economy": "Gospodarka", "estates": "Stany", "military": "Wojsko",
+           "government": "Ustrój", "trade": "Handel", "technology": "Technologia", "ideas": "Idee",
+           "missions": "Misje", "decisions": "Decyzje", "stability": "Stabilność", "religion": "Religia",
+           "subjects": "Poddani"}
 COUNTRY_VIEWS = frozenset((COUNTRYVIEW, *VIEWS.values()))
 ADVISOR_NAMES = "countrycourtview/abilities_listbox/*/advisor_name"
 COURT_SELECT = "countrycourtview/court_select"
+
+MACRO = "macro_build_interface"          # the macro builder ("b"); closed, it waits at x = -400
+EDICTS_WINDOW = "edicts_window"          # a state's edict list; where the game hangs it is not measured
 
 COURT_WINDOWS = (CONFIRM, COURT, COUNTRYVIEW)
 DIPLO_WINDOWS = ("DefaultDiplomacyDialog", "countrydiplomacyview", COUNTRYVIEW, PROVINCEVIEW)
@@ -138,7 +162,7 @@ NO_ADVISOR = {"", "no advisor", "brak doradcy"}
 DIALOGS = (CONFIRM, DIPLO_DIALOG, LEADER_DIALOG)
 # windows over the country views with their own close button (measured 2026-12-10); closed before
 # the views, which they cover (the estates view's close button lies under the privileges window)
-OVERLAYS = ("estate_privileges_window", "parliament_window")
+OVERLAYS = ("estate_privileges_window", "parliament_window", EDICTS_WINDOW)
 CLEANUP_UNKNOWN = "nie wiem, które (zamykanie przerwane)"
 NOISE_WINDOW = re.compile(r"^(fort|unit)_mapicon", re.I)
 
@@ -258,8 +282,7 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         description=(
             "Opens the court, lists the advisor candidates for one slot and closes the view again. Answers "
             "with each candidate's number, name, skill, effect, hiring price, monthly cost and whether we can "
-            "afford it, plus the advisor now in the slot and the gold. Use before game_advisor_hire when the "
-            "player wants to choose; to simply fill empty slots use game_advisors_fill."
+            "afford it, plus the advisor now in the slot and the gold. Hires nobody."
         ),
         input_schema=_obj({"slot": SLOT_SCHEMA, "keep_open": KEEP_OPEN_SCHEMA}, ["slot"]),
     ),
@@ -267,10 +290,8 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_advisor_hire",
         kind="act",
         description=(
-            "Hires an advisor into a slot: opens the court, picks the candidate (by name, else by its number "
-            "from game_advisor_candidates), confirms the recruitment, checks the gold and the slot afterwards "
-            "and closes the view. Refuses when we cannot afford the candidate. Hiring into an occupied slot "
-            "replaces the current advisor: only do it when the player wants that. Give name or candidate."
+            "Hires an advisor into a slot, by the name from game_advisor_candidates. In an occupied slot he replaces "
+            "the current advisor."
         ),
         input_schema=_obj({
             "slot": SLOT_SCHEMA,
@@ -320,6 +341,20 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         }, ["orders"]),
     ),
     ToolSpec(
+        name="game_open_view",
+        kind="read",  # opens a tab to read it; changes nothing in the country
+        description=(
+            "Opens one tab of the player's country view and leaves it open, so you can read it with game_ui_read "
+            "(the answer names the window to pass as selector) and game_tooltip. It only shows the tab: nothing in "
+            "the country changes. The diplomacy tab shows the country looked at last: check the flag of "
+            "countrydiplomacyview/countryshield. Lists show only the rows on screen (tongs_scroll over the list "
+            "brings the next ones)."
+        ),
+        input_schema=_obj({
+            "view": {"type": "string", "enum": list(VIEWS), "description": "The tab to open."},
+        }, ["view"]),
+    ),
+    ToolSpec(
         name="game_close_windows",
         kind="read",  # only the interface: dialogs are cancelled, never agreed to; nothing for the journal
         description=(
@@ -335,8 +370,9 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         description=(
             "Lists the alerts shown right of the country's coat of arms (free advisor slot, truce expiring, too "
             "few rivals, growing corruption, estates, ...): number, priority (low/medium/high), a Polish title "
-            "where known and the game's own English title and tooltip text. It moves the game's pointer over each "
-            "alert to read it. Use the numbers with game_alert_open and game_alert_dismiss."
+            "where known and the game's own English title and tooltip text. They are reminders of what can be "
+            "set, not a list of what matters most. It moves the game's pointer over each "
+            "alert to read it. Use the numbers with game_alert_open."
         ),
         input_schema=_obj({}, []),
     ),
@@ -370,7 +406,7 @@ PROCEDURE_NAMES = frozenset(spec.name for spec in PROCEDURE_SPECS)
 # Measured 2026-12-10: Tongs may start answering every ui tree / find with this error and keeps
 # doing so until the game restarts. Nothing in the interface can be read then: stop at once.
 REGISTRY_ERROR = "widget registry is unreadable"
-MSG_REGISTRY = ("Gra przestała udostępniać Supporterowi odczyt okien (błąd Tongs). Zapisz grę i uruchom ją "
+MSG_REGISTRY = ("Gra przestała udostępniać Supporterowi odczyt okien. Zapisz grę i uruchom ją "
                 "ponownie — do tego czasu nie widzę interfejsu.")
 
 
@@ -428,6 +464,16 @@ class ScreenRead:
     moved: bool         # the game's pointer was moved (callers hand it back with tongs_release)
 
 
+def _outside(node: Mapping[str, Any]) -> bool:
+    """The widget's rect lies wholly left of or above the game window."""
+    rect = node.get("rect")
+    if not isinstance(rect, Mapping):
+        return False
+    sides = [(rect.get(at), rect.get(size)) for at, size in (("x", "w"), ("y", "h"))]
+    return any(isinstance(at, (int, float)) and isinstance(size, (int, float)) and size > 0 and at + size <= 0
+               for at, size in sides)
+
+
 async def probe_windows(call: Raw, roots: Iterable[Any], trusted: Iterable[str] = ()) -> ScreenRead:
     """The top-level windows of a ``tongs_ui_tree`` depth-0 answer that are actually on screen.
 
@@ -456,6 +502,9 @@ async def probe_windows(call: Raw, roots: Iterable[Any], trusted: Iterable[str] 
         if label in seen:
             continue
         seen.add(label)
+        if _outside(root):
+            off_screen += 1  # a panel parked beside the screen until it slides in (the macro builder, x = -400)
+            continue
         needs = ui_reader.needs_probe(name) and ui_reader.base_name(name).lower() not in trust
         point = ui_reader.probe_point(root) if probing and needs else None
         if point is None:
@@ -510,8 +559,68 @@ def fmt(value: float | None) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def counted(value: float, one: str, few: str, many: str, part: str) -> str:
+    """A number with its noun: "1 dukat", "2 dukaty", "5 dukatów", "15,2 dukata"."""
+    number = fmt(value).replace(".", ",")
+    if "," in number:
+        return f"{number} {part}"
+    n = abs(int(number))
+    return f"{number} " + (one if n == 1 else few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many)
+
+
+def ducats(value: float) -> str:
+    return counted(value, "dukat", "dukaty", "dukatów", "dukata")
+
+
+def mil_points(value: float) -> str:
+    return counted(value, "punkt wojskowy", "punkty wojskowe", "punktów wojskowych", "punktu wojskowego")
+
+
+MONTHS_PL = {
+    "january": "stycznia", "february": "lutego", "march": "marca", "april": "kwietnia", "may": "maja",
+    "june": "czerwca", "july": "lipca", "august": "sierpnia", "september": "września", "october": "października",
+    "november": "listopada", "december": "grudnia",
+}
+
+
+def game_date(text: Any) -> tuple[int, int, int] | None:
+    """(year, month, day) of the first date in a game text: "1469.11.11" (measured) or "11 November 1445"."""
+    said = fold(text)
+    if m := re.search(r"(\d{3,4})\.(\d{1,2})\.(\d{1,2})", said):
+        year, month, day = int(m[1]), int(m[2]), int(m[3])
+    elif (m := re.search(r"(\d{1,2}) ([a-z]+),? (\d{3,4})", said)) and m[2] in MONTHS_PL:
+        year, month, day = int(m[3]), [*MONTHS_PL].index(m[2]) + 1, int(m[1])
+    else:
+        return None
+    return (year, month, day) if 1 <= month <= 12 else None
+
+
+def date_pl(date: tuple[int, int, int]) -> str:
+    year, month, day = date
+    return f"{day} {[*MONTHS_PL.values()][month - 1]} {year}"
+
+
 def _norm(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+
+def fold(text: Any) -> str:
+    """A game name for comparing: case, colour codes and diacritics off ("§YMałopolska§!" == "malopolska")."""
+    plain = _norm(ui_reader.clean_text(str(text or ""), limit=None)).replace("ł", "l")
+    return "".join(c for c in unicodedata.normalize("NFKD", plain) if not unicodedata.combining(c))
+
+
+def says(text: Any, wanted: str, others: Iterable[str] = ()) -> bool:
+    """The game's text names ``wanted`` as whole words, and no longer name among ``others`` that contains it
+    ("Prussia" is not named by "East Prussia"). An empty text names nothing."""
+    said, key = fold(text), fold(wanted)
+    if not key or not re.search(rf"(?<!\w){re.escape(key)}(?!\w)", said):
+        return False
+    return not any(key != other and key in other and other in said for other in map(fold, others))
+
+
+def no_advisor(name: Any) -> bool:
+    return _norm(name) in NO_ADVISOR
 
 
 def _base(node: Mapping[str, Any]) -> str:
@@ -612,6 +721,11 @@ def _under(widget: str, parent: str) -> bool:
     return bool(p) and (w == p or w.startswith(p + "/"))
 
 
+REFUSED = frozenset({"not_found", "ambiguous", "not_visible", "stale", "disabled", "covered", "input_disabled",
+                     "process_mismatch"})
+"""Errors with which Tongs says that it did not click. After any other one (a timeout) the click may have gone."""
+
+
 def _pointer_refusal(answer: Mapping[str, Any]) -> bool:
     """tongs_ui_click refused in a way the click by point may fix: covered by nothing (the real
     mouse took the pointer, measured) or not visible (a drawn widget with visible false)."""
@@ -629,7 +743,8 @@ _CLICK_REASONS = {
 
 
 def _click_reason(answer: Mapping[str, Any]) -> str:
-    return _CLICK_REASONS.get(str(answer.get("error")), "gra odmówiła kliknięcia")
+    error = str(answer.get("error"))
+    return _CLICK_REASONS.get(error, "gra odmówiła kliknięcia" if error in REFUSED else "gra nie odpowiedziała")
 
 
 def _is_popup(window: str) -> bool:
@@ -659,6 +774,22 @@ class _Fail(Exception):
         self.detail = detail
 
 
+def _moved_on(what_pl: str, detail: str = "") -> _Fail:
+    """The game is not what the player saw when he agreed: nothing is changed."""
+    return _Fail(f"Coś się zmieniło: {what_pl}. Niczego nie zrobiłem.", detail)
+
+
+def _not_allowed(message_pl: str, tip: str, facts: list[str], detail: str) -> _Fail:
+    """The game refuses. Its own reason (the tooltip) is in English: the model gets it whole, the player its date
+    or where to see it."""
+    if not tip:
+        return _Fail(f"{message_pl}.", detail)
+    facts.append(f"Podpowiedź gry: {tip}")
+    date = game_date(tip)
+    why = f"Najwcześniej {date_pl(date)}." if date else "Powód zobaczysz w grze, gdy najedziesz na ten przycisk."
+    return _Fail(f"{message_pl}. {why}", detail)
+
+
 class _RegistryBroken(_Fail):
     """Tongs cannot read the widget registry any more (sticky until the game restarts)."""
 
@@ -685,11 +816,48 @@ class _Run:
         self.unchecked_tab: str | None = None  # a country tab switched by key, not read back yet (_on_tab)
         self.trusted: set[str] = set()  # windows known drawn without a probe (a view the last step kept open)
         self._window_size: tuple[int, int] | None = None
+        self.mouse_busy = False  # the player's mouse spoiled a free click of this run: block it from now on
+        self.agreed = False        # a click that changes the game went out and its effect was not seen yet
+        self.done = False          # at least one change was seen to take
+        self.picked = False        # our last click may have changed the game without asking: no dialog of ours showed yet
+        self.dialog: str | None = None  # the confirmation this run is opening: cancelled when it is stopped
+        self.dialog_note = ""      # what became of that confirmation after a failure, for the player (``_cancel``)
+        self.undo: Callable[[], Awaitable[Any]] | None = None  # puts the player's screen back when it is stopped
+        self.roots: dict[str, dict[str, Any]] = {}  # the top-level windows before an acting run's first step
+        self.deadline: float | None = None  # monotonic: a step on unmeasured widgets gives up then (``within``)
+        self.limit: float | None = None     # monotonic: the same for the whole run, whatever its stages allow
+
+    @property
+    def changed(self) -> Changed:
+        return "unknown" if self.agreed or self.picked else "yes" if self.done else "no"
+
+    def picks(self, dialog: str) -> None:
+        """The next click should bring up this confirmation. Until it shows, or the game refuses the click, the game
+        may have taken the change without asking."""
+        self.dialog, self.picked = dialog, True
+
+    def sent(self, answer: Mapping[str, Any]) -> None:
+        """Notes a click that changes the game, unless Tongs said that it did not click."""
+        if answer.get("ok") is True or answer.get("error") not in REFUSED:
+            self.agreed = True
+
+    def took(self) -> None:
+        """The change was read back from the game."""
+        self.agreed, self.picked, self.done, self.dialog = False, False, True, None
+
+    def ends_in(self, seconds: float) -> None:
+        self.limit = time.monotonic() + seconds
+
+    def within(self, seconds: float | None) -> None:
+        ends = (self.limit, None if seconds is None else time.monotonic() + seconds)
+        self.deadline = min((t for t in ends if t is not None), default=None)
 
     async def call(self, name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         args = dict(args or {})
         if self.broken:
             raise _RegistryBroken(f"{name} not sent: widget registry unreadable earlier in this run")
+        if self.deadline is not None and not self.cleanup and time.monotonic() > self.deadline:
+            raise _Fail("Nie doczekałem się tego okna w grze.", f"{name} not sent: out of time")
         limit = self.cap + (CLEANUP_RESERVE if self.cleanup else 0)
         if self.steps >= limit:
             raise _Fail("Przerwałem, bo to działanie wymagało zbyt wielu kroków w grze.", f"step cap {limit}")
@@ -897,20 +1065,32 @@ class _Run:
 
     async def click(self, selector: str, what_pl: str, *, soft: bool = False, retry: bool = True,
                     wait: int | None = None) -> dict[str, Any]:
-        """ui_click with the answer checked; one retry for a widget not there yet or covered, then
-        the click by point (``click_by_point``) when the game still says covered by nothing or not
-        visible. Raises _Fail on refusal unless ``soft``."""
+        """ui_click with the answer checked. The first try leaves the player's mouse free: Tongs checks
+        the widget under the pointer and refuses (never clicks elsewhere) when the real mouse took it.
+        Only then the mouse is blocked (``hold``) for one more try, and for the rest of this run's
+        clicks; last comes the click by point (``click_by_point``) when the game still says covered by
+        nothing or not visible. ``retry`` also tries again for a widget not there yet.
+        Raises _Fail on refusal unless ``soft``."""
         args: dict[str, Any] = {"selector": selector}
         if wait is not None:
             args["wait"] = wait
-        with self.hold():
+        held = self.mouse_busy
+        with self.hold() if held else contextlib.nullcontext():
             answer = await self.call("tongs_ui_click", args)
-            if answer.get("ok") is not True and retry and answer.get("error") in ("not_found", "not_visible", "covered"):
-                await self.wait(WAIT_OPEN)
+        error = None if answer.get("ok") is True else answer.get("error")
+        # "covered" on a free try may be only the player's mouse: one blocked try even without ``retry``
+        again = error in ("not_found", "not_visible", "covered") if retry else error == "covered" and not held
+        if again:
+            await self.wait(WAIT_OPEN)
+            with self.hold():
                 answer = await self.call("tongs_ui_click", args)
-            if _pointer_refusal(answer):
-                answer = await self.click_by_point(selector, answer)
+        if _pointer_refusal(answer):
+            answer = await self.click_by_point(selector, answer)
+        if error in ("covered", "not_visible") and answer.get("ok") is True:
+            self.mouse_busy = True
         if answer.get("ok") is not True and not soft:
+            if answer.get("error") in REFUSED:
+                self.picked = False
             raise _Fail(f"Nie mogłem kliknąć: {what_pl} ({_click_reason(answer)}).",
                         f"ui_click {selector}: {_error_of(answer)}")
         return answer
@@ -958,6 +1138,8 @@ class _Run:
             clicked = await self.call("tongs_click_point", {"x": x, "y": y, "button": "left"})
             if clicked.get("ok") is True:
                 return {"ok": True, "path": path, "via": "point"}
+            if clicked.get("error") not in REFUSED:
+                return clicked  # no answer: the click may have gone
         return refusal
 
     async def settle(self, seen_at: float | None) -> None:
@@ -980,8 +1162,9 @@ class _Run:
         clicked = False
         for attempt in range(CONFIRM_TRIES):
             answer = await self.click(selector, what_pl, soft=True, retry=False)
-            if answer.get("ok") is True:
-                clicked = True
+            self.sent(answer)
+            if answer.get("ok") is True or answer.get("error") not in REFUSED:
+                clicked = True  # or it may have been: Tongs did not answer
                 await self.wait(WAIT_OPEN)
                 if await self.await_shown(dialog, shown=False):
                     return
@@ -1017,17 +1200,55 @@ def _news_lines(run: _Run | None) -> list[str]:
             + [f"- {item}" for item in run.news])
 
 
+FAILED = "NIE UDAŁO SIĘ: "
+TECHNICAL = ("Szczegóły techniczne: ", "Ostatnie kroki: ")
+DIALOG_CANCELLED = "Okienko anulowałem."
+DIALOG_LEFT = "W grze może być jeszcze otwarte okienko z pytaniem. Kliknij w nim Cancel."
+WINDOWS_LEFT = "Zostały otwarte okna"
+MSG_OPEN_DIALOG = "Zamknij najpierw okienko w grze."
+STUMBLED = re.compile(r"Nie (mogę odczytać|doczekałem|mogłem kliknąć|otworzył|udało się|widzę|znalazłem)|"
+                      r"Gra odmówiła|Przerwałem|Coś zasłania")
+"""Messages about our own trouble with the interface, not about a rule of the game: worth another try."""
+
+
 def _failure(message_pl: str, detail: str, run: _Run | None, facts: list[str] | None = None) -> ToolOutcome:
+    note = run.dialog_note if run is not None else ""
+    if note == DIALOG_CANCELLED and "Niczego nie" in message_pl:
+        note = ""  # said already
     if message_pl == MSG_REGISTRY or (run is not None and run.broken):
-        return _outcome([MSG_REGISTRY], "", is_error=True)  # once, nothing else: the interface is unreadable
-    lines = [f"NIE UDAŁO SIĘ: {message_pl}"]
+        # once, nothing else: the interface is unreadable
+        said = message_pl if MSG_REGISTRY in message_pl else MSG_REGISTRY
+        return _outcome([f"{said} {note}".strip()], "", is_error=True)
+    lines = [f"{FAILED}{message_pl} {note}".strip()]
     lines += facts or []
     lines += _news_lines(run)
     if detail:
-        lines.append(f"Szczegóły techniczne: {detail}")
+        lines.append(TECHNICAL[0] + " ".join(detail.split()))
     if run is not None and run.trace:
-        lines.append("Ostatnie kroki: " + " | ".join(run.trace[-10:]))
+        lines.append(TECHNICAL[1] + " ".join(" | ".join(run.trace[-10:]).split()))
     return _outcome(lines, "", is_error=True)
+
+
+def _told(outcome: ToolOutcome, what_pl: str) -> ToolOutcome:
+    """An outcome of ``perform``: one clean line for the player also after a failure (what went wrong, whether the
+    game changed, what to do), no traces for the model. ``what_pl`` names the change."""
+    lines = [s for s in outcome.content[0]["text"].splitlines() if not s.startswith(TECHNICAL)]
+    said = outcome.summary or lines[0].removeprefix(FAILED)
+    if not outcome.is_error:
+        if any(s.startswith(WINDOWS_LEFT) for s in lines):
+            said += ". W grze zostało otwarte okno"
+    elif outcome.changed == "no" and said != MSG_OPEN_DIALOG:
+        stumbled = STUMBLED.match(said)
+        said += "" if "Niczego nie" in said else " Niczego nie zmieniłem."
+        said += " Spróbuj jeszcze raz albo zrób to sam w grze." if stumbled else ""
+    elif outcome.changed == "unknown":
+        # unless it names the change itself (some of the rivals are set, a slider)
+        if not said.startswith("Ustawiłem") and what_pl.lower() not in said.lower():
+            clicked = "kliknąłem, ale " if said.startswith("Nie mogę odczytać") else ""
+            said = f"{what_pl}: {clicked}{said[:1].lower()}{said[1:]}"
+        said += " Sprawdź w grze, zanim spróbujesz jeszcze raz."
+    summary = ui_reader.clean_text(said, limit=SUMMARY_CHARS)
+    return ToolOutcome([{"type": "text", "text": "\n".join(lines)}], outcome.is_error, summary, outcome.changed)
 
 
 @dataclass
@@ -1142,21 +1363,59 @@ def _split_tooltip(text: str, known: str) -> tuple[str, str]:
     return first, " ".join(rest)
 
 
+# --------------------------------------------------------------------------- what was read last
+
+@dataclass
+class Seen:
+    """What the read procedures showed last in one run of the game: the only source of the names and prices in
+    a proposal (``proposals``). The change itself reads everything again."""
+
+    run: str | None = None                # GameStatus.run of these reads
+    gold: float | None = None
+    mil: float | None = None              # military points
+    advisors: dict[str, tuple[str, list[Candidate]]] = field(default_factory=dict)  # slot -> (who sits there, candidates)
+    rivals: tuple[list[str], int, list[RivalCandidate]] | None = None  # (our rivals, free slots, candidates)
+    privileges: dict[str, tuple[str, list[Privilege], set[int]]] = field(default_factory=dict)
+    """folded estate name -> (its name, its privileges, indices of those whose button was really seen)"""
+    crown: tuple[list[Estate], str | None, list[CrownAction]] | None = None  # (estates, crown land share, its actions)
+    sliders: list[Slider] | None = None
+    generals: tuple[str, bool] | None = None                           # ("Army: 0/2", recruiting possible)
+    states: list[StateRow] | None = None
+    edicts: list[Choice] | None = None    # on offer, from the list of a state whose edict can be changed
+    edicts_failed: int = 0                # reads in a row that did not get as far as the edicts on offer
+
+
 # --------------------------------------------------------------------------- procedures
 
 class GameProcedures:
     """The ``game_*`` procedures. ``raw`` is the Tongs call; ``sleep`` is injectable for tests;
     ``country_name`` gives a Polish country name for a tag (default: a small built-in table);
     ``guard`` blocks the real mouse during click sequences (default: the shared ``input_guard``,
-    which does nothing until the runtime enables it)."""
+    which does nothing until the runtime enables it).
+
+    ``call`` runs any procedure. ``perform`` runs one change the player agreed to: ``expect`` says what he saw,
+    and when the game shows something else by then, nothing is changed."""
 
     def __init__(self, raw: Raw, *, sleep: Sleep = asyncio.sleep,
-                 country_name: CountryNamer | None = None, guard: input_guard.MouseGuard | None = None) -> None:
+                 country_name: CountryNamer | None = None, guard: input_guard.MouseGuard | None = None,
+                 english_name: CountryNamer | None = None) -> None:
         self.raw = raw
         self.sleep = sleep
         self.country_name = country_name
+        self.english_name = english_name  # for a country without a Polish name here: better than its tag
         self.guard = guard if guard is not None else input_guard.shared()
         self.kept: tuple[str, float] | None = None  # (tab view, monotonic time) left open by keep_open
+        self.names: dict[str, str] = {}             # tag -> the game's name, from the rival list
+        self.seen = Seen()
+        self.general_cost = 50.0  # military points; the game's dialog corrects it (some privileges change it)
+
+    def new_run(self, run: str | None) -> None:
+        """Called with every status. Another campaign, save or start of the game: what was read before is about
+        another world."""
+        if run == self.seen.run:
+            return
+        self.seen = Seen(run)
+        self.general_cost = 50.0
 
     @staticmethod
     def specs() -> list[ToolSpec]:
@@ -1189,6 +1448,8 @@ class GameProcedures:
                 return await self.army_move(args["army"], args["province_id"])
             case "game_armies_move":
                 return await self.armies_move(args["orders"])
+            case "game_open_view":
+                return await self.open_view(args["view"])
             case "game_alerts":
                 return await self.alerts()
             case "game_alert_open":
@@ -1198,30 +1459,116 @@ class GameProcedures:
             case _:
                 return await self.close_windows()
 
-    async def _guarded(self, cap: int, body: Callable[[_Run], Awaitable[ToolOutcome]]) -> ToolOutcome:
+    def plan(self, name: str, args: Mapping[str, Any]) -> PlannedCall | ToolOutcome:
+        """One change put into words for the player, from what the reads showed last. No call to the game."""
+        from eu4_supporter.game import proposals  # imports this module: no cycle at load
+
+        try:
+            return proposals.plan(name, args, self.seen, self._country, self.general_cost)
+        except _Fail as f:
+            return _outcome([f.message_pl], "", is_error=True)
+
+    async def perform(self, name: str, args: Mapping[str, Any], expect: Mapping[str, str]) -> ToolOutcome:
+        """One change the player agreed to (``TongsGameBridge.perform``). Never raises (except cancellation)."""
+        from eu4_supporter.game.country_setup import CountrySetup  # imports this module: no cycle at load
+        from eu4_supporter.game.proposals import change_pl
+
+        try:
+            if name == "game_advisor_hire":
+                outcome = await self.advisor_hire(args["slot"], name=args["name"], expect=expect)
+            else:
+                outcome = await CountrySetup(self).perform(name, args, expect)
+            return _told(outcome, change_pl(name, args))
+        finally:
+            # the numbers are old now: the next proposal needs a fresh read
+            self.seen = Seen(self.seen.run, edicts_failed=self.seen.edicts_failed)
+
+    async def _guarded(self, cap: int, body: Callable[[_Run], Awaitable[ToolOutcome]],
+                       acts: bool = False) -> ToolOutcome:
+        """``acts``: the procedure may agree to a dialog, so it starts only when none is open: any dialog that
+        shows later is its own."""
         run = _Run(self.raw, self.sleep, cap, self.guard)
         try:
+            if acts:
+                await self._no_dialog(run)
             outcome = await body(run)
-            # a step that swallowed the error (a tooltip read, cleanup) must not hide it
-            return _failure(MSG_REGISTRY, "", run) if run.broken else outcome
+            # a step that swallowed the error (a tooltip read, cleanup) must not hide it, nor a change already made
+            if run.broken and run.changed != "yes":
+                outcome = _failure(MSG_REGISTRY, "", run)
         except _Fail as f:
-            return _failure(f.message_pl, f.detail, run)
+            done = "Zmiana jest już w grze. " if run.changed == "yes" else ""
+            outcome = _failure(done + f.message_pl, f.detail, run)
         except asyncio.CancelledError:
+            await asyncio.shield(self._abandon(run))
             raise
         except Exception as e:
             log.exception("Procedure failed")
-            return _failure("Działanie w grze przerwało się nieoczekiwanie.", f"{type(e).__name__}: {e}", run)
+            await self._abandon(run)
+            outcome = _failure("Działanie w grze przerwało się nieoczekiwanie.", f"{type(e).__name__}: {e}", run)
         finally:
             await self._release()
+        outcome.changed = run.changed
+        return outcome
+
+    async def _no_dialog(self, run: _Run) -> None:
+        roots = run.roots = await self._roots(run)
+        for dialog in DIALOGS:
+            node = roots.get(dialog.lower())
+            if node is not None and await self._node_drawn(run, node):
+                raise _Fail(MSG_OPEN_DIALOG, f"{dialog} was open before the start")
+
+    async def _cancel(self, run: _Run) -> None:
+        """Declines the confirmation this run opened until it is gone: a click may not take (measured for Ok), a read
+        may fail, and one more click on a dialog left open would run the change. ``run.dialog_note`` says how it ended."""
+        run.cleanup = True
+        if run.dialog is None:
+            return
+        run.dialog_note = DIALOG_LEFT  # until it is known to be gone
+        seen = False
+        for _ in range(CONFIRM_TRIES + 1):
+            try:
+                if not await self._drawn(run, run.dialog, tries=2):
+                    run.dialog_note = DIALOG_CANCELLED if seen else ""
+                    return
+                seen, run.picked = True, False  # it asks, so the pick alone changed nothing
+                await run.click(f"{run.dialog}/DeclineButton", "Anuluj", soft=True)
+            except _RegistryBroken:
+                return
+            except _Fail as f:
+                run.trace.append(f"cancel: {f.detail or f.message_pl}")
+            await run.wait(WAIT_OPEN)
+
+    @staticmethod
+    async def _extra(read: Awaitable[T]) -> T | None:
+        """A read that only adds to the report of a change already made: None when it fails."""
+        try:
+            return await read
+        except _Fail:
+            return None
+
+    async def _abandon(self, run: _Run) -> None:
+        """The player's Stop in the middle: withdraws input still waiting for a frame and cancels the dialog this
+        run opened, so nothing is left that one more click would agree to. Best effort."""
+        run.cleanup = True
+        try:
+            async with asyncio.timeout(ABANDON_S):
+                await run.call("tongs_cancel")
+                await self._cancel(run)
+                if run.undo is not None:
+                    await run.undo()
+        except (_Fail, TimeoutError) as e:
+            log.info("Cleaning up after a stopped step: %s", e)
 
     def _country(self, tag: str) -> str:
-        name = None
-        if self.country_name is not None:
+        tag = tag.upper()
+
+        def ask(namer: CountryNamer | None) -> str | None:
             try:
-                name = self.country_name(tag)
+                return namer(tag) if namer is not None else None
             except Exception:
-                name = None
-        return name or COUNTRIES_PL.get(tag.upper()) or tag.upper()
+                return None
+
+        return ask(self.country_name) or COUNTRIES_PL.get(tag) or self.names.get(tag) or ask(self.english_name) or tag
 
     # ================================================================ shared steps
 
@@ -1322,7 +1669,7 @@ class GameProcedures:
         return False
 
     async def _click_tab(self, run: _Run, tab: str) -> None:
-        await run.click(TAB.format(tab), f"zakładka {TABS_PL[tab]}")
+        await run.click(TAB.format(TAB_BUTTONS.get(tab, tab)), f"zakładka {TABS_PL[tab]}")
         await run.wait(WAIT_SHORT)
         if not await self._drawn(run, VIEWS[tab], tries=POLL_TRIES):
             raise _Fail(f"Nie otworzył się widok kraju (zakładka {TABS_PL[tab]}).", f"{VIEWS[tab]} not shown")
@@ -1358,9 +1705,8 @@ class GameProcedures:
         return roots, await read()
 
     async def _fast(self, run: _Run, roots: Mapping[str, Any], *extra: str) -> bool:
-        """Clicks may go by point (``_Run.tap``) and dialogs may be agreed to with Return: the game is
-        paused (no news popup or event can show up) and nothing but the HUD, the country views and
-        ``extra`` is up (nothing covers our widgets, no other window takes the key)."""
+        """Clicks may go by point (``_Run.tap``): the game is paused (no news popup or event can show up) and
+        nothing but the HUD, the country views and ``extra`` is up (nothing covers our widgets)."""
         allowed = set(ui_reader.ALWAYS_SHOWN) | COUNTRY_VIEWS | {TOOLTIP.lower()} | {e.lower() for e in extra}
         for name, node in roots.items():
             if name == DIPLO_ICON and self._in_top_band(node):
@@ -1391,17 +1737,21 @@ class GameProcedures:
         self.kept = None
         if view is not None:
             run.cleanup = True
-            if await run.key(COUNTRY_KEY) and COUNTRYVIEW not in await self._roots(run):
-                return []
-            answer = await run.click(f"{view}/close_button", "zamknij", soft=True, retry=False)
-            if answer.get("ok") is True and COUNTRYVIEW not in await self._roots(run):
-                return []
+            try:
+                if await run.key(COUNTRY_KEY) and COUNTRYVIEW not in await self._roots(run):
+                    return []
+                answer = await run.click(f"{view}/close_button", "zamknij", soft=True, retry=False)
+                if answer.get("ok") is True and COUNTRYVIEW not in await self._roots(run):
+                    return []
+            except _Fail as f:  # the step itself is done: a view that would not close is no failure of it
+                run.trace.append(f"closing the country view: {f.detail or f.message_pl}")
         return await self._close_views(run, windows)
 
     async def _close_views(self, run: _Run, windows: Iterable[str] | None = None) -> list[str]:
         """Best effort: cancels dialogs, closes the given (or all family) windows. Returns what stays."""
         run.cleanup = True
         self.kept = None
+        await self._cancel(run)
         try:
             return await self._close_family(run, set(windows) if windows is not None else None,
                                              allow_escape=False)
@@ -1415,7 +1765,7 @@ class GameProcedures:
         low = base.lower()
         return (base in DIALOGS or _is_popup(base) or low == COUNTRYVIEW or low in OVERLAYS
                 or (low.startswith("country") and low.endswith("view"))
-                or low in (PROVINCEVIEW, SINGLE_UNIT, MULTI_UNIT))
+                or low in (PROVINCEVIEW, SINGLE_UNIT, MULTI_UNIT, MACRO))
 
     # ---- news popups
 
@@ -1571,7 +1921,7 @@ class GameProcedures:
 
     async def _open_court(self, run: _Run) -> tuple[_Court, bool, float | None]:
         """The court on screen with its slots (not a candidate list) and the gold read meanwhile;
-        (court, fast, gold) — fast: clicks by point and Return are safe (``_fast``)."""
+        (court, fast, gold) — fast: clicks by point are safe (``_fast``)."""
         got = await asyncio.gather(self._on_tab(run, "court", lambda: self._court(run)), self._gold(run),
                                    return_exceptions=True)  # both end before an error goes on
         for result in got:
@@ -1592,9 +1942,9 @@ class GameProcedures:
         await run.wait(WAIT_SHORT)
         return await self._court(run)
 
-    async def _open_slot(self, run: _Run, n: int, slot_pl: str, court: _Court, fast: bool) -> list[Candidate]:
+    async def _open_slot(self, run: _Run, n: int, slot_gen: str, court: _Court, fast: bool) -> list[Candidate]:
         path, point = court.buttons.get(n, (SLOT_ITEM.format(n=n) + "/advisor_button", None))
-        await run.tap(path, point, f"miejsce doradcy {slot_pl}", fast=fast)
+        await run.tap(path, point, f"miejsce doradcy {slot_gen}", fast=fast)
         for attempt in range(POLL_TRIES):
             candidates = await self._read_candidates(run)
             if candidates:
@@ -1651,30 +2001,29 @@ class GameProcedures:
             court = await self._court(run)
         return court
 
-    async def _hire_one(self, run: _Run, n: int, pick: Candidate, fast: bool, facts: list[str]) -> _Court:
-        """Picks the candidate on the open list, checks the confirmation names them, agrees (Return when
-        ``fast``, measured 2026-12-10: DefaultConfirm/AgreeButton's shortcut; the Ok button otherwise or
-        when the key did not take) and returns the court read back. Raises _Fail."""
+    async def _hire_one(self, run: _Run, n: int, pick: Candidate, candidates: list[Candidate], fast: bool,
+                        facts: list[str]) -> _Court:
+        """Picks the candidate on the open list, agrees only when the confirmation names them and returns the
+        court read back. Raises _Fail."""
         if not pick.enabled or not pick.button:
             raise _Fail(f"Nie mogę zatrudnić doradcy {pick.name}: gra nie pozwala.", "advisor_button disabled")
+        run.picks(CONFIRM)
         await run.tap(pick.button, pick.point, f"kandydat {pick.name}", fast=fast)
         shown = await self._dialog(run, CONFIRM)
         if shown is None:
             raise _Fail("Po wyborze kandydata nie pojawiło się okno potwierdzenia.", "DefaultConfirm not shown")
+        run.picked = False
         title, desc, seen_at = shown
         facts.append(f"Okno potwierdzenia: „{title}”: {desc}")
-        if pick.name and desc and _norm(pick.name) not in _norm(desc):
-            raise _Fail("Okno potwierdzenia dotyczyło kogoś innego, więc je anulowałem.",
+        if not says(desc, pick.name, [c.name for c in candidates]):
+            raise _Fail("Okno potwierdzenia dotyczyło kogoś innego.",
                         f"expected {pick.name!r} in {desc!r}")
-        if fast:
-            await run.settle(seen_at)
-            if await run.key(CONFIRM_KEY):
-                court = await self._court_until(run, n, pick.name)
-                if _norm(court.names.get(n)) == _norm(pick.name) or not await self._drawn(run, CONFIRM):
-                    return court
         await run.confirm(CONFIRM, "Ok w oknie potwierdzenia", "Okno potwierdzenia nie zamknęło się po kliknięciu Ok.",
-                          expect=desc, seen_at=None if fast else seen_at)
-        return await self._court_until(run, n, pick.name)
+                          expect=desc, seen_at=seen_at)
+        court = await self._court_until(run, n, pick.name)
+        if _norm(court.names.get(n)) == _norm(pick.name):
+            run.took()
+        return court
 
     @staticmethod
     def _skill(candidate: Candidate) -> int:
@@ -1719,20 +2068,20 @@ class GameProcedures:
                 court, fast, gold_before = await self._open_court(run)
                 gold = gold_before
                 for slot in wanted:
-                    n, slot_pl, slot_gen = SLOTS[slot]
+                    n, _, slot_gen = SLOTS[slot]
                     who = court.names.get(n, "")
-                    if who and _norm(who) not in NO_ADVISOR:
+                    if not no_advisor(who):
                         notes.append(f"Miejsce doradcy {slot_gen} jest zajęte ({who}); nie ruszałem go.")
                         continue
                     if court.select_open:
                         court = await self._court_back(run, court, fast)
-                    candidates = await self._open_slot(run, n, slot_pl, court, fast)
+                    candidates = await self._open_slot(run, n, slot_gen, court, fast)
                     pick, why = self._best_candidate(candidates, gold, max_skill)
                     if pick is None:
                         notes.append(f"Doradcy {slot_gen} nie zatrudniłem: {why}.")
                         court = await self._court_back(run, None, fast)
                         continue
-                    court = await self._hire_one(run, n, pick, fast, facts)
+                    court = await self._hire_one(run, n, pick, candidates, fast, facts)
                     if _norm(court.names.get(n)) != _norm(pick.name):
                         raise _Fail(f"Potwierdziłem zatrudnienie {pick.name}, ale miejsce doradcy {slot_gen} "
                                     "tego nie pokazuje.", f"slot {n}: {court.names.get(n)!r}")
@@ -1770,21 +2119,33 @@ class GameProcedures:
                 lines.append("Widok dworu zamknąłem." if not remaining else f"Zostały otwarte okna: {', '.join(remaining)}.")
             if not hired:
                 return _outcome(lines, "Sprawdziłem doradców: nikogo nie zatrudniłem")
-            who = ", ".join(f"{c.name} ({slot.upper()}, {round(c.price) if c.price is not None else '?'} dukatów)"
+            who = ", ".join(f"{c.name} ({slot.upper()}, {ducats(round(c.price)) if c.price is not None else 'cena nieznana'})"
                             for slot, c in hired)
             return _outcome(lines, f"Zatrudniłem doradców: {who}")
 
-        return await self._guarded(CAP_ADVISORS_FILL, body)
+        return await self._guarded(CAP_ADVISORS_FILL, body, acts=True)
+
+    async def open_view(self, view: str) -> ToolOutcome:
+        """One tab of the country view, left open for reading (``keep_open`` of the next steps applies)."""
+        window = VIEWS[view]
+
+        async def body(run: _Run) -> ToolOutcome:
+            await self._open_tab(run, view)
+            self.kept = (window, time.monotonic())
+            return _outcome([f"Otworzyłem zakładkę {TABS_PL[view]}. Okno do odczytu: {window}."],
+                            f"Otworzyłem zakładkę {TABS_PL[view]}")
+
+        return await self._guarded(CAP_ADVISOR, body)
 
     async def advisor_candidates(self, slot: str, keep_open: bool = False) -> ToolOutcome:
-        n, slot_pl, slot_gen = SLOTS[slot]
+        n, _, slot_gen = SLOTS[slot]
 
         async def body(run: _Run) -> ToolOutcome:
             ok = False
             try:
                 court, fast, gold = await self._open_court(run)
                 occupant = court.names.get(n)
-                candidates = await self._open_slot(run, n, slot_pl, court, fast)
+                candidates = await self._open_slot(run, n, slot_gen, court, fast)
                 if keep_open:
                     await self._court_back(run, None, fast)
                 ok = True
@@ -1793,9 +2154,11 @@ class GameProcedures:
                     remaining = await self._leave_country(run, COURT, keep_open)
                 else:
                     remaining = await self._close_views(run, COURT_WINDOWS)
-            now = occupant if occupant and _norm(occupant) not in NO_ADVISOR else "brak"
+            now = "brak" if no_advisor(occupant) else occupant
+            self.seen.gold = gold
+            self.seen.advisors[slot] = ("" if no_advisor(occupant) else occupant, candidates)
             lines = [
-                f"Kandydaci na doradcę {slot_gen} (miejsce {n}). Obecnie na tym miejscu: {now}. "
+                f"Kandydaci na doradcę {slot_gen} (miejsce {n}, about: advisor:{slot}). Obecnie na tym miejscu: {now}. "
                 f"Skarbiec: {fmt(gold)} dukatów.",
             ]
             if candidates:
@@ -1813,8 +2176,8 @@ class GameProcedures:
         return await self._guarded(CAP_ADVISOR, body)
 
     async def advisor_hire(self, slot: str, candidate: int | None = None, name: str | None = None,
-                           keep_open: bool = False) -> ToolOutcome:
-        n, slot_pl, slot_gen = SLOTS[slot]
+                           keep_open: bool = False, expect: Mapping[str, str] | None = None) -> ToolOutcome:
+        n, _, slot_gen = SLOTS[slot]
         if candidate is None and not (name or "").strip():
             return _failure("Podaj kandydata: imię albo numer z listy kandydatów.", "name or candidate required", None)
 
@@ -1824,20 +2187,24 @@ class GameProcedures:
             try:
                 court, fast, gold_before = await self._open_court(run)
                 occupant_before = court.names.get(n)
-                occupied = bool(occupant_before) and _norm(occupant_before) not in NO_ADVISOR
-                candidates = await self._open_slot(run, n, slot_pl, court, fast)
-                pick = self._pick_candidate(candidates, candidate, name)
+                occupied = not no_advisor(occupant_before)
+                if expect is not None and fold(occupant_before if occupied else "") != fold(expect["occupant"]):
+                    raise _moved_on(f"na miejscu doradcy {slot_gen} jest teraz {occupant_before}" if occupied
+                                    else f"miejsce doradcy {slot_gen} jest teraz wolne", f"slot {n}: {occupant_before!r}")
+                candidates = await self._open_slot(run, n, slot_gen, court, fast)
+                pick = self._agreed_candidate(candidates, name or "", expect) if expect is not None else \
+                    self._pick_candidate(candidates, candidate, name)
                 if not pick.enabled or not pick.button:
                     reason = ""
                     if pick.price is not None and gold_before is not None and pick.price > gold_before:
                         reason = f"kosztuje {fmt(pick.price)} dukatów, a w skarbcu jest {fmt(gold_before)}"
                     else:
-                        tip = await run.tooltip_at(pick.point)
-                        reason = f"gra nie pozwala ({tip})" if tip else "gra nie pozwala, powodu nie podała"
+                        raise _not_allowed(f"Gra nie pozwala teraz zatrudnić doradcy {pick.name}",
+                                           await run.tooltip_at(pick.point), facts, "advisor_button disabled")
                     raise _Fail(f"Nie mogę zatrudnić doradcy {pick.name}: {reason}.", "advisor_button disabled")
-                court = await self._hire_one(run, n, pick, fast, facts)
+                court = await self._hire_one(run, n, pick, candidates, fast, facts)
                 occupant_after = court.names.get(n)
-                gold_after = await self._gold(run)
+                gold_after = await self._extra(self._gold(run))
             except _Fail as f:
                 await self._close_views(run, COURT_WINDOWS)
                 return _failure(f.message_pl, f.detail, run, facts)
@@ -1858,17 +2225,33 @@ class GameProcedures:
             if not hired and not paid:
                 return _failure("Potwierdziłem zatrudnienie, ale gra nie pokazuje nowego doradcy ani wydanego złota.",
                                 "no change after Ok", run, facts)
-            price = round(pick.price) if pick.price is not None else None
-            cost = f" ({price} dukatów)" if price is not None else ""
+            cost = f" ({ducats(round(pick.price))})" if pick.price is not None else ""
             summary = f"Zatrudniłem doradcę: {pick.name}{cost}"
             if occupied:
                 summary += f", zastąpił: {occupant_before}"
             head = f"Zatrudniłem doradcę {slot_gen}: {pick.name}."
             if not hired:
-                head += " (Złoto ubyło, ale nazwiska na miejscu doradcy nie odczytałem.)"
+                head = summary = f"Zapłaciłem za doradcę {pick.name}, ale nie widzę go jeszcze na jego miejscu."
             return _outcome([head] + facts, summary)
 
-        return await self._guarded(CAP_ADVISOR, body)
+        return await self._guarded(CAP_ADVISOR, body, acts=True)
+
+    @staticmethod
+    def _agreed_candidate(candidates: list[Candidate], name: str, expect: Mapping[str, str]) -> Candidate:
+        """The person the player agreed to: the full name, the same skill and effect, not dearer. Raises _Fail."""
+        found = [c for c in candidates if fold(c.name) == fold(name)]
+        if len(found) != 1:
+            raise _moved_on(f"na liście kandydatów nie ma już doradcy {name}", f"candidates: {[c.name for c in candidates]}")
+        pick = found[0]
+        if (fold(pick.skill), fold(pick.effect)) != (fold(expect["skill"]), fold(expect["effect"])):
+            raise _moved_on(f"{pick.name} ma teraz inną umiejętność albo inny efekt", f"{pick.skill} {pick.effect}")
+        for now, key, slack, what in ((pick.price, "price", PRICE_SLACK, "{} kosztuje teraz {}, a nie {}"),
+                                      (pick.monthly, "monthly", PAY_SLACK, "{} bierze teraz co miesiąc {}, a nie {}")):
+            shown = parse_number(expect[key])
+            if shown is not None and (now is None or now > shown + slack):
+                price = ducats(now) if now is not None else "nie wiadomo ile"
+                raise _moved_on(what.format(pick.name, price, ducats(shown)), f"{key} {now}")
+        return pick
 
     @staticmethod
     def _pick_candidate(candidates: list[Candidate], index: int | None, name: str | None) -> Candidate:
@@ -1998,6 +2381,7 @@ class GameProcedures:
                     reason = f": {tip}" if tip else " (gra nie podała powodu)"
                     raise _Fail(f"Akcja „{entry.text}” wobec: {country_pl} jest teraz niedostępna{reason}",
                                 "button_diploaction disabled")
+                run.dialog = DIPLO_DIALOG
                 await run.click(entry.path, f"akcja {entry.text}")
                 await run.wait(WAIT_OPEN)
                 if not await run.await_shown(DIPLO_DIALOG):
@@ -2044,7 +2428,7 @@ class GameProcedures:
             head = f"Potwierdziłem akcję „{entry.text}” wobec: {country_pl}."
             return _outcome([head] + facts, self._action_summary(entry.text, country_pl, used))
 
-        return await self._guarded(CAP_DIPLOMACY, body)
+        return await self._guarded(CAP_DIPLOMACY, body, acts=True)
 
     @staticmethod
     def _action_pl(action: str, country_pl: str) -> str:
@@ -2415,8 +2799,7 @@ class GameProcedures:
             alerts = await self._read_alerts(run)
             if not alerts:
                 return _outcome(["W grze nie ma teraz żadnych alertów."], "Sprawdziłem alerty w grze: brak")
-            lines = [f"Alerty w grze ({len(alerts)}), od lewej. Numer alertu podaj do game_alert_open (otwiera "
-                     "okno sprawy) albo game_alert_dismiss (odrzuca alert)."]
+            lines = [f"Alerty w grze ({len(alerts)}), od lewej. Numer alertu podaj do game_alert_open (otwiera okno sprawy)."]
             unread = 0
             for n, alert in enumerate(alerts):
                 known = alert.known_title

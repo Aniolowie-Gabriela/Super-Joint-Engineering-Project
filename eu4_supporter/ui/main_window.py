@@ -1,8 +1,7 @@
 """Koordynator UI: okna, stany 1–15, kolejka pytań, skróty, zasobnik (docs/ux-spec.md).
 
-UI rozmawia z rdzeniem wyłącznie przez ``AgentControl`` (ask, stop, new_conversation,
-set_auto_events, save_api_key, retry_connection, shutdown), a zdarzenia dostaje przez
-``EventBridge.sink`` — zawsze w wątku Qt.
+UI rozmawia z rdzeniem wyłącznie przez ``AgentControl``, a zdarzenia dostaje przez ``EventBridge.sink`` —
+zawsze w wątku Qt.
 """
 
 from __future__ import annotations
@@ -10,17 +9,19 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPropertyAnimation, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from eu4_supporter import talk_log
 from eu4_supporter.community import credentials as community_credentials
+from eu4_supporter.consent import consent
 from eu4_supporter.contracts import (
-    ActionDone, AgentControl, AnswerDelta, EventDecided, EventDecisionFailed, GameStatus, Progress, StatusChanged,
-    TurnFailed, TurnFinished, TurnStarted, TurnStopped,
+    ActionDone, AgentControl, AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress,
+    ProposalClosed, ProposalShown, Spoken, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
 )
 from eu4_supporter.quick_actions import DEFAULT_ACTIONS, MAX_ACTIONS, QuickAction, QuickActions
 from eu4_supporter.ui import geometry, texts, theme, win32
@@ -29,29 +30,35 @@ from eu4_supporter.ui.cards import FixCard, KeyCard
 from eu4_supporter.ui.keys import classify_key, key_in_question
 from eu4_supporter.ui.line import ChangeLine, LineMessage
 from eu4_supporter.ui.ribbon import Ribbon
-from eu4_supporter.ui.scroll import CONVERSATION, JOURNAL, SETTINGS, ScrollWindow
+from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS, ScrollWindow
 from eu4_supporter.ui.settings import UiSettings
+from eu4_supporter.ui.speech import Speaker
 from eu4_supporter.ui.turn import FINISHED, PENDING, QUEUED, RUNNING, UNSENT, TurnCard
-from eu4_supporter.ui.views import JournalItem
+from eu4_supporter.ui.voice import VoiceInput
 from eu4_supporter.ui.widgets import discard, open_external, set_outlined
+from eu4_supporter.voice import BAD_KEY
 
 log = logging.getLogger("eu4_supporter.ui")
 
 MAX_QUEUE = 5
 DISPATCH_DELAY_MS = 800
 BOUNCE_RETRY_MS = 1000
-COLLAPSE_MS = 60_000
+COLLAPSE_MS = 8_000          # po tylu ms bez zmian zostaje sam mały pasek
+COLLAPSE_ANSWER_MS = 30_000
 THINKING_MS = 2000
-RECENT_REFRESH_MS = 30_000
 NO_INPUT_CARD_MS = 15_000
 CONFIRM_MS = 8000
-EVENT_BURST_S = 10.0
 KEY_GRACE_S = 5.0
 PENDING_STOP_MS = 2000
 WINDOW_POLL_MS = 500
 
 HOTKEY_ASK = 0xA51
 HOTKEY_STOP = 0xA52
+HOTKEY_VOICE = 0xA53
+VOICE_KEY = "F8"   # wolny w EU4 (interface/*.gui 1.37.5) i ten sam co w dawnej Lunie
+VOICE_POLL_MS = 30
+HOLD_S = 0.5       # dłużej wciśnięty F8 to „trzymam i mówię”, krócej: stuknięcie
+VOICE_WARM_UP_MS = 3000
 
 FALLBACK_BUSY_TEXT = "Supporter jeszcze pracuje. Poczekaj albo go zatrzymaj."
 
@@ -66,16 +73,16 @@ def busy_text() -> str:
 # Domyślne szybkie akcje UI (docs/ux-spec.md, stan 14). „Co teraz?” bierzemy z rdzenia.
 UI_DEFAULT_ACTIONS = (
     QuickAction(
-        "Ustaw kraj",
-        "Ustaw mój kraj na start gry: alerty, rywale, doradcy, Sejm, stany, budżet i generałowie. "
-        "Działaj sam, bez pytania. Na koniec napisz krótko, co ustawiłeś i dlaczego, najwyżej 6 punktów.",
+        "Co wybrać?",
+        "Stoję przed wyborem w grze: wydarzenie albo okno, które mam teraz otwarte. Sprawdź, jakie mam opcje, "
+        "i napisz krótko, którą wybrać i dlaczego.",
+    ),
+    QuickAction(
+        "Którego doradcę?",
+        "Sprawdź kandydatów na doradców w wolnych miejscach mojego dworu i napisz krótko, których zatrudnić "
+        "i dlaczego. Gdy nie ma wolnych miejsc, powiedz, czy warto kogoś wymienić.",
     ),
     next((a for a in DEFAULT_ACTIONS if a.label == "Co teraz?"), DEFAULT_ACTIONS[0]),
-    QuickAction(
-        "Co byś wybrał?",
-        "W grze jest otwarte wydarzenie. Przeczytaj je i napisz krótko, którą opcję byś wybrał i dlaczego. "
-        "Nie wybieraj jej sam.",
-    ),
 )
 
 GAME_CODES = ("no_game", "menu", "no_input", "suspended", "unsupported")
@@ -90,6 +97,28 @@ FIX_CARDS = {   # kod → (przycisk, kolor paska)
 }
 
 
+# Początki domyślnych poleceń z czasów, gdy Supporter sam zmieniał grę. Gracz, który ich nie przerobił,
+# dostaje w to miejsce obecne domyślne; własnych przycisków nie ruszamy.
+OLD_DEFAULTS = {"Ustaw kraj": "Ustaw mój kraj na start gry:", "Co byś wybrał?": "W grze jest otwarte wydarzenie."}
+# „Podaj 3 rzeczy” kazało dopychać listę błahostkami, gdy ważna była jedna. Podmieniamy na miejscu.
+OLD_WHAT_NOW = "Sprawdź moją sytuację w grze i podaj 3 najważniejsze rzeczy"
+
+
+def _replace_old_defaults(store: QuickActions) -> None:
+    what_now = UI_DEFAULT_ACTIONS[-1]
+    for position, action in enumerate(list(store.items)):
+        if action.label == what_now.label and action.prompt.startswith(OLD_WHAT_NOW):
+            store.remove(action.label)
+            store.restore(what_now, position)
+    old = [a for a in store.items if a.prompt.startswith(OLD_DEFAULTS.get(a.label, "\0"))]
+    if not old:
+        return
+    for action in old:
+        store.remove(action.label)
+    for position, action in enumerate(UI_DEFAULT_ACTIONS[:len(old)]):
+        store.restore(action, position)
+
+
 def load_quick_actions(path: Path | None = None) -> QuickActions:
     """Szybkie akcje; przy pierwszym uruchomieniu (brak pliku) UI dosiewa swoje domyślne raz."""
     store = QuickActions(path)
@@ -102,6 +131,11 @@ def load_quick_actions(path: Path | None = None) -> QuickActions:
         except OSError:
             log.exception("Nie można zapisać domyślnych szybkich akcji")
             store.items = list(UI_DEFAULT_ACTIONS)
+    else:
+        try:
+            _replace_old_defaults(store)
+        except OSError:
+            log.exception("Nie można podmienić starych szybkich akcji")
     return store
 
 
@@ -119,6 +153,10 @@ def seal_icon(size: int = 64) -> QIcon:
     return QIcon(pix)
 
 
+def _corners(rect: QRect) -> tuple[int, int, int, int]:
+    return rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()
+
+
 class MainWindow(QObject):
     """Całe UI Supportera. ``sink`` przekaż do ``SupporterRuntime(sink)``."""
 
@@ -130,9 +168,10 @@ class MainWindow(QObject):
         *,
         quick_actions: QuickActions | None = None,
         ui_settings_path: Path | None = None,
-        auto_events: bool = False,
         tray: bool = True,
         track_game: bool = True,
+        voice: VoiceInput | None = None,
+        speaker: Speaker | None = None,
     ) -> None:
         super().__init__()
         self.control = control
@@ -152,16 +191,15 @@ class MainWindow(QObject):
         self.current: TurnCard | None = None
         self.queue: list[TurnCard] = []
         self.cards_by_id: dict[int, TurnCard] = {}
-        self.auto_events = auto_events
-        self.unseen_events = 0
-        self.event_times: deque[float] = deque()
-        self.away_events = 0
-        self.last_entry_text = ""
-        self.last_entry_at = 0.0
+        self.heard_card: TurnCard | None = None   # ostatnie pytanie głosem
+        self.heard_text = ""
+        self.answer_card: TurnCard | None = None  # czyja odpowiedź stoi nad linią
+        self.proposal: ProposalShown | None = None   # zmiany w grze czekające na zgodę
+        self.voice_proposal: int | None = None    # którą kartę zgody było widać, gdy gracz zaczął mówić
         self.turn_failed = False
-        self.event_failed = False
         self.stopping = False
         self.scroll_open = False
+        self.folded = False               # „Zwiń”: sam mały pasek, dopóki gracz go nie rozwinie
         self.key_later = False
         self.key_saved_at = 0.0
         self.hidden_codes: set[str] = set()
@@ -174,10 +212,18 @@ class MainWindow(QObject):
         # rdzeń wczytywany w tle: utworzony, ale jeszcze nie po ``start`` (zamknięcie musi go też zamknąć)
         self.loading_control: AgentControl | None = None
         self._pending_key: str | None = None        # klucz wklejony w czasie wczytywania (tylko w pamięci)
-        self._auto_events_pending = False           # przełącznik ruszony w czasie wczytywania
         self.hotkey_ask_taken = False
         self.hotkey_stop_taken = False
+        self.hotkey_voice_taken = False
+        self.voice = voice                # None: bez pytań głosem (testy)
+        self.speaker = speaker
+        self.voice_ready = False          # jest klucz OpenAI
+        self.voice_state = ""             # "" | "listening" | "writing"
+        self.voice_held_since = 0.0
+        self.drag_from: dict[object, QPoint] = {}   # gdzie stały okna, gdy gracz złapał pasek; puste: nie ciągnie
+        self.voice_window_ok = True       # na wierzchu gra albo my: F8 nie zabieramy innym programom
         self.game_hwnd = 0
+        self.game_pid = 0                 # niezerowy, dopóki proces gry działa, także bez okna
         self.game_client: tuple[int, int, int, int] | None = None
         self.removed_quick: tuple[QuickAction, int] | None = None
         self.last_saved: tuple[TurnCard, str] | None = None
@@ -194,7 +240,6 @@ class MainWindow(QObject):
             w.setFixedWidth(self.layout.width)
         self._wire()
         self._refresh_quick()
-        self._set_toggles(auto_events)
 
         # zegary
         self.dispatch_timer = self._timer(DISPATCH_DELAY_MS, self._dispatch_next)
@@ -203,14 +248,13 @@ class MainWindow(QObject):
         self.thinking_timer = self._timer(THINKING_MS, self._thinking)
         self.no_input_timer = self._timer(NO_INPUT_CARD_MS, self._no_input_card_expired)
         self.pending_stop_timer = self._timer(PENDING_STOP_MS, self._pending_stop_expired)
-        self.recent_timer = QTimer(self)
-        self.recent_timer.setInterval(RECENT_REFRESH_MS)
-        self.recent_timer.timeout.connect(self._refresh_recent)
-        self.recent_timer.start()
-        self.line.set("recent", LineMessage(texts.STARTING, on_click=self.open_journal))
+        self.line.set("recent", LineMessage(texts.STARTING, on_click=self.on_ask_clicked))
 
         # gra, skróty, zasobnik
         self.hotkeys = win32.GlobalHotkeys(self._on_hotkey)
+        self.voice_timer = QTimer(self)
+        self.voice_timer.setInterval(VOICE_POLL_MS)
+        self.voice_timer.timeout.connect(self._voice_poll)
         self.track_game = track_game and win32.native()
         self.window_timer = QTimer(self)
         self.window_timer.setInterval(WINDOW_POLL_MS)
@@ -237,48 +281,72 @@ class MainWindow(QObject):
 
     def _wire(self) -> None:
         r = self.ribbon
-        r.ask_clicked.connect(self.on_ask_clicked)
-        r.seal_clicked.connect(self.open_journal)
-        r.toggle_clicked.connect(lambda checked: self.set_auto_events(checked))
-        r.hovered.connect(self._on_ribbon_hover)
+        r.ask_clicked.connect(self.on_ask_button)
+        r.seal_clicked.connect(self.on_seal_clicked)
+        r.fold_clicked.connect(self.fold)
+        r.drag_started.connect(self._on_drag_started)
+        r.dragged.connect(self._on_dragged)
+        r.drag_ended.connect(self._on_drag_ended)
         r.line.text_clicked.connect(self._on_line_clicked)
         r.line.link_clicked.connect(self._on_line_link)
+        r.heard.link_clicked.connect(self._fix_heard)
+        r.heard.clicked.connect(self._on_line_clicked)
+        r.memory.link_clicked.connect(lambda: self._undo_memory(self.answer_card))
+        r.memory.clicked.connect(self._on_line_clicked)
+        r.proposal.approved.connect(self._approve)
+        r.proposal.declined.connect(self._decline)
+        for answered in (r.proposal.approved, r.proposal.declined):
+            answered.connect(lambda _id: self._return_focus())
         r.line.stop_clicked.connect(self.stop)
 
         s = self.scroll
         s.new_conversation_clicked.connect(self.new_conversation)
         s.settings_clicked.connect(self.open_settings)
-        s.hide_clicked.connect(self.close_scroll)
         s.back_clicked.connect(lambda: self.open_scroll(CONVERSATION))
         s.submitted.connect(self._on_field_submitted)
         s.quick_clicked.connect(self._on_quick)
-        s.escaped.connect(self.close_scroll)
+        s.escaped.connect(self.fold)
         s.height_wanted.connect(lambda _h: self._place())
-        s.journal_view.toggle_clicked.connect(lambda checked: self.set_auto_events(checked))
+        for handle in (s.header, s.title):   # za nagłówek rozmowy też można przeciągnąć
+            handle.installEventFilter(r)
 
         sv = s.settings_view
-        sv.toggle_clicked.connect(lambda checked: self.set_auto_events(checked))
-        sv.lock_mouse.setChecked(self.ui_settings.lock_mouse)
-        sv.lock_mouse_changed.connect(self._on_lock_mouse)
+        sv.read_aloud.setChecked(self.ui_settings.read_aloud)
+        sv.read_aloud_changed.connect(self._on_read_aloud)
+        sv.save_talks.setChecked(self.ui_settings.save_talks)
+        sv.save_talks_changed.connect(self._on_save_talks)
+        sv.talks_folder_requested.connect(self._open_talks)
         sv.key_entered.connect(lambda key, source: self._handle_key(key, source, "settings"))
         sv.key_page_requested.connect(lambda: self._open_link(texts.KEY_PAGE_URL))
         sv.delete_key_requested.connect(self._delete_community_key)
         sv.quick_remove_requested.connect(self._remove_quick)
         sv.quick_undo_requested.connect(self._undo_remove_quick)
         sv.quick_restore_requested.connect(self._restore_quick)
+        sv.forget_requested.connect(lambda entry: self.control and self.control.forget(entry))
+        sv.remember_requested.connect(lambda entry: self.control and self.control.remember(entry))
 
         self.fix.action_clicked.connect(self._on_fix_action)
-        self.fix.hide_clicked.connect(self._hide_fix_card)
+        self.fix.fold_clicked.connect(self.fold)
 
         k = self.key
         k.open_page_clicked.connect(self._open_key_page)
         k.key_entered.connect(lambda key, source: self._handle_key(key, source, "card"))
         k.later_clicked.connect(self._key_later)
 
-        # Alt+F4 na oknie z fokusem = to samo, co jego „Schowaj”/„Później”
-        s.close_requested.connect(self.close_scroll)
+        if self.voice is not None:
+            self.voice.heard.connect(self._on_voice_heard)
+            self.voice.failed.connect(self._on_voice_failed)
+            self.voice.over.connect(self._voice_finish)
+            self.voice.level.connect(r.ask.push_level)
+        if self.speaker is not None:
+            self.speaker.started.connect(self._show_speech)
+            self.speaker.finished.connect(self.hush)
+            self.speaker.failed.connect(self._on_speech_failed)
+
+        # Alt+F4 na oknie z fokusem = to samo, co jego „Zwiń”/„Później”
+        s.close_requested.connect(self.fold)
         k.close_requested.connect(self._key_later)
-        self.fix.close_requested.connect(lambda: self._hide_fix_card(self.fix.code))
+        self.fix.close_requested.connect(self.fold)
 
     # ================================================================== zdarzenia rdzenia
 
@@ -295,18 +363,26 @@ class MainWindow(QObject):
                 card = self.cards_by_id.get(event.turn_id)
                 if card is not None:
                     card.add_delta(event.text)
+            elif isinstance(event, Spoken):
+                self._on_spoken(event)
             elif isinstance(event, TurnFinished):
                 self._on_turn_finished(event)
             elif isinstance(event, TurnFailed):
                 self._on_turn_failed(event)
             elif isinstance(event, TurnStopped):
                 self._on_turn_stopped(event)
-            elif isinstance(event, EventDecided):
-                self._on_event_decided(event)
-            elif isinstance(event, EventDecisionFailed):
-                self._on_event_failed(event)
             elif isinstance(event, StatusChanged):
                 self._on_status(event)
+            elif isinstance(event, ProposalShown):
+                self._on_proposal(event)
+            elif isinstance(event, ProposalClosed):
+                self._on_proposal_closed(event)
+            elif isinstance(event, MemoryNote):
+                self._on_memory_note(event)
+            elif isinstance(event, MemoryChanged):
+                self._on_memory_changed(event)
+            elif isinstance(event, ConversationReset):
+                self._on_reset(event)
         except Exception:  # noqa: BLE001 - jedno złe zdarzenie nie może zabić UI
             log.exception("Błąd obsługi zdarzenia %s", type(event).__name__)
 
@@ -344,6 +420,8 @@ class MainWindow(QObject):
         self.line.set("progress", LineMessage(texts.READING, on_click=lambda: self.open_scroll(CONVERSATION)))
         self.thinking_timer.start()
         self._sync_busy()
+        if self._reads_aloud():
+            self.speaker.prepare()
 
     def _on_progress(self, e: Progress) -> None:
         card = self.cards_by_id.get(e.turn_id)
@@ -357,7 +435,6 @@ class MainWindow(QObject):
         card = self.cards_by_id.get(e.turn_id)
         if card is not None:
             card.add_action(e.entry)
-        self._journal(JournalItem(e.entry))
         if card is not None and card is self.current and not self.stopping:
             self.line.set("progress", LineMessage(e.entry.text_pl, flash=self.animations,
                                                   on_click=lambda: self.open_scroll(CONVERSATION)))
@@ -369,11 +446,14 @@ class MainWindow(QObject):
             return
         card.finish(e.answer_markdown, e.sources, e.actions)
         self._turn_ended(card)
-        if not self.scroll_open or self.scroll.view != CONVERSATION:
-            verdict = texts.shorten(card.verdict or e.answer_markdown, 60)
-            self.line.set("answer", LineMessage(texts.ANSWER_READY.format(verdict=verdict).removesuffix(" ›"),
-                                                suffix=" ›", pinned=True,
-                                                on_click=lambda c=card: self.open_scroll(CONVERSATION, card=c)))
+        if self.proposal is None and not self._conversation_open:
+            if card.approves is not None:
+                full = e.answer_markdown.replace("\n\n", "\n")   # co dokładnie zmieniłem, a nie samo „Zrobione”
+            else:
+                full = card.said or texts.shorten(card.verdict or card.answer, 400)
+            self._show_result("answer", card, LineMessage(texts.WHOLE_ANSWER, suffix=" ›", full=full))
+        if self.speaking and self.line.get("answer") is not None:
+            self._show_speech()
         fetch = getattr(self.control, "search_suggestions", None)
         if callable(fetch):
             try:
@@ -388,36 +468,43 @@ class MainWindow(QObject):
         if e.detail:
             log.warning("Tura %s nieudana: %s", e.turn_id, e.detail)
         card = self._bind_card(e.turn_id, None)
+        if card is not None and self.proposal is not None and card.approves == self.proposal.id:
+            # Nic się nie zaczęło (np. najpierw trzeba zatrzymać grę): to nie błąd, wraca karta zgody z uwagą.
+            if not self.proposal.note:
+                self.proposal = replace(self.proposal, note=e.message_pl)
+            self._turn_ended(card)
+            self._drop_card(card)
+            return
         self.turn_failed = True
         if card is None:
             self.line.set("error", LineMessage(e.message_pl, pinned=True))
             self._sync_busy()
             return
         card.fail(e.message_pl)
-        if card.is_key_error():
+        if card.is_key_error() and card.approves is None:
             self.failed_for_key = card
         self._turn_ended(card)
-        if not self.scroll_open:
-            self.line.set("error", LineMessage(e.message_pl, suffix=" ›", pinned=True,
-                                               on_click=lambda c=card: self.open_scroll(CONVERSATION, card=c)))
+        if not self._conversation_open:
+            self._show_result("error", card, LineMessage(e.message_pl, suffix=" ›"))
 
     def _on_turn_stopped(self, e: TurnStopped) -> None:
         card = self._bind_card(e.turn_id, None)
         if card is None:
             return
-        card.stopped(e.actions)
+        card.stopped(e.actions, e.message_pl)
         self._turn_ended(card)
-        n = len(e.actions)
-        if n:
-            msg = LineMessage(texts.STOPPED_CHANGES.format(n=n).removesuffix(" ›"), suffix=" ›", pinned=True,
-                              on_click=self._clear_stopped_and_open_journal)
+        if e.message_pl:
+            self._show_result("answer", card, LineMessage(texts.STOPPED, full=e.message_pl.replace("\n\n", "\n")))
         else:
-            msg = LineMessage(texts.STOPPED_NOTHING, pinned=True, on_click=lambda: self.line.clear("answer"))
-        self.line.set("answer", msg)
+            self.line.set("confirm", LineMessage(texts.STOPPED), timeout_ms=CONFIRM_MS)
 
-    def _clear_stopped_and_open_journal(self) -> None:
-        self.line.clear("answer")
-        self.open_journal()
+    def _show_result(self, slot: str, card: TurnCard, message: LineMessage) -> None:
+        """Odpowiedź albo błąd tury; klik otwiera ją w rozmowie. Zwinięty pasek zostaje mały, tylko z kropką na S."""
+        self.answer_card = card
+        message.on_click = lambda: self.open_scroll(CONVERSATION, card=card)
+        self.line.set(slot, message)
+        if self.folded:
+            self.ribbon.seal.set_unread(True)
 
     def _turn_ended(self, card: TurnCard) -> None:
         if card is self.current:
@@ -433,38 +520,119 @@ class MainWindow(QObject):
             self.awaiting_dispatch = True
             self.dispatch_timer.start()
 
-    def _on_event_decided(self, e: EventDecided) -> None:
-        self.event_failed = False
-        self._journal(JournalItem(e.entry, e.event_title, e.option_text, e.reason_pl))
-        self.unseen_events += 1
-        self.ribbon.seal.set_badge(self.unseen_events)
-        now = time.monotonic()
-        self.event_times.append(now)
-        while self.event_times and now - self.event_times[0] > EVENT_BURST_S:
-            self.event_times.popleft()
-        if not self.foreground_ok:
-            self.away_events += 1
-        n = len(self.event_times)
-        if n >= 2:
-            text = texts.EVENT_MANY.format(n=n)
+    # ------------------------------------------------------------------ zgoda na zmiany w grze
+
+    def _on_proposal(self, e: ProposalShown) -> None:
+        if self.proposal is not None and self.proposal.id == e.id:
+            self.proposal = replace(self.proposal, note=e.note)   # powtórka niesie tylko nową uwagę
         else:
-            text = texts.EVENT_ONE.format(title=e.event_title, option=e.option_text)
-        self.line.set("events", LineMessage(text.removesuffix(" ›"), suffix=" ›", pinned=True,
-                                            flash=self.animations, tooltip=e.reason_pl, on_click=self.open_journal))
-        self._sync_seal()
+            self.proposal = e
+            self.folded = False   # pyta o zgodę i wstrzymuje kolejkę, więc musi być widać
+        self._sync_hotkeys()
+        self._sync_fix_card()
+        self._apply_visibility()
 
-    def _on_event_failed(self, e: EventDecisionFailed) -> None:
-        self.event_failed = True
-        text = f"{e.event_title}: {e.message_pl}"
-        if not self._fits_line(text) and self._fits_line(e.message_pl):
-            text = e.message_pl   # „Zdecyduj sam w grze” jest ważniejsze niż tytuł (okno wydarzenia go pokazuje)
-        self.line.set("events", LineMessage(text, pinned=True, tooltip=f"{e.event_title}: {e.message_pl}",
-                                            on_click=lambda: self.line.clear("events")))
-        self._sync_seal()
+    def _on_proposal_closed(self, e: ProposalClosed) -> None:
+        if self.proposal is None or self.proposal.id != e.id:
+            return
+        if not self.busy:
+            self.hush()   # nie ma już o co pytać na głos
+        self._end_proposal()
+        if e.message_pl:
+            self.line.set("confirm", LineMessage(texts.NOTHING_CHANGED, full=e.message_pl), timeout_ms=15_000)
 
-    def _fits_line(self, text: str) -> bool:
-        """Czy tekst mieści się w linii zmian bez „…” (lewy margines 10, prawy 6)."""
-        return QFontMetrics(theme.font(14)).horizontalAdvance(text) <= self.layout.width - 20
+    def _end_proposal(self) -> None:
+        self.proposal = None
+        self.line.clear("answer")
+        self._sync_hotkeys()
+        self._sync_ribbon()
+        if self.queue and not self.busy:
+            self.dispatch_timer.start()
+
+    def _consent_wanted(self) -> bool:
+        return self.proposal is not None and not (
+            self.folded or self.busy or self.queue and self.queue[0].approves is not None)
+
+    def _show_consent_line(self) -> None:
+        card = self.cards_by_id.get(self.proposal.id)
+
+        def why() -> None:
+            self.open_scroll(CONVERSATION, card=card)
+        self.line.set("answer", LineMessage(texts.CONSENT_SAY if self.voice_ready else texts.CONSENT_WAITING,
+                                            link=texts.CONSENT_WHY, on_link=why, on_click=why))
+
+    def _seen_proposal(self) -> int | None:
+        """Numer propozycji, którą gracz ma teraz na ekranie."""
+        row = self.ribbon.proposal
+        return row.shown.id if row.isVisible() else None
+
+    def _approve(self, proposal_id: int) -> None:
+        if self.proposal is None or self.proposal.id != proposal_id or self.busy:
+            return
+        self.hush()
+        self.voice_cancel()
+        self.proposal = replace(self.proposal, note="")
+        self.turn_failed = False
+        self.line.clear("answer")
+        self.line.clear("error")
+        card = self._new_card(texts.DO_IT, texts.DO_IT, quick=True)
+        card.approves = proposal_id
+        self.scroll.add_card(card)
+        self._send(card)
+
+    def _decline(self, proposal_id: int) -> None:
+        if self.proposal is None or self.proposal.id != proposal_id or self.busy:
+            return
+        self.hush()
+        if self.control is not None:
+            self.control.decline(proposal_id)
+        self._end_proposal()
+        self.line.set("confirm", LineMessage(texts.DECLINED), timeout_ms=CONFIRM_MS)
+
+    def _answer_proposal(self, text: str, seen_id: int | None) -> bool:
+        """Zgoda albo odmowa powiedziana lub napisana. ``seen_id``: którą kartę gracz widział, gdy odpowiadał.
+        False: to zwykłe pytanie, a rdzeń sam zamknie propozycję."""
+        answer = consent(text)
+        if self.proposal is None or self.busy or answer is None:
+            return False
+        if seen_id == self.proposal.id and (answer == "order" or answer == "yes" and self.proposal.plain_yes):
+            self._approve(seen_id)
+        elif seen_id == self.proposal.id and answer == "no":
+            self._decline(seen_id)
+        else:
+            self.proposal = replace(self.proposal, note=texts.CONSENT_SAY)
+            self._unfold()
+            self._sync_ribbon()
+        return True
+
+    # ------------------------------------------------------------------ pamięć kampanii i nowa kampania
+
+    def _on_memory_note(self, e: MemoryNote) -> None:
+        card = self.cards_by_id.get(e.turn_id)
+        if card is not None:
+            card.set_memory(e.text_pl, e.undo)
+            self._sync_ribbon()
+
+    def _undo_memory(self, card: TurnCard) -> None:
+        if self.control is not None:
+            self.control.undo_memory(card.turn_id)
+
+    def _on_memory_changed(self, e: MemoryChanged) -> None:
+        self.scroll.settings_view.set_memory(e.known, e.entries)
+        if e.problem_pl:
+            self.line.set("confirm", LineMessage(e.problem_pl), timeout_ms=CONFIRM_MS)
+
+    def _on_reset(self, e: ConversationReset) -> None:
+        """Rdzeń zaczął nową rozmowę. Zdarzenie bywa już po ``TurnStarted``, więc bieżące pytanie należy do nowej."""
+        new = [card for card in (self.current, *self.queue) if card is not None]
+        for card in self.scroll.cards:
+            if card not in new:
+                card.set_dimmed()
+        self.scroll.add_separator(e.message_pl, before=new[0] if new else None)
+        if not self.busy:
+            self.line.clear("answer")
+            self.line.clear("error")
+        self._update_save_links()
 
     # ------------------------------------------------------------------ stan aplikacji
 
@@ -478,8 +646,8 @@ class MainWindow(QObject):
             return
         prev = self.status_code
         self.status_code = e.code
-        if not self.last_entry_text and self.line.get("recent") and self.line.get("recent").text == texts.STARTING:
-            self.line.set("recent", LineMessage(texts.READY, on_click=self.open_journal))
+        if self.line.get("recent") and self.line.get("recent").text == texts.STARTING:
+            self.line.set("recent", LineMessage(texts.READY, on_click=self.on_ask_clicked))
         self.status_message = e.message_pl
         if e.game is not None:
             self.game = e.game
@@ -498,7 +666,7 @@ class MainWindow(QObject):
         code = self.status_code
         # karta klucza / linia „Bez klucza nie pomogę”
         if code == "no_key" and self.key_later:
-            self.line.set("game", LineMessage(texts.NO_KEY_LATER, pinned=True, on_click=self.show_key_card))
+            self.line.set("game", LineMessage(texts.NO_KEY_LATER, on_click=self.show_key_card))
         elif code in GAME_CODES + ERROR_CODES:
             pass   # niżej, razem z kartą naprawy
         elif code is None or code == "ready" or code == "no_key":
@@ -518,7 +686,7 @@ class MainWindow(QObject):
 
     def fix_card_wanted(self) -> bool:
         code = self.status_code
-        if code not in FIX_CARDS or code in self.hidden_codes:
+        if self.folded or code not in FIX_CARDS or code in self.hidden_codes:
             return False
         if code == "no_input" and self.no_input_card_done:
             return False
@@ -529,7 +697,7 @@ class MainWindow(QObject):
         if code not in FIX_CARDS and code != "menu":
             return
         if code == "menu":
-            self.line.set("game", LineMessage(self.status_message, pinned=True))
+            self.line.set("game", LineMessage(self.status_message))
             return
         button, stripe = FIX_CARDS[code]
         self.fix.show_problem(code, self.status_message, button, stripe)
@@ -538,16 +706,12 @@ class MainWindow(QObject):
         if self.fix_card_wanted() and not self.scroll_open:
             self.line.clear("game")
         else:
-            # karta schowana albo zakryta zwojem: tekst w linii, klik przywraca kartę (z przyciskiem)
-            self.line.set("game", LineMessage(self.status_message, suffix=" ›", pinned=True,
+            # karta zwinięta albo zakryta zwojem: tekst w linii, klik przywraca kartę (z przyciskiem)
+            self.line.set("game", LineMessage(self.status_message, suffix=" ›",
                                               on_click=lambda c=code: self._unhide_fix_card(c)))
 
     def _no_input_card_expired(self) -> None:
         self.no_input_card_done = True
-        self._sync_status_views()
-
-    def _hide_fix_card(self, code: str) -> None:
-        self.hidden_codes.add(code)
         self._sync_status_views()
 
     def _unhide_fix_card(self, code: str) -> None:
@@ -567,12 +731,10 @@ class MainWindow(QObject):
 
     def _sync_seal(self) -> None:
         code = self.status_code
-        if self.busy:
+        if self.busy or self.voice_state:
             ring, pulse = theme.WORKING, True
         elif self.turn_failed or code in ("no_key",) + ERROR_CODES:
             ring, pulse = theme.ERROR, False
-        elif self.event_failed:
-            ring, pulse = theme.AMBER, False
         elif code in ("no_game", "menu"):
             ring, pulse = theme.NOGAME, False
         elif code in ("no_input", "suspended", "unsupported"):
@@ -587,6 +749,11 @@ class MainWindow(QObject):
         self._sync_hotkeys()
         if self.busy and self.line.get("progress") is None and not self.stopping:
             self.line.set("progress", LineMessage(texts.WORKING, on_click=lambda: self.open_scroll(CONVERSATION)))
+        if self.proposal is not None and not self.busy:
+            self._show_consent_line()
+            if self.folded:
+                self.ribbon.seal.set_unread(True)
+        self._sync_ribbon()
 
     def _thinking(self) -> None:
         if self.busy and not self.stopping:
@@ -603,7 +770,8 @@ class MainWindow(QObject):
         card.save_requested.connect(self._save_as_button)
         card.undo_save_requested.connect(self._undo_save)
         card.settings_requested.connect(lambda: self.open_settings(section="quick"))
-        card.paste_key_requested.connect(lambda _c: self.open_settings(section="keys", focus_key=True))
+        card.paste_key_requested.connect(self._paste_new_key)
+        card.undo_memory_requested.connect(self._undo_memory)
         card.link_opened.connect(self._link_opened)
         return card
 
@@ -615,9 +783,10 @@ class MainWindow(QObject):
         if self.busy and len(self.queue) >= MAX_QUEUE:
             self.scroll.show_hint(texts.QUEUE_FULL, ms=4000)
             return False
+        self.hush()
         card = self._new_card(text, (display or text).strip(), quick=quick)
+        self.ribbon.seal.set_unread(False)
         self.turn_failed = False
-        self.event_failed = False
         self.line.clear("error")
         self.line.clear("answer")
         if self.status_code == "no_input" and not self.no_input_card_done:
@@ -638,9 +807,12 @@ class MainWindow(QObject):
         card.set_pending()
         self.current = card
         self._sync_busy()
-        if self.control is not None:
+        if self.control is None:
+            return   # rdzeń jeszcze się wczytuje: pytanie czeka i wyśle je attach_control
+        if card.approves is not None:
+            self.control.approve(card.approves)
+        else:
             self.control.ask(card.prompt)
-        # bez rdzenia (jeszcze się wczytuje) pytanie czeka; wyśle je attach_control
 
     def core_failed(self) -> None:
         """Rdzeń nie wstał (szczegóły w logu): jedna linijka z tym, co zrobić."""
@@ -648,19 +820,14 @@ class MainWindow(QObject):
         self.line.set("error", LineMessage(texts.CORE_FAILED, pinned=True))
         self._sync_seal()
 
-    def attach_control(self, control: AgentControl, auto_events: bool | None = None) -> None:
+    def attach_control(self, control: AgentControl) -> None:
         """Podłącza rdzeń wczytany w tle (po ``runtime.start``). To, co gracz zrobił w czasie wczytywania —
-        klucz, przełącznik wydarzeń, pytanie — idzie teraz, w tej kolejności."""
+        klucz, pytanie — idzie teraz, w tej kolejności."""
         self.control = control
         self.loading_control = None
         key, self._pending_key = self._pending_key, None
         if key:
             control.save_api_key(key)
-        if self._auto_events_pending:
-            self._auto_events_pending = False
-            control.set_auto_events(self.auto_events)   # gracz przełączył w trakcie startu: jego wybór wygrywa
-        elif auto_events is not None:
-            self.set_auto_events_initial(auto_events)
         card = self.current
         if card is not None and card.state == PENDING:
             control.ask(card.prompt)
@@ -669,6 +836,8 @@ class MainWindow(QObject):
         self.awaiting_dispatch = False
         if self.busy or not self.queue:
             return
+        if self.proposal is not None and self.queue[0].approves is None:
+            return   # najpierw odpowiedź na kartę zgody: nowe pytanie by ją skasowało
         self._send(self.queue.pop(0))
 
     def _bounced(self) -> None:
@@ -685,8 +854,15 @@ class MainWindow(QObject):
     def _remove_from_queue(self, card: TurnCard) -> None:
         if card in self.queue:
             self.queue.remove(card)
+        self._drop_card(card)
+        if not self.busy and not self.queue:
+            self.line.clear("progress")
+        self._sync_busy()
+
+    def _drop_card(self, card: TurnCard) -> None:
         if card in self.scroll.cards:
             self.scroll.cards.remove(card)
+        self.cards_by_id.pop(card.turn_id, None)
         discard(card)
         self.scroll.request_fit()
 
@@ -713,10 +889,14 @@ class MainWindow(QObject):
         self.awaiting_dispatch = False
 
     def stop(self) -> None:
-        if not self.busy and not self.queue:
-            return
+        spoke = self.speaking
+        self.hush()
+        if spoke and not self.busy:
+            return   # tylko „Ucisz”
         self._flush_queue()
         if not self.busy:
+            if self.proposal is not None:
+                self._decline(self.proposal.id)
             return
         if self.control is not None:
             self.control.stop()
@@ -738,6 +918,7 @@ class MainWindow(QObject):
             self._sync_busy()
 
     def new_conversation(self) -> None:
+        self.hush()
         if self.control is not None:
             self.control.new_conversation()
         self._flush_queue()
@@ -753,8 +934,29 @@ class MainWindow(QObject):
             if card.state in (QUEUED, UNSENT, PENDING, RUNNING):
                 continue
             card.show_save_link(card is last)
+            card.show_memory_undo(card is last)
 
     # ------------------------------------------------------------------ pole i przyciski
+
+    def on_seal_clicked(self) -> None:
+        """Pieczęć: rozmowa z polem do pisania, drugi klik zwija. Zwinięta karta zgody wraca przed rozmową."""
+        if self.scroll_open:
+            self.fold()
+        elif self.status_code == "no_key" and not self._key_grace():
+            self.show_key_card()
+        elif self.folded and self.proposal is not None:
+            self._unfold()
+        else:
+            self.open_scroll(CONVERSATION, focus=True)
+
+    def on_ask_button(self) -> None:
+        """Złoty „Zapytaj”: słucham. Bez głosu albo z tekstem w polu działa jak zwykłe wysłanie."""
+        typed = (self.scroll_open and self.scroll.view == CONVERSATION
+                 and bool(self.scroll.field.toPlainText().strip()))
+        if self.voice_ready and (self.voice_state or not typed):
+            self.talk()
+        else:
+            self.on_ask_clicked()
 
     def on_ask_clicked(self) -> None:
         if self.status_code == "no_key" and not self._key_grace():
@@ -783,70 +985,85 @@ class MainWindow(QObject):
             else:
                 self.scroll.show_hint(texts.KEY_IN_QUESTION, ms=8000, flash=True)
             return
-        if self.submit(text):
+        if self._answer_proposal(text, self._seen_proposal()) or self.submit(text):
             self.scroll.field.clear()
-            self._return_focus()
+            if not self._consent_wanted():   # inaczej dopytuję i gracz zaraz odpisze
+                self._return_focus()
 
     def _on_quick(self, action: QuickAction) -> None:
         if self.submit(action.prompt, action.label, quick=True):
             self._return_focus()
 
-    def _on_ribbon_hover(self) -> None:
-        if self.line_collapsed:
-            self.line_collapsed = False
-            self._apply_line()
-            self.collapse_timer.start(3000)
+    # ================================================================== zwój i „Zwiń”
 
-    # ================================================================== zwój
+    @property
+    def _conversation_open(self) -> bool:
+        return self.scroll_open and self.scroll.view == CONVERSATION
+
+    def fold(self) -> None:
+        """„Zwiń”: zostaje sam mały pasek. Praca, głos i czekająca propozycja trwają dalej."""
+        if self.fix.isVisible():
+            self.hidden_codes.add(self.fix.code)
+        self.folded = True
+        self.scroll_open = False
+        if self.proposal is not None and not self.busy:
+            self.ribbon.seal.set_unread(True)
+        self._sync_fix_card()
+        self._apply_visibility()
+        self._return_focus()
+
+    def _unfold(self) -> None:
+        if self.folded:
+            self.folded = self.line_collapsed = False
+            self.ribbon.seal.set_unread(False)
+            self._sync_fix_card()
+            self._apply_visibility()
 
     def open_scroll(self, view: str = CONVERSATION, focus: bool = False, card: TurnCard | None = None) -> None:
         if self.status_code == "no_key" and not self.key_later and not self._key_grace():
             self.show_key_card()
             return
         was_open = self.scroll_open
+        self.folded = False
         self.scroll_open = True
         self.scroll.show_view(view)
         if view == CONVERSATION:
-            self.line.clear("answer")
+            if self.proposal is None:
+                self.line.clear("answer")
             self.line.clear("error")
-        if view == JOURNAL:
-            self.unseen_events = 0
-            self.ribbon.seal.set_badge(0)
-            self.line.clear("events")
+            self.ribbon.seal.set_unread(False)
         self._sync_fix_card()
         self._apply_visibility()
-        self._place()
         if not was_open and self.animations and self.scroll.isVisible():
             self._fade_in()
-        if card is not None:
+        card = card or self.current or next(reversed(self.scroll.cards), None)
+        if view == CONVERSATION and card is not None:
             self.scroll.scroll_to_card(card)
-        elif view == CONVERSATION:
-            self.scroll.conversation.scroll_to_bottom()
         if focus:
             self._focus_field()
 
     def close_scroll(self) -> None:
+        """Chowa samą rozmowę, bez zwijania paska (np. gdy zakrywała kartę naprawy)."""
         if not self.scroll_open:
             return
         self.scroll_open = False
-        self.scroll.hide()
         self._sync_fix_card()
         self._apply_visibility()
         self._return_focus()
 
-    def open_journal(self) -> None:
-        self.open_scroll(JOURNAL)
-
-    def open_settings(self, section: str = "", focus_key: bool = False) -> None:
+    def open_settings(self, section: str = "") -> None:
+        """``section``: "keys" albo "quick", czyli który wiersz od razu rozwinąć."""
         self._refresh_key_status()
         self.open_scroll(SETTINGS)
         sv = self.scroll.settings_view
-        anchor = {"keys": sv.keys_anchor, "quick": sv.quick_anchor}.get(section)
-        if anchor is not None:
-            QTimer.singleShot(0, lambda: self.scroll.settings.ensureWidgetVisible(anchor, 0, 0))
-        if focus_key:
-            self._activate(self.scroll)
-            sv.focus_key_field()
+        row = {"keys": sv.keys, "quick": sv.quick}.get(section)
+        if row is not None:
+            row.open()
+            self.scroll.settings.show_from(row)
+
+    def _paste_new_key(self, _card: TurnCard) -> None:
+        self.open_settings("keys")
+        self.scroll.settings_view.paste()
 
     def _fade_in(self) -> None:
         self.scroll.setWindowOpacity(0.0)
@@ -876,22 +1093,49 @@ class MainWindow(QObject):
         msg = self.line.current()
         self.ribbon.line.show_message(msg, flash_allowed=self.animations)
         key = (self.line.current_slot(), msg.text if msg else "")
-        if key == self._last_line_key:
-            return   # ten sam komunikat (np. tylko „2 min temu” → „3 min temu”): linia nie wraca
-        self._last_line_key = key
-        self.line_collapsed = False
-        self._apply_line()
-        self.collapse_timer.start(COLLAPSE_MS)
+        if key != self._last_line_key:   # ten sam komunikat nie rozwija linii drugi raz
+            self._last_line_key = key
+            if key[0] not in (None, "recent"):   # „Gotowy” po komunikacie, który zgasł, to żadna nowość
+                self.line_collapsed = False
+            long = key[0] in ("answer", "error") or msg is not None and bool(msg.full)
+            self.collapse_timer.start(COLLAPSE_ANSWER_MS if long else COLLAPSE_MS)
+        self._sync_ribbon()
 
-    def _apply_line(self) -> None:
-        want = self._line_wanted()
-        if want != self.ribbon.line_visible:
-            self.ribbon.set_line_visible(want)
-            self._place()
+    def _sync_ribbon(self) -> None:
+        """Rzędy, linia i „Zwiń” według stanu, a potem miejsce wszystkich okien."""
+        if self.drag_from:
+            return   # okna jadą za myszą; wszystko nadrobi ``_on_drag_ended``
+        self._sync_rows()
+        self.ribbon.set_line_visible(self._line_wanted())
+        self._place()
+
+    def _sync_rows(self) -> None:
+        """Nad linią stoi jedno: karta zgody, podyktowane pytanie albo odpowiedź (pod nią to, co zapamiętałem)."""
+        ribbon, width, msg = self.ribbon, self._compute_layout().width, self.line.current()
+        consent_wanted = self._consent_wanted()
+        text = link = tip = memory = undo = ""
+        if consent_wanted or self.folded or self.scroll_open:
+            pass   # w rozmowie i tak to wszystko widać
+        elif self._heard_wanted():
+            text, link, tip = texts.HEARD.format(text=self.heard_text), texts.FIX_HEARD, texts.FIX_HEARD_TIP
+        elif msg is not None and msg.full and not self.line_collapsed:
+            text = msg.full
+            if self.line.current_slot() in ("answer", "speech"):
+                memory, can_undo = self.answer_card.memory
+                undo = texts.UNDO if can_undo else ""
+        ribbon.proposal.show_proposal(self.proposal if consent_wanted else None, width)
+        ribbon.heard.show_text(text, width, link, tip)
+        ribbon.memory.show_text(memory, width, undo)
+        set_outlined(ribbon.ask, consent_wanted or self.fix.isVisible())
+        self.scroll.allow_quick(not consent_wanted)
 
     def _line_wanted(self) -> bool:
         """Gdy widać kartę naprawy, a linia nie ma nic ważniejszego niż „Gotowy”/„Ostatnio”, linia
         znika — „Gotowy” pod kartą „Uruchom EU4” byłby sprzeczny."""
+        if self.folded:
+            return False
+        if self.scroll_open or self.ribbon.rows_height:
+            return True    # pod rozmową pasek ma jej szerokość
         if self.line_collapsed:
             return False
         if self.fix.isVisible() and self.line.current_slot() in (None, "recent") and not self.busy:
@@ -899,38 +1143,27 @@ class MainWindow(QObject):
         return True
 
     def _collapse_line(self) -> None:
-        if self.line.pinned() or self.busy or self.stopping:
+        if self.folded or self.line.pinned() or self.busy or self.stopping or self.proposal is not None:
+            return
+        if self.ribbon.underMouse():
+            self.collapse_timer.start()   # gracz właśnie czyta albo celuje w „Cofnij”
             return
         self.line_collapsed = True
-        self._apply_line()
+        if self.line.current_slot() in ("answer", "error"):
+            self.ribbon.seal.set_unread(True)
+        self._sync_ribbon()
 
     def _on_line_clicked(self) -> None:
         msg = self.line.current()
         if msg is not None and msg.on_click is not None:
             msg.on_click()
         else:
-            self.open_journal()
+            self.on_ask_clicked()
 
     def _on_line_link(self) -> None:
         msg = self.line.current()
         if msg is not None and msg.on_link is not None:
             msg.on_link()
-
-    def _journal(self, item: JournalItem) -> None:
-        self.scroll.journal_view.add(item)
-        self.last_entry_text = item.entry.text_pl
-        self.last_entry_at = time.monotonic()
-        self._refresh_recent()
-
-    def _refresh_recent(self) -> None:
-        if not self.last_entry_text:
-            return
-        ago = texts.ago(time.monotonic() - self.last_entry_at)
-        current = self.line.get("recent")
-        text = self.last_entry_text   # „Otworzyłem … · 2 min temu” mówi samo; „Ostatnio:” zjadało treść
-        suffix = f" · {ago} ›"   # czas zostaje widoczny, ucinamy tylko treść wpisu
-        if current is None or current.text != text or current.suffix != suffix:
-            self.line.set("recent", LineMessage(text, suffix=suffix, on_click=self.open_journal))
 
     def _link_opened(self, _url: str) -> None:
         self.line.set("confirm", LineMessage(texts.LINK_OPENED), timeout_ms=5000)
@@ -939,41 +1172,15 @@ class MainWindow(QObject):
         if open_external(url):
             self._link_opened(url)
 
-    # ================================================================== wydarzenia: przełącznik
-
-    def _set_toggles(self, value: bool) -> None:
-        for toggle in (self.ribbon.toggle, self.scroll.settings_view.toggle):
-            toggle.setChecked(value)
-        self.scroll.journal_view.set_auto_events(value)
-
-    def set_auto_events_initial(self, value: bool) -> None:
-        """Wartość zapamiętana przez rdzeń (Settings.auto_events), bez komunikatu i bez wołania rdzenia."""
-        self.auto_events = value
-        self._set_toggles(value)
-
-    def set_auto_events(self, value: bool, undo: bool = True) -> None:
-        previous = self.auto_events
-        self.auto_events = value
-        self._set_toggles(value)
-        if self.control is not None:
-            self.control.set_auto_events(value)
-        else:
-            self._auto_events_pending = True   # rdzeń się wczytuje: attach_control przekaże wybór
-        text = texts.EVENTS_ON if value else texts.EVENTS_OFF
-        self.line.set("confirm", LineMessage(text + " ·", link=texts.UNDO if undo else "",
-                                             on_link=lambda: self.set_auto_events(previous)),
-                      timeout_ms=CONFIRM_MS)
-
     # ================================================================== klucze
 
     def _key_grace(self) -> bool:
         return time.monotonic() - self.key_saved_at < KEY_GRACE_S
 
     def show_key_card(self) -> None:
-        self.key_later = False
+        self.key_later = self.folded = False
         self.line.clear("game")
         self._apply_visibility()
-        self._place()
         if self.key.isVisible():
             self._activate(self.key)
             self.key.field.setFocus()
@@ -1062,6 +1269,7 @@ class MainWindow(QObject):
             except Exception:  # noqa: BLE001
                 community[provider] = False
         self.scroll.settings_view.set_key_status(main_saved, community)
+        self._sync_voice()
 
     def _delete_community_key(self, provider: str) -> None:
         try:
@@ -1072,8 +1280,23 @@ class MainWindow(QObject):
         self.scroll.settings_view.show_key_result(
             texts.KEY_REMOVED.format(name=community_credentials.LABELS[provider]))
 
-    def _on_lock_mouse(self, checked: bool) -> None:
-        self.ui_settings.lock_mouse = checked
+    def _on_read_aloud(self, checked: bool) -> None:
+        self.ui_settings.read_aloud = checked
+        self._save_ui_settings()
+        if not checked:
+            self.hush()
+
+    def _on_save_talks(self, checked: bool) -> None:
+        self.ui_settings.save_talks = checked
+        self._save_ui_settings()
+
+    @staticmethod
+    def _open_talks() -> None:
+        folder = talk_log.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _save_ui_settings(self) -> None:
         if not self.ui_settings.save(self.ui_settings_path):
             self.line.set("confirm", LineMessage(texts.SETTINGS_SAVE_FAILED), timeout_ms=CONFIRM_MS)
 
@@ -1184,7 +1407,6 @@ class MainWindow(QObject):
         ribbon = show and not key
         scroll = ribbon and self.scroll_open
         fix = ribbon and not self.scroll_open and self.fix_card_wanted()
-        set_outlined(self.ribbon.ask, fix)
         for window, visible in ((self.ribbon, ribbon), (self.scroll, scroll), (self.fix, fix), (self.key, key)):
             if visible and not window.isVisible():
                 window.show()
@@ -1192,31 +1414,84 @@ class MainWindow(QObject):
                 window.hide()
         if key:
             self.key.start_watching()
-        self.ribbon.set_line_visible(self._line_wanted())
-        self._place()
+        self._sync_ribbon()
+        self._keep_on_top()
+
+    def _keep_on_top(self, lift: bool = False) -> None:
+        """Dopóki gra działa, nasze okna leżą nad nią. Zły porządek poprawiamy bez zabierania fokusu.
+        Bez gry to zwykłe okna; ``lift`` wyciąga je raz na wierzch."""
+        ours = [int(w.winId()) for w in (self.ribbon, self.fix, self.scroll, self.key) if w.isVisible()]
+        wrong = any(not win32.is_topmost(h) for h in ours) or win32.game_is_above(self.game_hwnd, ours)
+        if self.game_pid and wrong:
+            log.info("Pasek nie leżał nad grą, poprawiam kolejność okien")
+        if lift or (self.game_pid and wrong):
+            for hwnd in ours:
+                win32.put_on_top(hwnd)
+        if not self.game_pid:
+            for hwnd in ours:
+                if win32.is_topmost(hwnd):
+                    win32.put_among_others(hwnd)
 
     def _place(self) -> None:
-        layout = geometry.compute(self._game_client_logical(), self._work_area(), 1.0 / self._game_dpr())
-        self.layout = layout
-        on_top = layout.on_game
-        for w in (self.ribbon, self.scroll, self.fix, self.key):
-            if w.width() != layout.width:
-                w.setFixedWidth(layout.width)
-            w.set_on_top(on_top)
-        r = layout.ribbon(self.ribbon.line_visible)
+        if self.drag_from:
+            return
+        layout = self.layout = self._compute_layout()
+        line, rows = self.ribbon.line_visible, self.ribbon.rows_height
+        r = layout.ribbon(line, rows)
+        self.ribbon.set_fold_first(layout.pill.x > layout.x)
+        for w, width in ((self.ribbon, r.w), (self.scroll, layout.width), (self.fix, layout.width),
+                         (self.key, layout.width)):
+            if w.width() != width:
+                w.setFixedWidth(width)
         self.ribbon.setGeometry(r.x, r.y, r.w, r.h)
         if self.scroll_open:
             wanted = self.scroll.desired_height()
-            self.scroll.set_fits(wanted <= layout.scroll_max)
-            s = layout.scroll(wanted)
+            self.scroll.set_fits(wanted <= layout.scroll_limit(rows))
+            s = layout.scroll(wanted, line, rows)
             self.scroll.setGeometry(s.x, s.y, s.w, s.h)
         fix_h = max(geometry.FIX_H, self.fix.layout().totalHeightForWidth(layout.width))
         # Karta stoi 8 px nad wstęgą. Linia zmian pod kartą bywa schowana; przy stałym dole (B−188)
         # karta wisiała wtedy 40 px nad paskiem, oderwana od przycisku, którego dotyczy.
-        fix_bottom = r.y - geometry.SCROLL_GAP   # = scroll_bottom, gdy linia widoczna
-        self.fix.setGeometry(layout.x, fix_bottom - fix_h, layout.width, fix_h)
+        f = layout.beside(fix_h, line, rows)
+        self.fix.setGeometry(f.x, f.y, f.w, f.h)
         key_h = max(geometry.KEY_H, self.key.layout().totalHeightForWidth(layout.width))
-        self.key.setGeometry(layout.x, layout.key.bottom - key_h, layout.width, key_h)
+        k = layout.instead(key_h)
+        self.key.setGeometry(k.x, k.y, k.w, k.h)
+
+    def _compute_layout(self) -> geometry.Layout:
+        client, settings = self._game_client_logical(), self.ui_settings
+        if settings.bar_position is None:
+            return geometry.compute(client, self._work_area(), 1.0 / self._game_dpr())
+        area = client or self._work_area()
+        for screen in QGuiApplication.screens():
+            if settings.bar_screen and screen.name() == settings.bar_screen:   # odłączony monitor: jak bez niego
+                area = _corners(screen.availableGeometry())
+        return geometry.dragged(area, settings.bar_position, client is not None)
+
+    def _on_drag_started(self) -> None:
+        self.drag_from = {w: w.pos() for w in (self.ribbon, self.scroll, self.fix) if w.isVisible()}
+
+    def _on_dragged(self, moved: QPoint) -> None:
+        """Wszystkie okna jadą sztywno za myszą; po której stronie paska stoi rozmowa, rozstrzyga puszczenie."""
+        for window, start in self.drag_from.items():
+            window.move(start + moved)
+
+    def _on_drag_ended(self) -> None:
+        """Nowe miejsce: w oknie gry albo na dowolnym innym monitorze."""
+        moved = self.ribbon.pos() - self.drag_from[self.ribbon]
+        self.drag_from = {}
+        x, y = self.layout.pill.x + moved.x(), self.layout.pill.y + moved.y()
+        middle = QPoint(x + geometry.PILL_W // 2, y + geometry.BAR_H // 2)
+        home = self._game_client_logical() or self._work_area()
+        area, name = home, ""
+        if not (home[0] <= middle.x() < home[2] and home[1] <= middle.y() < home[3]):
+            screen = QGuiApplication.screenAt(middle)
+            if screen is not None and (self.game_client is not None or screen is not QGuiApplication.primaryScreen()):
+                area, name = _corners(screen.availableGeometry()), screen.name()
+        self.ui_settings.bar_screen = name
+        self.ui_settings.bar_position = geometry.position_of(x, y, area)
+        self._apply_visibility()
+        self._save_ui_settings()
 
     def _game_client_logical(self) -> tuple[int, int, int, int] | None:
         if self.game_client is None:
@@ -1245,34 +1520,53 @@ class MainWindow(QObject):
         return 1.0
 
     def _poll_game_window(self) -> None:
-        if not self.game_hwnd or win32.client_rect(self.game_hwnd) is None:
-            self.game_hwnd = win32.find_game_window() or 0
-        client = win32.client_rect(self.game_hwnd) if self.game_hwnd else None
-        if client is not None and client[2] - client[0] < win32.MIN_GAME_CLIENT_W:
-            client = None
         fg = win32.foreground_window()
+        if fg != self.game_hwnd or self._game_rect() is None:
+            self.game_hwnd = win32.find_game_window() or 0   # gra mogła otworzyć nowe okno, a stare tylko schować
         if self.game_hwnd:
-            ok = (not win32.is_minimized(self.game_hwnd)) and (
-                win32.same_window(fg, self.game_hwnd) or win32.is_own_window(fg))
+            self.game_pid = win32.window_pid(self.game_hwnd)
+        elif win32.game_running(self.game_pid):
+            self._keep_on_top()
+            return   # gra działa, tylko przez chwilę nie ma okna: nic się nie zmienia
         else:
-            ok = True
+            self.game_pid = 0
+        # zminimalizowana albo wczytywana gra nie ma wymiarów: zostają ostatnie znane
+        client = self._game_rect() or (self.game_client if self.game_hwnd else None)
         moved = client != self.game_client
         self.game_client = client
-        if ok != self.foreground_ok:
-            self.foreground_ok = ok
-            self.overlay_visible = ok
-            self._apply_visibility()
+
+        in_game, ok, visible = self.voice_window_ok, self.foreground_ok, self.overlay_visible
+        if fg:   # 0: Windows właśnie przełącza okna, więc zostaje, jak było
+            in_game = win32.is_own_window(fg) or win32.same_window(fg, self.game_hwnd)
+            ok = in_game or not self.game_hwnd
+            if ok:
+                visible = True
+            elif win32.same_monitor(fg, self.game_hwnd):
+                visible = False   # inny program na monitorze gry; na drugim monitorze gry nie zasłania
+        if win32.is_minimized(self.game_hwnd):
+            ok = visible = False
+        if in_game != self.voice_window_ok or ok != self.foreground_ok:
+            if not ok:
+                self.voice_cancel()   # gracz przeszedł do innego programu: nie podsłuchujemy
+            self.voice_window_ok, self.foreground_ok = in_game, ok
             self._sync_hotkeys()
-            if ok and self.away_events:
-                n, self.away_events = self.away_events, 0
-                self.line.set("events", LineMessage(texts.EVENT_AWAY.format(n=n).removesuffix(" ›"), suffix=" ›",
-                                                    pinned=True, on_click=self.open_journal))
+        if visible != self.overlay_visible:
+            self.overlay_visible = visible
+            self._apply_visibility()
         elif moved:
             self._place()
+        self._keep_on_top()
+
+    def _game_rect(self) -> tuple[int, int, int, int] | None:
+        client = win32.client_rect(self.game_hwnd) if self.game_hwnd else None
+        return client if client and client[2] - client[0] >= win32.MIN_GAME_CLIENT_W else None
 
     def show_overlay(self) -> None:
         self.user_hidden = False
         self._apply_visibility()
+        self._keep_on_top(lift=True)   # ikona w zasobniku: pasek ma się pokazać, a nie leżeć pod przeglądarką
+        if self.game_hwnd and not self.overlay_visible:
+            win32.set_foreground(self.game_hwnd)   # grę zasłania inny program: wraca razem z paskiem
 
     def hide_overlay(self) -> None:
         self.user_hidden = True
@@ -1283,8 +1577,11 @@ class MainWindow(QObject):
         if self.track_game:
             self._poll_game_window()
         self._sync_status_views()
+        self._sync_voice()
         self._sync_hotkeys()
         self._apply_visibility()
+        if self.voice_ready:
+            QTimer.singleShot(VOICE_WARM_UP_MS, self.voice, self.voice.warm_up)
         if win32.native() and self.tray is not None and win32.game_is_exclusive_fullscreen():
             self.tray.showMessage(texts.APP_NAME, texts.FULLSCREEN_NOTICE, QSystemTrayIcon.MessageIcon.Information,
                                   10_000)
@@ -1299,34 +1596,222 @@ class MainWindow(QObject):
             if not self.hotkeys.is_registered(HOTKEY_ASK) and not self.hotkey_ask_taken:
                 if not self.hotkeys.register(HOTKEY_ASK, "A"):
                     self.hotkey_ask_taken = True
-                    self.ribbon.ask.set_hint("")
+                    self._sync_voice_hints()
                     self.line.set("confirm", LineMessage(texts.HOTKEY_TAKEN), timeout_ms=CONFIRM_MS)
         else:
             self.hotkeys.unregister(HOTKEY_ASK)
-        if active and self.busy:
+        if active and (self.busy or self.speaking or self.proposal is not None):
             if not self.hotkeys.is_registered(HOTKEY_STOP) and not self.hotkey_stop_taken:
                 if not self.hotkeys.register(HOTKEY_STOP, "X"):
                     self.hotkey_stop_taken = True
-                    self.scroll.settings_view.set_stop_hotkey_taken(True)
                     if self.current is not None:
                         self.current.set_stop_hint(False)
         else:
             self.hotkeys.unregister(HOTKEY_STOP)
+        if active and self.voice_ready and self.voice_window_ok and not self.hotkey_voice_taken:
+            if not self.hotkeys.is_registered(HOTKEY_VOICE) and not self.hotkeys.register(
+                    HOTKEY_VOICE, VOICE_KEY, bare=True):
+                self.hotkey_voice_taken = True
+                self._sync_voice_hints()
+                self.line.set("confirm", LineMessage(texts.VOICE_HOTKEY_TAKEN), timeout_ms=CONFIRM_MS)
+        else:
+            self.hotkeys.unregister(HOTKEY_VOICE)
 
     def _on_hotkey(self, hotkey_id: int) -> None:
         if hotkey_id == HOTKEY_STOP:
             self.stop()
         elif hotkey_id == HOTKEY_ASK:
             self.on_hotkey_ask()
+        elif hotkey_id == HOTKEY_VOICE:
+            self.on_voice_key()
 
     def on_hotkey_ask(self) -> None:
-        """Ctrl+Shift+A: otwiera pole albo zwija zwój. Nigdy nie zatrzymuje pracy."""
-        if self.key_card_wanted() or (self.status_code == "no_key" and self.key_later):
+        """Ctrl+Shift+A: to samo co złoty przycisk, czyli mówienie. Bez głosu otwiera pole albo zwija wszystko.
+        Nigdy nie zatrzymuje pracy."""
+        if self.voice_ready:
+            self.talk()
+        elif self.key_card_wanted() or (self.status_code == "no_key" and self.key_later):
             self.show_key_card()
         elif self.scroll_open:
-            self.close_scroll()
+            self.fold()
         else:
             self.open_scroll(CONVERSATION, focus=True)
+
+    # ================================================================== pytanie głosem
+
+    def _sync_voice(self) -> None:
+        """Klucz OpenAI się pojawił albo zniknął: mikrofon, klawisz i ustawienie głosu razem z nim."""
+        ready = self.voice is not None and self.voice.available()
+        if ready != self.voice_ready:
+            self.voice_ready = ready
+            self._sync_hotkeys()
+            self.scroll.settings_view.read_aloud.setVisible(ready)
+            self.scroll.request_fit()
+        self._sync_voice_hints()
+
+    def _sync_voice_hints(self) -> None:
+        ask, voice = self.ribbon.ask, self.voice_ready
+        ask.set_microphone(voice)
+        ask.setToolTip(texts.ASK_VOICE_TIP if voice else "")
+        if voice:
+            ask.set_hint(texts.ASK_HINT_VOICE_ONLY if self.hotkey_voice_taken else texts.ASK_HINT_VOICE)
+        else:
+            ask.set_hint("" if self.hotkey_ask_taken else texts.ASK_HINT)
+        self.scroll.field.setPlaceholderText(texts.INPUT_PLACEHOLDER_VOICE if voice else texts.INPUT_PLACEHOLDER)
+
+    def talk(self) -> None:
+        """Pierwszy raz: słucham. Drugi raz: koniec pytania. Zwykle drugiego nie trzeba, bo kończy cisza."""
+        if self.voice_state == "listening":
+            self._voice_finish()
+            return
+        if not self.voice_ready or self.voice_state:
+            return
+        if self.key_card_wanted() or (self.status_code == "no_key" and self.key_later):
+            self.show_key_card()
+            return
+        self.hush()   # inaczej mikrofon nagrałby moją własną odpowiedź
+        self.voice_state = "listening"
+        self.voice.wait_for_release = False
+        self.voice.start()   # najpierw mikrofon, potem okna: nie ucinamy pierwszego słowa
+        self.voice_proposal = self._seen_proposal()
+        self._unfold()
+        self.ribbon.ask.set_listening(True)
+        self.ribbon.ask.setToolTip(texts.LISTENING_TIP)
+        self._show_listening(texts.LISTENING)
+        self._sync_seal()
+
+    def _show_listening(self, text: str) -> None:
+        self.line.set("voice", LineMessage(text, link=texts.CANCEL, on_link=self.voice_cancel, pinned=True))
+
+    def on_voice_key(self) -> None:
+        """F8: stuknięcie działa jak klik w „Zapytaj”; trzymany kończy pytanie puszczeniem."""
+        self.talk()
+        if self.voice_state == "listening":
+            self.voice_held_since = time.monotonic()
+            self.voice.wait_for_release = True
+            self.voice_timer.start()
+
+    def _voice_poll(self) -> None:
+        held = time.monotonic() - self.voice_held_since >= HOLD_S
+        if win32.key_down(VOICE_KEY):
+            if held and self.line.get("voice").text != texts.LISTENING_HOLD:
+                self._show_listening(texts.LISTENING_HOLD)
+            return
+        self.voice_timer.stop()
+        if held:
+            self._voice_finish()
+        else:
+            self.voice.wait_for_release = False
+
+    def _voice_finish(self) -> None:
+        if self.voice_state != "listening":
+            return
+        self.voice_timer.stop()
+        self.voice_state = "writing"
+        self.ribbon.ask.set_listening(False)
+        self.line.set("voice", LineMessage(texts.WRITING_DOWN, pinned=True))
+        self.voice.stop()
+
+    def voice_cancel(self) -> None:
+        if self.voice_state == "listening":
+            self.voice.cancel()
+            self._voice_over()
+
+    def _voice_over(self) -> None:
+        self.voice_timer.stop()
+        self.voice_state = ""
+        self.ribbon.ask.set_listening(False)
+        self.line.clear("voice")
+        self._sync_seal()
+        self._sync_voice_hints()
+
+    def _on_voice_heard(self, text: str) -> None:
+        """Pytanie idzie od razu, a „Popraw” cofa je do pola. Zaczętego tekstu nie wysyłamy za gracza."""
+        self._voice_over()
+        draft = self.scroll.field.toPlainText().rstrip()
+        if draft:
+            self._to_field(f"{draft} {text}")
+        elif self._answer_proposal(text, self.voice_proposal):
+            return
+        elif self.submit(text):
+            self.heard_card, self.heard_text = self.scroll.cards[-1], text
+            self._sync_ribbon()
+        else:   # pełna kolejka: pytanie nie może przepaść
+            self._to_field(text)
+            self.scroll.show_hint(texts.QUEUE_FULL, ms=4000)
+
+    def _heard_wanted(self) -> bool:
+        """Podyktowane pytanie widać, dopóki Supporter nad nim pracuje. W otwartej rozmowie i tak jest w dymku."""
+        card = self.heard_card
+        return card is not None and (card is self.current or card in self.queue) \
+            and not (self.stopping or self.voice_state)
+
+    def _fix_heard(self) -> None:
+        card, text, self.heard_card = self.heard_card, self.heard_text, None
+        if card in self.queue:
+            self._remove_from_queue(card)
+        elif card is self.current:
+            self.stop()
+        self._to_field(text)
+
+    def _to_field(self, text: str) -> None:
+        field = self.scroll.field
+        field.setPlainText(text)
+        field.moveCursor(QTextCursor.MoveOperation.End)
+        self.open_scroll(CONVERSATION, focus=True)
+        self.scroll.show_hint(texts.VOICE_READY, ms=CONFIRM_MS)
+
+    def _on_voice_failed(self, message: str) -> None:
+        self._voice_over()
+        if message == BAD_KEY:
+            self._bad_openai_key()
+        else:
+            self.line.set("confirm", LineMessage(message), timeout_ms=CONFIRM_MS)
+
+    def _bad_openai_key(self) -> None:
+        to_keys = LineMessage(BAD_KEY, suffix=" ›", on_click=lambda: self.open_settings("keys"))
+        self.line.set("confirm", to_keys, timeout_ms=2 * CONFIRM_MS)
+
+    # ================================================================== odpowiedź na głos
+
+    @property
+    def speaking(self) -> bool:
+        return self.speaker is not None and self.speaker.speaking
+
+    def _on_spoken(self, e: Spoken) -> None:
+        card = self.cards_by_id.get(e.turn_id)
+        if card is None:
+            return
+        card.said = e.text
+        if self._reads_aloud() and not self.stopping and not self.voice_state and card is self.current:
+            self.speaker.say(e.text)
+
+    def _reads_aloud(self) -> bool:
+        return self.speaker is not None and self.voice_ready and self.ui_settings.read_aloud
+
+    def _show_speech(self) -> None:
+        """Linia w czasie mówienia: to samo co przy odpowiedzi, ale z „Ucisz”."""
+        answer = self.line.get("answer") or LineMessage(
+            texts.SPEAKING, on_click=lambda: self.open_scroll(CONVERSATION))
+        self.line.set("speech", LineMessage(answer.text, link=texts.HUSH, on_link=self.hush, pinned=True,
+                                            on_click=answer.on_click, full=answer.full))
+        self._sync_hotkeys()   # Ctrl+Shift+X też ucisza
+
+    def hush(self) -> None:
+        if self.speaker is not None:
+            self.speaker.stop()
+        if self.line.get("speech") is not None:
+            self.line.clear("speech")
+            self._sync_hotkeys()
+
+    def _on_speech_failed(self, bad_key: bool) -> None:
+        self.hush()
+        if bad_key:
+            self._bad_openai_key()
+        else:
+            self.line.set("confirm", LineMessage(texts.SPEECH_FAILED, suffix=" ›",
+                                                 on_click=lambda: self.open_scroll(CONVERSATION)),
+                          timeout_ms=CONFIRM_MS)
 
     # ================================================================== zasobnik i zamykanie
 
@@ -1349,6 +1834,10 @@ class MainWindow(QObject):
         """Wyrejestrowanie skrótów i zamknięcie rdzenia (AgentControl.shutdown)."""
         self.window_timer.stop()
         self.hotkeys.unregister_all()
+        self.voice_timer.stop()
+        self.hush()
+        if self.voice is not None:
+            self.voice.shutdown()
         self.key.stop_watching()
         if self.tray is not None:
             self.tray.hide()
@@ -1371,4 +1860,3 @@ class MainWindow(QObject):
 
     def visible_windows(self) -> list[str]:
         return [name for name, w in self.windows().items() if w.isVisible()]
-

@@ -1,6 +1,7 @@
 """Rady graczy z pamięcią (RAG): najpierw pamięć, dopiero potem płatne wyszukiwanie.
 
 Kolejność dla jednego pytania:
+0. rzecz z gry, gdy ją podano (``about``, np. ``event:flavor_pol.5``): dowolne słowa, ta sama odpowiedź,
 1. dokładna pamięć (to samo pytanie, kraj i wersja gry; bezpiecznik 365 dni),
 2. podobna notatka społeczności w bazie wiedzy (BM25 + nakładanie się słów pytania), zapisana dla
    tej samej wersji gry (ważność po patchu, nie po dniach; decyzja właściciela 2026-12-10),
@@ -41,12 +42,13 @@ from eu4_supporter.community.base import (
     STRICT_SEARCH, CommunityError, ResearchResult, Source, is_grounded, is_trusted,
 )
 from eu4_supporter.community.cache import (
-    CacheEntry, ResultCache, detect_topics, find_similar_note, normalize_question,
+    COUNTRY_WORDS, CacheEntry, ResultCache, detect_topics, find_similar_note, normalize_question,
 )
 from eu4_supporter.community.prompt import MAX_SEARCHES
 from eu4_supporter.community.researcher import (
     FOLLOW_UP_ARROW, NO_FOLLOW_UP, NO_KEYS, render_for_model, to_note,
 )
+from eu4_supporter.community.subject import canonical_about, canonical_question, is_event, named
 from eu4_supporter.community.threads import (
     LIMIT_MESSAGE, MAX_FOLLOW_UPS, UNKNOWN_MESSAGE, ThreadNode, ThreadRegistry, thread_context,
 )
@@ -67,6 +69,8 @@ UNGROUNDED_LABEL = "BEZ ŹRÓDEŁ — nie traktuj jako wiedzy."
 INHERITED_NOTE = ("(Dopytałem w tym samym wątku OpenAI, bez nowego wyszukiwania i bez cytatów: to wnioski "
                   "modelu z poprzednich wyników, źródła niżej są z poprzedniego badania i nowych twierdzeń "
                   "nie potwierdzają. Nie zapisałem tego; sprawdź w plikach gry albo dopytaj o źródło.)")
+NOTHING_FOUND = ("Szukałem rad graczy ({day}): o tym konkretnie nie piszą. Nie pytaj o to ponownie. Oceń sam po "
+                 "skutkach z plików gry i sytuacji kraju, a graczowi powiedz, że to Twoja ocena.")
 _TAG = re.compile(r"[A-Z]{3}")
 SEARCHES_RESERVE = MAX_SEARCHES + 1
 """Najgorszy przypadek jednego zapytania do dostawcy przy planowaniu budżetu. Polecenie prosi
@@ -161,24 +165,50 @@ class CommunityService:
             log.info("Brak nazwy kraju dla %s", tag)
             return None
 
-    def lookup_sync(self, question: str, country_tag: str | None) -> CommunityAnswer | None:
-        """Pamięć bez sieci i bez kosztów: dokładna, potem podobna notatka."""
-        question, tag = clean_question(question), clean_tag(country_tag)
-        entry = self.cache.get(question, tag, self.patch)
-        if entry is not None:
+    def lookup_sync(self, question: str, country_tag: str | None, about: str | None = None) -> CommunityAnswer | None:
+        """Pamięć bez sieci i bez kosztów: rzecz z gry, to samo pytanie, potem podobna notatka."""
+        question, tag, about = clean_question(question), clean_tag(country_tag), canonical_about(about)
+        if about is not None and (entry := self.cache.get_about(about, tag, self.patch)) is not None:
             return self._from_cache(entry, question, tag)
-        if self.kb is None:
-            return None
-        match = find_similar_note(self.kb, question, tag, english_name=self.country_name(tag),
-                                  name_of=self.country_name, accept=self._note_usable)
-        if match is None:
-            return None
-        return self._from_note(match.note, question, tag, match.overlap)
+        if is_event(about):
+            return None  # „Co wybrać w tym wydarzeniu?” brzmi tak samo przy każdym: decyduje tylko id
+        # pytanie modelu, a przy doradcach, ideach i rywalach także nasze: starsze rady nie mają zapisanej rzeczy
+        for asked in dict.fromkeys((question, self.question_for(question, tag, about))):
+            entry = self.cache.get(asked, tag, self.patch)
+            if entry is not None:
+                self._link(entry, tag, about)
+                return self._from_cache(entry, question, tag)
+            if self.kb is None:
+                continue
+            match = find_similar_note(self.kb, asked, tag, english_name=self.country_name(tag),
+                                      name_of=self.country_name, accept=lambda note: self._note_usable(note, about))
+            if match is not None:
+                self._link(self.cache.for_note(match.note.id), tag, about)
+                return self._from_note(match.note, question, tag, match.overlap)
+        return None
 
-    def _note_usable(self, note: Note) -> bool:
+    def _link(self, entry: CacheEntry | None, tag: str | None, about: str | None) -> None:
+        """Znana odpowiedź dostaje zapis pod rzeczą z gry: następnym razem trafi przy każdych słowach."""
+        if about is not None and entry is not None and entry.about != about:
+            self._remember(entry.question, tag, entry.result, entry.note_id, about)
+
+    def _remember(self, question: str, tag: str | None, result: ResearchResult, note_id: str | None,
+                  about: str | None) -> None:
+        try:
+            self.cache.put(question, tag, self.patch, result, note_id, about=about)
+        except OSError:
+            log.exception("Nie można zapisać pamięci odpowiedzi")
+
+    def _note_usable(self, note: Note, about: str | None = None) -> bool:
         """Notatka zapisana przy tej samej wersji gry (``note.game_version``; ``note.patch`` to patch,
-        którego dotyczy sama rada, np. 1.36). Bez limitu dni: ważność po patchu."""
-        return canonical_version(note.game_version) == canonical_version(self.patch)
+        którego dotyczy sama rada, np. 1.36). Bez limitu dni: ważność po patchu. Gdy pytanie jest
+        o konkretną rzecz (``about``), podobnie brzmiąca notatka o innej rzeczy nie pasuje."""
+        if canonical_version(note.game_version) != canonical_version(self.patch):
+            return False
+        known = self.cache.abouts_of(note.id)
+        if about is None:
+            return not any(is_event(k) for k in known)
+        return not known or about in known
 
     def _note(self, note_id: str | None) -> Note | None:
         if not note_id or self.kb is None:
@@ -190,10 +220,16 @@ class CommunityService:
 
     def _from_cache(self, entry: CacheEntry, question: str, tag: str | None,
                     lead: Sequence[str] = ()) -> CommunityAnswer:
+        if entry.empty:
+            return CommunityAnswer(NOTHING_FOUND.format(day=entry.day.isoformat()), "error", question, tag,
+                                   is_error=True, extra={"kind": "empty", "remembered": True})
         note = self._note(entry.note_id)
         label = note.label(self.patch) + " " if note is not None else ""
         text = "".join(line + "\n" for line in lead)
         text += f"{label}(z pamięci, {entry.day.isoformat()}) Ta sama rada była już wyszukana; nic nie kosztowała.\n"
+        if entry.about and normalize_question(entry.question) != normalize_question(question):
+            text += (f"Zapisana jako odpowiedź na: „{entry.question}”. Gdy nie dotyczy tego, o co pyta gracz, "
+                     "dopytaj przez follow_up_of.\n")
         text += render_for_model(entry.result)
         if note is not None and note.status == STATUS_CORRECTED and (fix := correction_section(note.body)):
             text += "\n" + fix + "\nLiczby i warunki z poprawki mają pierwszeństwo przed radą powyżej."
@@ -226,27 +262,35 @@ class CommunityService:
                   topics: Sequence[str] | None = None, journal: bool = True,
                   search_budget: int | None = None,
                   on_network: Callable[[], None] | None = None,
-                  verify: VerifyMode = "background") -> CommunityAnswer:
-        """``search_budget``: najwyżej tyle wyszukiwań na to pytanie (``harvest``); ponowna próba
-        po odpowiedzi bez wyszukiwania idzie tylko wtedy, gdy się w nim mieści. ``on_network``
-        woła się tuż przed płatnym zapytaniem (pamięć nic nie miała), np. dla linijki postępu.
+                  verify: VerifyMode = "background", about: str | None = None) -> CommunityAnswer:
+        """``about``: rzecz z gry, której dotyczy pytanie (``subject.py``).
+        ``search_budget``: najwyżej tyle wyszukiwań na to pytanie (``harvest``); ponowna próba po
+        odpowiedzi bez wyszukiwania idzie tylko wtedy, gdy się w nim mieści.
+        ``on_network`` woła się tuż przed płatnym zapytaniem (pamięć nic nie miała), np. dla linijki postępu.
         ``verify``: sprawdzenie nowej notatki w plikach gry w tle, od razu (``inline``) albo wcale."""
-        question, tag = clean_question(question), clean_tag(country_tag)
+        question, tag, about = clean_question(question), clean_tag(country_tag), canonical_about(about)
         if len(question) < 3:
             return CommunityAnswer("Podaj pytanie o grę (co najmniej kilka słów).", "error", question, tag,
                                    is_error=True)
         answer: CommunityAnswer | None = None
         if not force_fresh:
-            answer = await asyncio.to_thread(self.lookup_sync, question, tag)
+            answer = await asyncio.to_thread(self.lookup_sync, question, tag, about)
         if answer is None:
             _notify(on_network)
-            answer = await self.fresh(question, tag, topics=topics, search_budget=search_budget, verify=verify)
+            question = await asyncio.to_thread(self.question_for, question, tag, about)
+            answer = await self.fresh(question, tag, topics=topics, search_budget=search_budget, verify=verify,
+                                      about=about)
         if answer.is_error:
             return answer
-        self._register(answer, None, question)
+        self._register(answer, None, named(question, about))
         if journal:
             await asyncio.to_thread(self._journal, answer)
         return answer
+
+    def question_for(self, question: str, tag: str | None, about: str | None) -> str:
+        """Pytanie, które naprawdę idzie do badacza: nasze dla doradców, idei, rywali i sojuszy."""
+        country = COUNTRY_WORDS.get(tag or "", (None,))[0] or self.country_name(tag) or tag
+        return canonical_question(about, country) or question
 
     async def follow_up(self, question: str, parent_id: str, country_tag: str | None = None, *,
                         force_fresh: bool = False, journal: bool = True,
@@ -312,7 +356,8 @@ class CommunityService:
         answer.research_id = node.research_id
 
     async def fresh(self, question: str, tag: str | None, *, topics: Sequence[str] | None = None,
-                    search_budget: int | None = None, verify: VerifyMode = "background") -> CommunityAnswer:
+                    search_budget: int | None = None, verify: VerifyMode = "background",
+                    about: str | None = None) -> CommunityAnswer:
         """Płatne pytanie (z limitem dziennym, ponowną próbą i zapisem). Bez sprawdzania pamięci."""
         if self.researcher is None:
             return CommunityAnswer(NO_KEYS, "error", question, tag, is_error=True, extra={"kind": "no_key"})
@@ -323,14 +368,14 @@ class CommunityService:
         researcher = self.researcher
         paid = await self._paid(
             lambda: researcher.research(question, country_tag=tag, country_name=name),
-            question, tag, grounded=is_grounded, search_budget=search_budget,
+            question, tag, grounded=is_grounded, search_budget=search_budget, about=about,
         )
         if isinstance(paid, CommunityAnswer):
             return paid
         result, searches, usd, retried = paid
         return await self._finish(result, question=question, tag=tag, root_question=question, follow_up=None,
                                   topics=topics, searches=searches, usd=usd, retried=retried,
-                                  grounded=is_grounded(result), verify=verify)
+                                  grounded=is_grounded(result), verify=verify, about=about)
 
     async def _fresh_follow_up(self, question: str, parent: ThreadNode, tag: str | None, asked: str,
                                lead: list[str]) -> CommunityAnswer:
@@ -382,7 +427,7 @@ class CommunityService:
 
     async def _paid(
         self, call: Callable[[], Awaitable[ResearchResult]], question: str, tag: str | None, *,
-        grounded: Callable[[ResearchResult], bool], search_budget: int | None = None,
+        grounded: Callable[[ResearchResult], bool], search_budget: int | None = None, about: str | None = None,
     ) -> CommunityAnswer | tuple[ResearchResult, int, float, bool]:
         """Zapytanie do badacza z licznikami i jedną ponowną próbą z nakazem szukania, gdy
         odpowiedź nie jest oparta na wyszukiwaniu (i mieści się w budżecie wyszukiwań)."""
@@ -392,7 +437,12 @@ class CommunityService:
         except CommunityError as exc:
             # np. „BRAK” po wyszukiwaniach: odpowiedzi nie ma, ale wyszukiwania są opłacone
             spent = await asyncio.to_thread(self.usage.record_error, exc)
-            return CommunityAnswer(exc.message_pl, "error", question, tag, is_error=True, searches=spent,
+            message = exc.message_pl
+            if exc.kind == "empty" and exc.conclusive and about is not None:
+                nothing = ResearchResult(summary_pl="", sources=[], provider=exc.provider, model="", usage=exc.usage)
+                await asyncio.to_thread(self._remember, question, tag, nothing, None, about)
+                message = NOTHING_FOUND.format(day=self._now().date().isoformat())
+            return CommunityAnswer(message, "error", question, tag, is_error=True, searches=spent,
                                    estimated_usd=round(_usd(exc.usage), 6), extra={"kind": exc.kind})
         searches += await asyncio.to_thread(self.usage.record, result)
         usd += usd_of(result)
@@ -422,7 +472,8 @@ class CommunityService:
     async def _finish(self, result: ResearchResult, *, question: str, tag: str | None, root_question: str,
                       follow_up: Sequence[str] | None, topics: Sequence[str] | None, searches: int, usd: float,
                       retried: bool, grounded: bool, lead: Sequence[str] = (),
-                      persist: bool = True, verify: VerifyMode = "background") -> CommunityAnswer:
+                      persist: bool = True, verify: VerifyMode = "background",
+                      about: str | None = None) -> CommunityAnswer:
         """Odpowiedź ze źródłem: notatka + pamięć; bez źródeł: oznaczona i niezapisana.
         ``persist=False``: pokazujemy, ale bez notatki i bez pamięci (dopytanie bez własnych źródeł)."""
         common = dict(question=question, country_tag=tag, result=result, searches=searches,
@@ -437,13 +488,15 @@ class CommunityService:
         note_id, saved = None, False
         if persist and trusted and self.kb is not None:
             topics = topics or detect_topics(" ".join((root_question, *(follow_up or ()))))
-            note_id, saved = await asyncio.to_thread(self._save_note, result, question, tag, topics)
-        if persist:
+            note_id, saved = await asyncio.to_thread(self._save_note, result, named(question, about), tag, topics)
+        if persist and not is_event(about):
             try:
                 await asyncio.to_thread(self.cache.put, root_question, tag, self.patch, result, note_id,
                                         follow_up=follow_up)
             except OSError:
                 log.exception("Nie można zapisać pamięci odpowiedzi")
+        if persist and about is not None and follow_up is None:
+            await asyncio.to_thread(self._remember, root_question, tag, result, note_id, about)
 
         checked: Note | None = None
         if saved and note_id and self.verifier is not None and verify == "inline":

@@ -395,15 +395,16 @@ def court(fake: FakeTongs, occupants: tuple[str, str, str] = ("No Advisor",) * 3
 # --------------------------------------------------------------------------- specs and adapter
 
 READ_ONLY = {"game_advisor_candidates", "game_close_windows", "game_alerts", "game_country_overview",
-             "game_rival_candidates", "game_sejm_issues", "game_estates", "game_estate_privileges"}
+             "game_rival_candidates", "game_sejm_issues", "game_estates", "game_estate_privileges", "game_open_view",
+             "game_edicts"}
 
 
 def test_specs_have_kinds_and_valid_schemas() -> None:
     names = [s.name for s in PROCEDURE_SPECS]
-    assert names[:10] == ["game_advisors_fill", "game_advisor_candidates", "game_advisor_hire", "game_diplomatic_action",
-                          "game_army_move", "game_armies_move", "game_close_windows",
+    assert names[:11] == ["game_advisors_fill", "game_advisor_candidates", "game_advisor_hire", "game_diplomatic_action",
+                          "game_army_move", "game_armies_move", "game_open_view", "game_close_windows",
                           "game_alerts", "game_alert_open", "game_alert_dismiss"]
-    assert names[10:] == [s.name for s in SETUP_SPECS]  # country set-up, tested in test_procedures_setup.py
+    assert names[11:] == [s.name for s in SETUP_SPECS]  # country set-up, tested in test_procedures_setup.py
     assert PROCEDURE_NAMES == set(names) and len(names) == len(set(names))
     for spec in PROCEDURE_SPECS:
         # read: only looks (or only closes windows), nothing for the journal "Zmiany w grze"
@@ -577,7 +578,8 @@ async def test_refused_click_once_then_works() -> None:
 # --------------------------------------------------------------------------- advisors_fill, keys, keep_open
 
 def keyed(fake: FakeTongs, paused: bool = True) -> None:
-    """Measured 1.37: F1 toggles the country view, "1" shows its court tab, Return agrees in DefaultConfirm."""
+    """Measured 1.37: F1 toggles the country view, "1" shows its court tab, Return agrees in DefaultConfirm
+    (so a procedure must never press it: it would agree to whatever dialog is on top)."""
     def f1() -> None:
         if fake.window("countryview"):
             fake.close("countryview", "countrycourtview")
@@ -603,7 +605,7 @@ RICH = [
 ]
 
 
-async def test_advisors_fill_fast_path_uses_keys_points_and_return() -> None:
+async def test_advisors_fill_fast_path_uses_keys_and_points_but_agrees_with_the_button() -> None:
     fake = FakeTongs()
     court(fake, occupants=("No Advisor", "Stary Doradca", "No Advisor"), candidates=RICH, affordable=(True, True, True))
     fake.set_text("topbar/text_gold", "200")
@@ -616,8 +618,9 @@ async def test_advisors_fill_fast_path_uses_keys_points_and_return() -> None:
     assert outcome.summary.startswith("Zatrudniłem doradców: Anna Tania (ADM, 40 dukatów)")
     assert "Miejsce doradcy dyplomatycznego jest zajęte (Stary Doradca); nie ruszałem go." in body
     assert "Skarbiec: 200 →" in body
-    assert fake.clicks() == []  # every click by point (paused game, nothing else on screen)
-    assert key_names(fake)[0] == "f1" and key_names(fake).count("return") == 2 and key_names(fake)[-1] == "f1"
+    # every other click goes by point (paused game, nothing else on screen); the dialog only by its own button
+    assert fake.clicks() == ["DefaultConfirm/AgreeButton"] * 2
+    assert key_names(fake)[0] == "f1" and "return" not in key_names(fake) and key_names(fake)[-1] == "f1"
     assert not {"countryview", "countrycourtview", "DefaultConfirm"} & set(fake.names())
 
 
@@ -632,10 +635,11 @@ async def test_fast_mode_allows_a_diplomatic_request_icon_only_in_the_top_band(t
     outcome = await procedures(fake).call("game_advisors_fill", {})
     assert not outcome.is_error, text(outcome)
     assert outcome.summary == "Zatrudniłem doradców: Anna Tania (ADM, 40 dukatów)"
-    assert (fake.clicks() == []) is fast  # by point only when nothing can cover our widgets
+    # by point only when nothing can cover our widgets
+    assert (fake.clicks() == ["DefaultConfirm/AgreeButton"]) is fast
 
 
-async def test_a_dialog_already_up_keeps_advisors_fill_off_the_fast_path() -> None:
+async def test_a_dialog_already_up_stops_a_hire_before_its_first_click() -> None:
     fake = FakeTongs()
     court(fake, occupants=("No Advisor", "Stary", "Stary"), candidates=RICH, affordable=(True, True, True))
     fake.set_text("topbar/text_gold", "200")
@@ -643,8 +647,11 @@ async def test_a_dialog_already_up_keeps_advisors_fill_off_the_fast_path() -> No
     fake.open(w("DefaultConfirm", w("Description", text="Are you sure you wish to sack Stary?", kind="text"),
                 w("AgreeButton", on_click=lambda: pytest.fail("never agree to a dialog that is not ours")),
                 kind="window"))
-    await procedures(fake).call("game_advisors_fill", {})
-    assert fake.count("tongs_click_point") == 0 and "return" not in key_names(fake)
+    for name, args in (("game_advisors_fill", {}), ("game_advisor_hire", {"slot": "adm", "candidate": 1})):
+        outcome = await procedures(fake).call(name, args)
+        assert outcome.is_error and "Zamknij najpierw okienko w grze." in text(outcome) and outcome.changed == "no"
+    assert fake.count("tongs_click_point") == 0 and not fake.clicks() and not key_names(fake)
+    assert "DefaultConfirm" in fake.names()  # the player's own dialog is his to answer
 
 
 async def test_advisors_fill_without_keys_or_pause_clicks_widgets() -> None:

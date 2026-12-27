@@ -7,6 +7,8 @@ import importlib
 import logging
 import sys
 import threading
+import time
+from collections.abc import Callable
 
 from PySide6.QtCore import QCoreApplication, Qt, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -24,6 +26,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--demo", nargs="?", const="ready", choices=("ready", "no_key", "no_game"),
                         help="UI na atrapie rdzenia (bez gry i bez API); opcjonalnie stan startowy")
     parser.add_argument("--speed", type=float, default=1.0, help="tempo skryptu w trybie --demo")
+    parser.add_argument("--quit", action="store_true", help="zamknij działającego Supportera (używa tego instalator)")
     return parser.parse_args(argv)
 
 
@@ -39,16 +42,74 @@ def create_app() -> QApplication:
     return app
 
 
-def _already_running(name: str) -> bool:
-    """Druga kopia: poproś pierwszą o pokazanie okien i zakończ."""
+def _tell_running(name: str, message: bytes) -> bool:
+    """Wiadomość do działającego Supportera; ``False``, gdy żaden nie działa."""
     socket = QLocalSocket()
     socket.connectToServer(name)
     if socket.waitForConnected(300):
-        socket.write(b"show")
-        socket.waitForBytesWritten(300)
+        socket.write(message)
+        socket.waitForReadyRead(2000)   # potwierdzenie: po rozłączeniu nieodebrana wiadomość by przepadła
         socket.disconnectFromServer()
         return True
     return False
+
+
+def _already_running(name: str) -> bool:
+    """Druga kopia: poproś pierwszą o pokazanie okien i zakończ."""
+    return _tell_running(name, b"show")
+
+
+def quit_running(name: str, timeout_s: float = 10.0) -> bool:
+    """Prosi działającego Supportera, żeby się zamknął, i czeka, aż przestanie odpowiadać."""
+    deadline = time.monotonic() + timeout_s
+    while _tell_running(name, b"quit"):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def listen(name: str, on_show: Callable[[], None], on_quit: Callable[[], None]) -> QLocalServer:
+    QLocalServer.removeServer(name)
+    server = QLocalServer()
+
+    def accept() -> None:
+        socket = server.nextPendingConnection()
+        handled = False
+
+        def read(ended: bool = False) -> None:
+            nonlocal handled
+            if handled:   # przy zamykaniu programu gniazda może już nie być
+                return
+            message = bytes(socket.readAll().data())
+            if message or ended:   # samo połączenie bez treści: ktoś włączył drugą kopię
+                handled = True
+                socket.write(b"ok")
+                socket.flush()
+                (on_quit if message.startswith(b"quit") else on_show)()
+
+        socket.readyRead.connect(read)
+        socket.disconnected.connect(lambda: read(ended=True))
+        socket.disconnected.connect(socket.deleteLater)
+        read()   # wiadomość mogła przyjść przed podłączeniem sygnału
+
+    server.newConnection.connect(accept)
+    server.listen(name)
+    return server
+
+
+def welcome_window():
+    """Okno pierwszego startu, gdy bez niego nie da się zagrać; ``None``, gdy wszystko jest na miejscu."""
+    from eu4_supporter import setup_check
+    try:
+        setup_check.use_saved_game_dir()
+        if setup_check.check().ready:
+            return None
+        from eu4_supporter.ui.welcome import Welcome
+        return Welcome()
+    except Exception:  # noqa: BLE001 - brakujące rzeczy pokażą też karty na pasku
+        log.exception("Nie można sprawdzić, czego brakuje")
+        return None
 
 
 def load_core_in_background(window) -> None:
@@ -91,7 +152,7 @@ def load_core_in_background(window) -> None:
             if "error" in state:
                 window.core_failed()
                 return
-            window.attach_control(runtime, auto_events=bool(getattr(runtime.settings, "auto_events", False)))
+            window.attach_control(runtime)
             return
         module = state.get("module")
         if module is None:
@@ -122,30 +183,45 @@ def main(argv: list[str] | None = None) -> int:
     except OSError:
         logging.basicConfig(level=logging.INFO)
 
-    app = create_app()
     name = INSTANCE_NAME + ("-demo" if args.demo else "")
+    if args.quit:
+        QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+        return 0 if quit_running(name) else 1
+    app = create_app()
     if _already_running(name):
         return 0
-    QLocalServer.removeServer(name)
-    server = QLocalServer()
-    server.listen(name)
 
-    from eu4_supporter.ui.main_window import MainWindow
+    def begin() -> None:
+        nonlocal window, show
+        from eu4_supporter.ui.main_window import MainWindow
+        from eu4_supporter.ui.speech import Speaker
+        from eu4_supporter.ui.voice import VoiceInput
 
-    if args.demo:
-        from eu4_supporter.ui.demo import FakeControl
-        control = FakeControl(speed=args.speed, start_status=args.demo)
-        window = MainWindow(control, auto_events=False)
-        control.sink = window.sink
-        start_core = control.start
+        if args.demo:
+            from eu4_supporter.ui.demo import FakeControl
+            control = FakeControl(speed=args.speed, start_status=args.demo)
+            window = MainWindow(control, voice=VoiceInput(), speaker=Speaker())
+            control.sink = window.sink
+            start_core = control.start
+        else:
+            window = MainWindow(None, voice=VoiceInput(), speaker=Speaker())
+            start_core = lambda: load_core_in_background(window)   # noqa: E731
+        show = window.show_overlay
+        window.quit_requested.connect(app.quit)
+        app.aboutToQuit.connect(window.shutdown)
+        window.start()
+        QTimer.singleShot(0, start_core)   # okna są już widoczne, rdzeń startuje w tle
+        log.info("UI Supportera uruchomione%s", " (demo)" if args.demo else "")
+
+    window = None
+    welcome = None if args.demo else welcome_window()
+    show = welcome.show_again if welcome else begin
+    server = listen(name, lambda: show(), app.quit)
+    if welcome:
+        welcome.finished.connect(begin)
+        welcome.show()
     else:
-        window = MainWindow(None)
-        start_core = lambda: load_core_in_background(window)   # noqa: E731
-
-    server.newConnection.connect(lambda: (server.nextPendingConnection(), window.show_overlay()))
-    window.quit_requested.connect(app.quit)
-    app.aboutToQuit.connect(window.shutdown)
-    window.start()
-    QTimer.singleShot(0, start_core)   # okna są już widoczne, rdzeń startuje w tle
-    log.info("UI Supportera uruchomione%s", " (demo)" if args.demo else "")
-    return app.exec()
+        begin()
+    code = app.exec()
+    server.close()
+    return code

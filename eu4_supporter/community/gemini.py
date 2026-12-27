@@ -277,6 +277,8 @@ class GeminiProvider:
                 # „BRAK” po wyszukiwaniach też jest opłacony: zużycie idzie z błędem do liczników
                 error = _error("empty", detail=f"finishReason={parsed['finish_reason']}")
                 error.usage = _billed(self.name, self.model, parsed["usage"], started)
+                error.conclusive = (bool(summary.strip()) and bool(parsed["queries"])
+                                    and parsed["finish_reason"] in (None, "STOP"))
                 raise error
             # Odpowiedź (i wyszukiwania) są już opłacone: rozwijanie linków nie może przekroczyć
             # terminu badacza, bo wtedy wynik przepadłby i poszłoby drugie, płatne zapytanie.

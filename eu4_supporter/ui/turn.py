@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
 from eu4_supporter.contracts import JournalEntry, Source
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.suggestions import SuggestionsView
-from eu4_supporter.ui.widgets import discard, AutoHeightBrowser, label, link_button, open_external, outline_button
+from eu4_supporter.ui.widgets import (
+    discard, AutoHeightBrowser, NoteRow, label, link_button, open_external, outline_button,
+)
 
 MAX_SOURCES = 5
 SOURCE_TEXT_WIDTH = 290   # szerokość tekstu linku źródła w zwoju 340 px (bez marginesów i paska)
@@ -100,6 +102,7 @@ class TurnCard(QWidget):
     paste_key_requested = Signal(object)
     settings_requested = Signal()
     undo_save_requested = Signal(object)
+    undo_memory_requested = Signal(object)
     link_opened = Signal(str)
     resized = Signal()
 
@@ -109,6 +112,9 @@ class TurnCard(QWidget):
         self.prompt = prompt                  # pełne polecenie dla rdzenia
         self.display = display or prompt      # co widzi gracz w dymku
         self.quick = quick                    # z szybkiej akcji (bez „Zapisz jako przycisk”)
+        self.approves: int | None = None      # zgoda na propozycję o tym numerze, a nie pytanie do modelu
+        self.said = ""                        # co z odpowiedzi przeczytać na głos (i pokazać nad paskiem)
+        self.memory = ("", False)             # (co zapamiętałem w tej turze, czy da się cofnąć)
         self.turn_id: int | None = None
         self.state = PENDING
         self.actions: list[JournalEntry] = []
@@ -125,7 +131,7 @@ class TurnCard(QWidget):
         self.bubble = Bubble(self.display, self)
         lay.addWidget(self.bubble)
 
-        # wiersz pod dymkiem: kolejka / nie wysłane / zapisz jako przycisk
+        # ostatni wiersz karty: kolejka / nie wysłane / zapisz jako przycisk
         self.meta = QWidget(self)
         ml = QHBoxLayout(self.meta)
         ml.setContentsMargins(0, 0, 0, 0)
@@ -137,7 +143,6 @@ class TurnCard(QWidget):
         ml.addWidget(self.meta_link)
         ml.addStretch(1)
         self.meta.hide()
-        lay.addWidget(self.meta)
         self._meta_action = ""
 
         # edycja nazwy przycisku
@@ -157,7 +162,6 @@ class TurnCard(QWidget):
         self.name_save.clicked.connect(self._save_name)
         nl.addWidget(self.name_save)
         self.name_row.hide()
-        lay.addWidget(self.name_row)
 
         # praca na żywo
         self.work = QWidget(self)
@@ -207,6 +211,11 @@ class TurnCard(QWidget):
         self.body.link_opened.connect(self.link_opened)
         self.body.hide()
         lay.addWidget(self.body)
+        self.memory_row = NoteRow(link=texts.UNDO, parent=self)
+        self.memory_row.link.hide()
+        self.memory_row.link_clicked.connect(lambda: self.undo_memory_requested.emit(self))
+        self.memory_row.hide()
+        lay.addWidget(self.memory_row)
 
         # zatrzymany
         self.stopped_row = QWidget(self)
@@ -214,9 +223,9 @@ class TurnCard(QWidget):
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
         sl.addWidget(label(texts.STOPPED_IN_TURN, wrap=True, parent=self.stopped_row))
-        resend = link_button(texts.RESEND, parent=self.stopped_row)
-        resend.clicked.connect(lambda: self.resend_requested.emit(self))
-        sl.addWidget(resend, 0, Qt.AlignmentFlag.AlignLeft)
+        self.stopped_resend = link_button(texts.RESEND, parent=self.stopped_row)
+        self.stopped_resend.clicked.connect(lambda: self.resend_requested.emit(self))
+        sl.addWidget(self.stopped_resend, 0, Qt.AlignmentFlag.AlignLeft)
         self.stopped_row.hide()
         lay.addWidget(self.stopped_row)
 
@@ -254,6 +263,8 @@ class TurnCard(QWidget):
         gl.addWidget(self.suggestions)
         self.google_box.hide()
         lay.addWidget(self.google_box)
+        lay.addWidget(self.meta)
+        lay.addWidget(self.name_row)
 
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -272,7 +283,10 @@ class TurnCard(QWidget):
 
     def set_unsent(self) -> None:
         self.state = UNSENT
-        self._set_meta(texts.NOT_SENT + " ·", texts.RESEND, "resend")
+        if self.approves is not None:   # zgody nie wysyła się drugi raz: wraca karta zgody albo już jej nie ma
+            self._set_meta(texts.NOT_SENT, "", "")
+        else:
+            self._set_meta(texts.NOT_SENT + " ·", texts.RESEND, "resend")
 
     def start(self, turn_id: int) -> None:
         self.turn_id = turn_id
@@ -320,13 +334,16 @@ class TurnCard(QWidget):
             self._render_answer()
         self.error_label.setText(message)
         self.error_button.setText(texts.PASTE_NEW_KEY if self.is_key_error() else texts.RESEND)
+        self.error_button.setVisible(self.approves is None or self.is_key_error())
         self.error_box.show()
 
     def is_key_error(self) -> bool:
         return self.state == FAILED and "klucz" in self.error.lower()
 
-    def stopped(self, actions) -> None:
+    def stopped(self, actions, message: str = "") -> None:
+        """``message``: co z przerwanych zmian w grze już zrobiłem, a czego nie."""
         self.state = STOPPED
+        self.answer = message or self.answer
         self._render_timer.stop()
         if actions:
             self.actions = list(actions)
@@ -339,9 +356,10 @@ class TurnCard(QWidget):
         self.progress.hide()
         self.stop_button.hide()
         self.work_title.setVisible(bool(self.actions))
-        self.work.setVisible(bool(self.actions))
+        self.work.setVisible(bool(self.actions) and not message)
         if self.answer:
             self._render_answer()
+        self.stopped_resend.setVisible(self.approves is None)
         self.stopped_row.show()
 
     def mark_stopping(self) -> None:
@@ -357,6 +375,7 @@ class TurnCard(QWidget):
         effect.setOpacity(0.45)
         self.setGraphicsEffect(effect)
         self.show_save_link(False)
+        self.show_memory_undo(False)
 
     def show_save_link(self, show: bool) -> None:
         """„Zapisz jako przycisk” tylko pod ostatnią zakończoną turą (i nie dla szybkich akcji)."""
@@ -365,6 +384,18 @@ class TurnCard(QWidget):
         elif self._meta_action == "save":
             self._hide_meta()
             self.name_row.hide()
+
+    def set_memory(self, text: str, undo: bool) -> None:
+        """Co zapamiętałem w tej turze. „Cofnij” pokazuje dopiero ``show_memory_undo`` pod ostatnią odpowiedzią."""
+        shown = not self.memory_row.link.isHidden()
+        self.memory = (text, undo)
+        self.memory_row.label.setText(text)
+        self.memory_row.setVisible(bool(text))
+        self.show_memory_undo(shown)
+
+    def show_memory_undo(self, show: bool) -> None:
+        self.memory_row.link.setVisible(show and self.memory[1] and not self.dimmed)
+        self.resized.emit()
 
     def show_save_note(self, text: str, link: str = "", action: str = "") -> None:
         self.name_row.hide()

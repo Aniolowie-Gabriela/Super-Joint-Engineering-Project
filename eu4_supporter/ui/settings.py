@@ -18,6 +18,9 @@ log = logging.getLogger("eu4_supporter.ui.settings")
 
 MOUSE_LOCK_KEY = "mouse_lock"      # = input_guard.SETTING_KEY (sprawdza test)
 LEGACY_MOUSE_LOCK_KEY = "lock_mouse"   # pierwsza wersja UI zapisywała pod tą nazwą
+READ_ALOUD_KEY = "read_aloud"
+SAVE_TALKS_KEY = "save_talks"      # = talk_log.SETTING_KEY (sprawdza test)
+BAR_KEY = "bar"                    # {"screen": nazwa monitora albo "", "x": 0..1, "y": 0..1}
 
 
 def _read(path: Path) -> dict[str, Any] | None:
@@ -34,6 +37,10 @@ def _read(path: Path) -> dict[str, Any] | None:
 @dataclass
 class UiSettings:
     lock_mouse: bool = True
+    read_aloud: bool = True
+    save_talks: bool = False
+    bar_position: tuple[float, float] | None = None   # None: pasek w domyślnym miejscu nad minimapą
+    bar_screen: str = ""                              # "" = okno gry (albo główny monitor, gdy gry nie ma)
 
     @staticmethod
     def default_path() -> Path:
@@ -51,6 +58,15 @@ class UiSettings:
             if isinstance(raw.get(key), bool):
                 settings.lock_mouse = raw[key]
                 break
+        if isinstance(raw.get(READ_ALOUD_KEY), bool):
+            settings.read_aloud = raw[READ_ALOUD_KEY]
+        settings.save_talks = raw.get(SAVE_TALKS_KEY) is True
+        bar = raw.get(BAR_KEY)
+        if isinstance(bar, dict):
+            x, y = bar.get("x"), bar.get("y")
+            if all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in (x, y)):
+                settings.bar_position = (float(x), float(y))
+                settings.bar_screen = str(bar.get("screen") or "")
         return settings
 
     def save(self, path: Path | None = None) -> bool:
@@ -60,6 +76,13 @@ class UiSettings:
         data = _read(path) or {}
         data.pop(LEGACY_MOUSE_LOCK_KEY, None)
         data[MOUSE_LOCK_KEY] = self.lock_mouse
+        data[READ_ALOUD_KEY] = self.read_aloud
+        data[SAVE_TALKS_KEY] = self.save_talks
+        if self.bar_position is None:
+            data.pop(BAR_KEY, None)
+        else:
+            x, y = self.bar_position
+            data[BAR_KEY] = {"screen": self.bar_screen, "x": round(x, 4), "y": round(y, 4)}
         tmp = path.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

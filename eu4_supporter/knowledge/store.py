@@ -25,10 +25,12 @@ i wersję ``LEGACY_VERSION``; plik zmienia się dopiero przy następnym zapisie 
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import re
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -310,6 +312,15 @@ def format_note(note: Note) -> str:
 
 # --------------------------------------------------------------------------- baza
 
+def _locked(method):
+    """Sprawdzanie notatek w tle zapisuje je z innego wątku niż ten, który właśnie szuka."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class KnowledgeBase:
     """Notatki w pamięci + pliki na dysku. Wszystkie metody są synchroniczne i szybkie."""
 
@@ -327,6 +338,7 @@ class KnowledgeBase:
         self.seed_dir = seed_dir
         self._retriever_factory = retriever_factory
         self._today = today
+        self._lock = threading.RLock()
         self._notes: dict[str, Note] = {}
         self._uses: Counter[str] = Counter()
         self._retriever: Retriever | None = None
@@ -342,6 +354,7 @@ class KnowledgeBase:
 
     # ------------------------------------------------------------------ odczyt
 
+    @_locked
     def reload(self) -> None:
         notes: dict[str, Note] = {}
         if self.seed_dir is not None and self.seed_dir.is_dir():
@@ -363,6 +376,7 @@ class KnowledgeBase:
         except OSError:
             return self._disk
 
+    @_locked
     def refresh(self) -> bool:
         """Wczytuje notatki ponownie, gdy zmienił je inny proces (np. ``harvest`` przy włączonym
         Supporterze); inaczej nowe rady byłyby niewidoczne do restartu. Zwraca, czy wczytał."""
@@ -396,6 +410,7 @@ class KnowledgeBase:
         wanted = normalize_title(title)
         return next((n for n in self._notes.values() if normalize_title(n.title) == wanted), None)
 
+    @_locked
     def search(
         self, query: str, *, kind: str | None = None, tag: str | None = None, limit: int = 5,
         count_use: bool = True, shelf: str | None = None, include_stale: bool = False,
@@ -444,6 +459,7 @@ class KnowledgeBase:
 
     # ------------------------------------------------------------------ zapis
 
+    @_locked
     def save(
         self,
         *,
@@ -513,6 +529,7 @@ class KnowledgeBase:
         self._disk = self._disk_state()
         return SaveResult(note, created)
 
+    @_locked
     def apply_verification(
         self, note_id: str, *, expected_body: str, status: str, body: str | None = None,
         verification: dict[str, Any] | None = None, change: str | None = None,

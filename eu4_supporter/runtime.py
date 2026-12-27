@@ -7,22 +7,24 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from eu4_supporter import credentials
 from eu4_supporter.agent.claude import ClaudeClient
-from eu4_supporter.agent.events import EventResolver
 from eu4_supporter.agent.loop import Agent
+from eu4_supporter.agent.prompts import SYSTEM_PROMPT
 from eu4_supporter.community.tools import CommunityTools
 from eu4_supporter.config import Settings, data_dir
 from eu4_supporter.contracts import (
-    ActionDone, EventDecided, GameBridge, GameStatus, SupporterEvent, ModelClient, StatusChanged,
+    ActionDone, GameBridge, GameStatus, SupporterEvent, ModelClient, StatusChanged,
     TurnFailed, TurnFinished, TurnStopped,
 )
 from eu4_supporter.knowledge.store import KnowledgeBase
+from eu4_supporter.memory import CampaignMemory
 from eu4_supporter.reddit.tools import RedditTools
+from eu4_supporter.talk_log import TalkLog
 
 if TYPE_CHECKING:
     from eu4_supporter.game.input_guard import InputGuard
@@ -31,8 +33,8 @@ log = logging.getLogger("eu4_supporter.runtime")
 
 STATUS_POLL_SECONDS = 3.0
 
-READY_TEXT = "Gotowy. Napisz, co mam zrobić."
-WORKING_TEXT = "Pracuję w Twojej grze…"
+READY_TEXT = "Gotowy. Zapytaj, co wybrać."
+WORKING_TEXT = "Sprawdzam w Twojej grze…"
 """Supporter mówi o sobie w rodzaju męskim; teksty jak w ``ui/texts.py`` (READY, WORKING)."""
 NO_KEY_TEXT = "Wklej klucz Claude, żeby zacząć."
 BUSY_TEXT = "Supporter jeszcze pracuje. Poczekaj albo go zatrzymaj."
@@ -52,8 +54,11 @@ class SupporterRuntime:
         reddit_factory: Callable[[], RedditTools | None] | None = None,
         community_factory: Callable[[KnowledgeBase | None], CommunityTools | None] | None = None,
         input_guard: InputGuard | None = None,
+        memory: CampaignMemory | None = None,
     ) -> None:
         self._ui_sink = sink
+        self.memory = memory or CampaignMemory(self._emit)
+        self._talks = TalkLog(SYSTEM_PROMPT)
         self._bridge_factory = bridge_factory or _default_bridge
         self._model_factory = model_factory or (lambda key: ClaudeClient(api_key=key))
         self.settings = settings or Settings.load()
@@ -70,7 +75,6 @@ class SupporterRuntime:
         self.bridge: GameBridge | None = None
         self.model: ModelClient | None = None
         self.agent: Agent | None = None
-        self.resolver: EventResolver | None = None
         self.knowledge: KnowledgeBase | None = None
         self.reddit: RedditTools | None = None
         self.community: CommunityTools | None = None
@@ -117,6 +121,17 @@ class SupporterRuntime:
             self.community = None
         self._build_model()
         self._background.append(asyncio.create_task(self._watch_status()))
+        self._background.append(asyncio.create_task(self._warm_up()))
+
+    async def _warm_up(self) -> None:
+        """Pierwsze pytanie nie czeka na spis wydarzeń z plików gry (na zimnym dysku kilka sekund)."""
+        warm = getattr(self.bridge, "warm_up", None)
+        if warm is None:
+            return
+        try:
+            await warm()
+        except Exception:  # noqa: BLE001 - to tylko przyspieszenie; przy pytaniu i tak policzy się od nowa
+            log.exception("Przygotowanie plików gry nie powiodło się")
 
     def _build_model(self) -> None:
         key = credentials.load_api_key()
@@ -124,22 +139,12 @@ class SupporterRuntime:
             self.model = None
         else:
             self.model = self._model_factory(key)
-        if self.resolver is not None:
-            self.resolver.set_enabled(False)
-        for task in self._background[1:]:
-            task.cancel()
-        del self._background[1:]
         if self.model is None:
             self.agent = None
-            self.resolver = None
             return
         self.agent = Agent(self.bridge, self.model, self._emit, knowledge=self.knowledge, reddit=self.reddit,
-                           community=self.community)
-        self.resolver = EventResolver(
-            self.bridge, self.model, self._emit, is_agent_busy=lambda: bool(self.agent and self.agent.busy)
-        )
-        self.resolver.set_enabled(self.settings.auto_events)
-        self._background.append(asyncio.create_task(self.resolver.run()))
+                           community=self.community, on_tool=self._talks.tool, on_note=self._talks.note,
+                           memory=self.memory)
 
     def _call(self, fn: Callable[[], Any]) -> None:
         if not self._loop.is_closed():
@@ -153,7 +158,11 @@ class SupporterRuntime:
             self._call(lambda: self._start_turn(text))
 
     def stop(self) -> None:
-        self._call(self._stop_turn)
+        def apply() -> None:
+            self._stop_turn()
+            if self.agent and self.agent.proposal and not self.agent.busy:
+                self.agent.decline(self.agent.proposal.id)   # „stop” przy czekającej propozycji znaczy „nie”
+        self._call(apply)
 
     def new_conversation(self) -> None:
         def reset() -> None:
@@ -162,21 +171,31 @@ class SupporterRuntime:
                 self.agent.reset()
         self._call(reset)
 
-    def set_auto_events(self, enabled: bool) -> None:
-        def apply() -> None:
-            self.settings.auto_events = enabled
-            self.settings.save()
-            if self.resolver:
-                self.resolver.set_enabled(enabled)
-        self._call(apply)
-
     def save_api_key(self, key: str) -> None:
         def apply() -> None:
             credentials.save_api_key(key)
+            if self.agent:
+                self._stop_turn()
+                self.agent.reset()   # czekająca propozycja i streszczanie w tle nie mogą zostać po starej rozmowie
             self._build_model()
             self._last_status = None
             self._background.append(asyncio.create_task(self._refresh_status()))
         self._call(apply)
+
+    def approve(self, proposal_id: int) -> None:
+        self._call(lambda: self._start(lambda agent, turn_id: agent.carry_out(turn_id, proposal_id)))
+
+    def decline(self, proposal_id: int) -> None:
+        self._call(lambda: self.agent.decline(proposal_id) if self.agent else None)
+
+    def undo_memory(self, turn_id: int) -> None:
+        self._call(lambda: self.memory.undo(turn_id))
+
+    def forget(self, entry_id: str) -> None:
+        self._call(lambda: self.memory.forget(entry_id))
+
+    def remember(self, entry_id: str) -> None:
+        self._call(lambda: self.memory.remember(entry_id))
 
     def retry_connection(self) -> None:
         def apply() -> None:
@@ -216,6 +235,9 @@ class SupporterRuntime:
         self._stop_turn()
         if self._turn_task:
             await asyncio.gather(self._turn_task, return_exceptions=True)
+        if self.agent:
+            self.agent.reset()   # razem ze streszczaniem w tle
+        self.memory.keep_date()
         for task in self._background:
             task.cancel()
         await asyncio.gather(*self._background, return_exceptions=True)
@@ -228,6 +250,10 @@ class SupporterRuntime:
     # ------------------------------------------------------------------ tury
 
     def _start_turn(self, text: str) -> None:
+        self._start(lambda agent, turn_id: agent.ask(turn_id, text))
+
+    def _start(self, work: Callable[[Agent, int], Coroutine[Any, Any, None]]) -> None:
+        """Pytanie albo wykonanie zmiany w grze: zawsze tylko jedno naraz."""
         if self._turn_task and not self._turn_task.done():
             self._emit(StatusChanged("working", BUSY_TEXT, self._last_game))
             return
@@ -236,12 +262,13 @@ class SupporterRuntime:
             self._emit(TurnFailed(self._turn_counter, NO_KEY_TEXT))
             return
         self._turn_counter += 1
-        self._turn_task = asyncio.create_task(self.agent.ask(self._turn_counter, text))
+        self._turn_task = asyncio.create_task(work(self.agent, self._turn_counter))
         self._turn_task.add_done_callback(lambda _t: self._after_turn())
         self._emit_status("working", WORKING_TEXT, self._last_game)
 
     def _stop_turn(self) -> None:
-        if self._turn_task and not self._turn_task.done():
+        # drugie przerwanie urwałoby sprzątanie po pierwszym: bez raportu, co już zmienił, i z zepsutą rozmową
+        if self._turn_task and not self._turn_task.done() and not self._turn_task.cancelling():
             self._turn_task.cancel()
 
     def _after_turn(self) -> None:
@@ -262,6 +289,8 @@ class SupporterRuntime:
             log.exception("Odczyt stanu gry nie powiódł się")
             return
         self._last_game = game
+        if self.agent:
+            await self.agent.follow_campaign(game)
         if self.agent and self.agent.busy:
             self._emit_status("working", WORKING_TEXT, game)
         elif self.model is None:
@@ -281,8 +310,9 @@ class SupporterRuntime:
     # ------------------------------------------------------------------ zdarzenia
 
     def _emit(self, event: SupporterEvent) -> None:
-        if isinstance(event, (ActionDone, EventDecided)):
+        if isinstance(event, ActionDone):
             _append_journal(event)
+        self._talks.event(event, self._last_game)
         try:
             self._ui_sink(event)
         except Exception:  # noqa: BLE001
@@ -301,12 +331,10 @@ def _default_knowledge() -> KnowledgeBase:
     return KnowledgeBase.open_default()
 
 
-def _append_journal(event: ActionDone | EventDecided) -> None:
+def _append_journal(event: ActionDone) -> None:
     """Trwały dziennik zmian w grze (%LOCALAPPDATA%\\EU4 Supporter\\dziennik.jsonl)."""
     entry = event.entry
     record = {**asdict(entry), "at": entry.at.isoformat()}
-    if isinstance(event, EventDecided):
-        record["reason_pl"] = event.reason_pl
     try:
         with (data_dir() / "dziennik.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")

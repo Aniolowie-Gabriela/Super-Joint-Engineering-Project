@@ -269,7 +269,7 @@ async def test_agent_without_knowledge_has_no_knowledge_tools():
 
 def test_prompt_asks_for_knowledge_before_choices():
     assert "knowledge_search" in SYSTEM_PROMPT and "knowledge_save" in SYSTEM_PROMPT
-    assert "1.35" in SYSTEM_PROMPT and "game_advisor_hire" in SYSTEM_PROMPT
+    assert "1.35" in SYSTEM_PROMPT and "game_advisor_candidates" in SYSTEM_PROMPT
     assert set(KNOWLEDGE_NAMES) == {"knowledge_search", "knowledge_save", "knowledge_list_tags"}
 
 
@@ -315,27 +315,59 @@ class FakeStream:
         return self.message
 
 
-async def test_stream_turn_enables_threshold_compaction():
+async def test_a_summary_uses_the_same_request_as_the_talk_and_only_a_whole_one_counts():
+    """Inny model, polecenie albo narzędzia znaczyłyby płacenie za całą rozmowę od nowa zamiast odczytu z cache."""
     calls: list[dict] = []
-    message = NS(stop_reason="end_turn", model="claude-sonnet-5-5", usage=None,
-                 content=[NS(type="compaction", content="S", signature="sig"), NS(type="text", text="Ok", citations=None)])
-    events = [NS(type="content_block_start", content_block=NS(type="compaction"))]
+    answers = [
+        NS(stop_reason="end_turn", model="claude-sonnet-5-6", usage=None, content=[NS(type="text", text="Ok", citations=None)]),
+        NS(stop_reason="compaction", usage=None, content=[NS(type="compaction", content="S", signature="sig")]),
+        NS(stop_reason="max_tokens", usage=None, content=[]),
+        NS(stop_reason="refusal", usage=None, content=[NS(type="compaction", content=None, signature="sig")]),
+    ]
 
     def stream(**kwargs):
         calls.append(kwargs)
-        return FakeStream(events, message)
+        return FakeStream([], answers.pop(0))
 
     client = ClaudeClient(client=NS(beta=NS(messages=NS(stream=stream))))
-    progress: list[str] = []
-    turn = await client.stream_turn(system="s", messages=[{"role": "user", "content": "x"}], tools=[],
-                                    on_progress=progress.append, on_text=lambda t: None)
-    sent = calls[0]
-    assert "compact-2026-01-12" in sent["betas"]
-    edit = sent["context_management"]["edits"][0]
-    assert edit["type"] == "compact_20260112" and edit["trigger"] == {"type": "input_tokens", "value": 150_000}
-    assert claude_mod.COMPACTION_TRIGGER >= 50_000
-    assert turn.content[0].type == "compaction"
-    assert progress == [claude_mod.COMPACTION_NOTE]
+    talk = dict(system="s", messages=[{"role": "user", "content": "x"}], tools=[{"name": "t"}])
+    await client.stream_turn(**talk, on_progress=lambda t: None, on_text=lambda t: None)
+    summary = await client.compact(**talk)
+    assert summary[0].content == "S"
+    for same in ("model", "system", "messages", "tools", "betas", "thinking", "output_config", "cache_control"):
+        assert calls[0][same] == calls[1][same], same
+    assert "compact-2026-09-04" in calls[0]["betas"] and "context_management" not in calls[0]
+    assert calls[1]["compaction"] == {"type": "summarize", "instructions": claude_mod.COMPACTION_INSTRUCTIONS}
+    assert await client.compact(**talk) is None and await client.compact(**talk) is None
+
+
+def test_size_of_the_talk_comes_from_the_last_pass():
+    """Suma na górze liczy ten sam cache tyle razy, ile było wyszukiwań w sieci."""
+    step = dict(input_tokens=10, cache_read_input_tokens=50_000, cache_creation_input_tokens=1_000, output_tokens=200)
+    usage = NS(**{name: 3 * value for name, value in step.items()},
+               iterations=[NS(type="message", **step), NS(type="message", **step), NS(type="compaction", **step)])
+    assert claude_mod.context_tokens(usage) == 51_210
+    assert claude_mod.context_tokens(NS(**step, iterations=None)) == 51_210
+    assert claude_mod.context_tokens(None) == 0
+
+
+def test_a_tool_call_cut_off_by_a_refusal_is_not_run():
+    content = [NS(type="thinking", thinking=""), NS(type="text", text="Już ", citations=None),
+               NS(type="server_tool_use", id="s1"), NS(type="web_search_tool_result", tool_use_id="s1", content=[]),
+               NS(type="server_tool_use", id="s2"), NS(type="tool_use", id="t1", name="a", input={}),
+               NS(type="fallback"), NS(type="thinking", thinking=""), NS(type="tool_use", id="t2", name="b", input={})]
+    turn = to_model_turn(NS(stop_reason="tool_use", content=content))
+    assert [u.id for u in turn.tool_uses] == ["t2"]
+    assert [b.type for b in turn.content] == ["text", "server_tool_use", "web_search_tool_result", "fallback", "thinking",
+                                              "tool_use"]
+
+
+def test_the_players_own_decisions_do_not_become_knowledge_for_every_campaign(kb):
+    tools = KnowledgeTools(kb)
+    note = {"title": "Plan", "kind": "jak_w_grze", "confidence": "pewne", "body": "Gracz chce grać pokojowo."}
+    for args in (note, {**note, "title": "Gracz i kolonie", "body": "Bez kolonii."}, {**note, "kind": "fakt_z_plikow"}):
+        assert tools.call("knowledge_save", args).is_error
+    assert kb.notes() == []
 
 
 def test_tag_filter_uses_the_same_normalization_as_saving(kb):
@@ -346,10 +378,43 @@ def test_tag_filter_uses_the_same_normalization_as_saving(kb):
     assert kb.search("doradcy", tag="rywale") == []
 
 
-def test_prompt_lists_the_alert_procedures_and_popup_rule():
-    for name in ("game_alerts", "game_alert_open", "game_alert_dismiss"):
+def test_prompt_makes_an_advisor_that_reads_and_changes_nothing_on_its_own():
+    for name in ("game_events", "game_alerts", "game_alert_open", "game_open_view", "game_close_windows"):
         assert name in SYSTEM_PROMPT
-    assert "DefaultPopup" in SYSTEM_PROMPT and "Go to" in SYSTEM_PROMPT and '"tongs"' in SYSTEM_PROMPT
+    assert "Niczego w grze nie zmieniasz" in SYSTEM_PROMPT and "bez pytania" not in SYSTEM_PROMPT
+
+
+def test_prompt_follows_the_question_and_plants_no_topic():
+    """Tematy z polecenia wracały w odpowiedziach. Polecenie nie wymienia więc ani kraju, ani typowych rad."""
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert "Odpowiadasz na to, o co gracz pyta." in flat and "nie lista zadań" in flat
+    assert "Podaj jedną najważniejszą rzecz" in flat and "Gdy nic nie jest pilne, powiedz to wprost" in flat
+    for planted in ("Polsk", "Poland", "Zakon", "trzech doradców", "kogo na rywala", "3 najważniejsze"):
+        assert planted not in SYSTEM_PROMPT, planted
+
+
+def test_prompt_explains_to_a_new_player():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert "Gracz dopiero uczy się" in flat and "zna interfejs i podstawy" not in flat
+    for part in ("Dlaczego:", "Ile to kosztuje", "Kiedy wybrałbyś inaczej", "przy pierwszym użyciu w rozmowie", "wytłumacz",
+                 "Mechanizmu nie zgaduj"):
+        assert part in flat, part
+
+
+def test_prompt_sets_things_only_on_command_and_with_consent():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    section = flat[flat.index("Gdy gracz każe ci coś ustawić:"):flat.index("Co mówisz na głos:")]
+    for part in ("Tylko po wyraźnym poleceniu", "zapisuje propozycję", "sam o nią nie pytaj", "Mów „ustawię”, nie „ustawiłem”"):
+        assert part in section, part
+    for topic in ("edykt", "doradc", "rywal", "przywilej", "Sejm", "generał", "suwak"):   # lista wracałaby w radach
+        assert topic not in section, topic
+
+
+def test_prompt_treats_the_list_as_the_players_words_and_names_no_topic():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    section = flat[flat.index("Ustalenia z graczem:"):flat.index("Jak odpowiadasz:")]
+    assert "Zwykle niczego nie zapisujesz" in section and "Gdy nie dotyczy, nie wspominaj o nim" in section
+    assert not any(ch.isdigit() for ch in section)
 
 
 def test_seed_notes_find_pointer_and_popup_recipes(tmp_path):

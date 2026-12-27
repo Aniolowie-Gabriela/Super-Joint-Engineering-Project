@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -22,19 +23,19 @@ if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
 from eu4_supporter.contracts import (  # noqa: E402
-    ActionDone, AnswerDelta, EventDecided, JournalEntry, Progress, Source, StatusChanged, TurnFailed, TurnFinished,
+    ActionDone, AnswerDelta, JournalEntry, Progress, Source, StatusChanged, TurnFailed, TurnFinished,
     TurnStarted, TurnStopped,
 )
 from eu4_supporter.quick_actions import QuickActions  # noqa: E402
 from eu4_supporter.ui import texts, theme  # noqa: E402
 from eu4_supporter.ui.bridge import EventBridge  # noqa: E402
 from eu4_supporter.ui.main_window import MAX_QUEUE, MainWindow, busy_text, load_quick_actions  # noqa: E402
-from eu4_supporter.ui.scroll import CONVERSATION, JOURNAL, SETTINGS  # noqa: E402
-from eu4_supporter.ui.settings import UiSettings  # noqa: E402
+from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS  # noqa: E402
 from eu4_supporter.ui.turn import FAILED, FINISHED, QUEUED, RUNNING, STOPPED, UNSENT, source_text, split_verdict  # noqa: E402
 
 ANTHROPIC = "sk-ant-api03-" + "Ab1_" * 20
 READY = StatusChanged("ready", "Gotowy.")
+DEFAULTS = ["Co wybrać?", "Którego doradcę?", "Co teraz?"]
 
 
 @pytest.fixture(scope="module")
@@ -60,14 +61,26 @@ class Recorder:
     def new_conversation(self):
         self.calls.append(("new_conversation",))
 
-    def set_auto_events(self, enabled):
-        self.calls.append(("set_auto_events", enabled))
-
     def save_api_key(self, key):
         self.calls.append(("save_api_key", key))
 
     def retry_connection(self):
         self.calls.append(("retry_connection",))
+
+    def approve(self, proposal_id):
+        self.calls.append(("approve", proposal_id))
+
+    def decline(self, proposal_id):
+        self.calls.append(("decline", proposal_id))
+
+    def undo_memory(self, turn_id):
+        self.calls.append(("undo_memory", turn_id))
+
+    def forget(self, entry_id):
+        self.calls.append(("forget", entry_id))
+
+    def remember(self, entry_id):
+        self.calls.append(("remember", entry_id))
 
     def shutdown(self):
         self.calls.append(("shutdown",))
@@ -258,7 +271,8 @@ def test_turn_flow_streams_answer_and_shows_answer_line(win, control):
     assert card.state == FINISHED and not win.busy
     assert card.verdict == "Zakon, Moskwa i Węgry."
     assert card.changed_link.text() == "Zmieniłem w grze: 1 rzecz ›"
-    assert line_text(win).startswith("Mam odpowiedź: Zakon, Moskwa i Węgry.")
+    assert line_text(win) == "Cała odpowiedź ›"
+    assert win.ribbon.heard.label.text() == "Zakon, Moskwa i Węgry." and win.ribbon.heard.isVisible()
     assert not win.ribbon.line.stop.isVisibleTo(win.ribbon)
     assert card.sources_box.isVisibleTo(card)
     assert card.meta_link.text() == texts.SAVE_AS_BUTTON
@@ -330,9 +344,9 @@ def test_stop_flushes_queue_and_resend(win, control):
     assert ("stop",) in control.calls
     assert queued.state == UNSENT and win.queue == []
     assert line_text(win) == texts.STOPPING
-    win.handle_event(TurnStopped(1, (entry("Ustawiłem alerty"), entry("Wybrałem rywali"))))
+    win.handle_event(TurnStopped(1))
     assert win.scroll.cards[0].state == STOPPED
-    assert line_text(win) == texts.STOPPED_CHANGES.format(n=2)
+    assert line_text(win) == texts.STOPPED
     win.resend(queued)
     assert control.asks()[-1] == "Drugie"
 
@@ -388,16 +402,21 @@ def test_new_conversation_dims_old_turns_and_flushes_queue(win, control):
 
 # --------------------------------------------------------------------------- stany gry, wydarzenia
 
-def test_no_game_shows_fix_card_and_hide_moves_text_to_line(win, control):
+def test_no_game_shows_fix_card_and_folding_moves_text_to_line(win, control):
     win.handle_event(StatusChanged("no_game", "Uruchom EU4 przez Anvil, a potem kliknij Połącz ponownie."))
     assert "fix" in win.visible_windows()
     assert win.fix.button.text() == texts.RECONNECT
     assert win.ribbon.ask.property("outlined") is True
     win.fix.button.click()
     assert ("retry_connection",) in control.calls
-    win._hide_fix_card("no_game")
-    assert "fix" not in win.visible_windows()
+    win.fix.fold_link.click()
+    assert win.visible_windows() == ["ribbon"]
     assert line_text(win).endswith(" ›")
+    win.on_seal_clicked()
+    win.close_scroll()
+    assert "fix" not in win.visible_windows()      # zwinięta karta nie wraca sama
+    win._on_line_clicked()
+    assert "fix" in win.visible_windows()
     win.handle_event(StatusChanged("ready", "Gotowy."))
     assert "fix" not in win.visible_windows()
     assert line_text(win) == texts.CONNECTED
@@ -410,33 +429,15 @@ def test_menu_status_uses_line_without_card(win):
     assert win.scroll.advisor.text() == texts.ADVISOR_NO_GAME
 
 
+def test_seal_opens_the_conversation(win):
+    win.ribbon.seal.click()
+    assert win.scroll_open and win.scroll.view == CONVERSATION
+
+
 def test_offline_status_offers_retry(win):
     win.handle_event(StatusChanged("offline", "Brak połączenia z internetem. Spróbuj za chwilę."))
     assert win.fix.button.text() == texts.RETRY
     assert win.ribbon.seal.ring == theme.ERROR
-
-
-def test_event_decided_badge_line_and_journal_reset(win):
-    win.handle_event(EventDecided(entry("Sejm walny: wybrałem Wzmocnij szlachtę"), "Sejm walny",
-                                  "Wzmocnij szlachtę", "bo daje stabilność"))
-    assert win.ribbon.seal.badge == 1
-    assert line_text(win) == "Sejm walny: wybrałem „Wzmocnij szlachtę” ›"
-    win.handle_event(EventDecided(entry("Bunt: opcja 1"), "Bunt", "Opcja 1", "bo tak"))
-    assert line_text(win) == texts.EVENT_MANY.format(n=2)
-    win.open_journal()
-    assert win.scroll.view == JOURNAL and win.ribbon.seal.badge == 0
-    assert len(win.scroll.journal_view.items) == 2
-
-
-def test_auto_events_toggle_calls_core_and_undo(win, control):
-    win.set_auto_events(True)
-    assert ("set_auto_events", True) in control.calls
-    assert win.ribbon.toggle.isChecked() and win.scroll.settings_view.toggle.isChecked()
-    msg = win.line.get("confirm")
-    assert msg.text.startswith(texts.EVENTS_ON) and msg.link == texts.UNDO
-    msg.on_link()
-    assert control.calls[-1] == ("set_auto_events", False)
-    assert not win.ribbon.toggle.isChecked()
 
 
 # --------------------------------------------------------------------------- sugestie Google i źródła
@@ -485,17 +486,50 @@ def test_non_http_sources_are_not_shown(win):
 
 def test_quick_actions_seeded_once_with_ui_defaults(tmp_path):
     store = load_quick_actions(tmp_path / "szybkie-akcje.json")
-    assert [a.label for a in store.items] == ["Ustaw kraj", "Co teraz?", "Co byś wybrał?"]
+    assert [a.label for a in store.items] == DEFAULTS
     store.remove("Co teraz?")
     again = load_quick_actions(tmp_path / "szybkie-akcje.json")
-    assert [a.label for a in again.items] == ["Ustaw kraj", "Co byś wybrał?"]   # bez ponownego dosiewania
+    assert [a.label for a in again.items] == DEFAULTS[:2]   # bez ponownego dosiewania
+
+
+def test_untouched_old_defaults_become_the_new_ones_and_own_buttons_stay(tmp_path):
+    path = tmp_path / "szybkie-akcje.json"
+    old = QuickActions(path)
+    old.remove("Co teraz?")
+    old.add("Ustaw kraj", "Ustaw mój kraj na start gry: alerty, rywale. Działaj sam, bez pytania.")
+    old.add("Co teraz?", "Co teraz?")
+    old.add("Co byś wybrał?", "W grze jest otwarte wydarzenie. Przeczytaj je.")
+    old.add("Moje", "Moje pytanie")
+    assert [a.label for a in load_quick_actions(path).items] == [*DEFAULTS, "Moje"]
+    assert [a.label for a in QuickActions(path).items] == [*DEFAULTS, "Moje"]     # zapisane
+
+    mine = QuickActions(tmp_path / "moje.json")
+    mine.add("Ustaw kraj", "Moje własne polecenie")
+    assert "Ustaw kraj" in [a.label for a in load_quick_actions(mine.path).items]
+
+
+def test_the_old_three_things_button_asks_an_open_question_now(tmp_path):
+    path = tmp_path / "szybkie-akcje.json"
+    old = QuickActions(path)
+    old.remove("Co teraz?")
+    old.add("Moje", "Moje pytanie")
+    old.add("Co teraz?", "Sprawdź moją sytuację w grze i podaj 3 najważniejsze rzeczy, które warto teraz zrobić.")
+    old.add("Drugie", "Drugie pytanie")
+    items = load_quick_actions(path).items
+    assert [a.label for a in items] == ["Moje", "Co teraz?", "Drugie"]
+    assert items[1].prompt == "Co teraz powinienem zrobić i dlaczego?"
+
+    own = QuickActions(tmp_path / "moje.json")
+    own.remove("Co teraz?")
+    own.add("Co teraz?", "Podaj 5 rzeczy.")
+    assert load_quick_actions(own.path).items[0].prompt == "Podaj 5 rzeczy."
 
 
 def test_quick_action_click_sends_full_prompt_but_shows_label(win, control):
     action = win.quick.items[0]
     win._on_quick(action)
     assert control.asks() == [action.prompt]
-    assert win.scroll.cards[-1].bubble.text() == "Ustaw kraj"
+    assert win.scroll.cards[-1].bubble.text() == DEFAULTS[0]
 
 
 def test_save_as_button_and_undo(win):
@@ -524,7 +558,7 @@ def test_save_as_button_refuses_when_eight(win):
     win._on_save_link(card)
     assert card.meta_link.text() == texts.BUTTONS_FULL
     win._save_as_button(card, "Nowy")
-    assert [a.label for a in win.quick.items] == labels      # „Ustaw kraj” nie wypadł po cichu
+    assert [a.label for a in win.quick.items] == labels      # pierwszy przycisk nie wypadł po cichu
 
 
 def test_save_link_only_under_last_finished_turn(win):
@@ -540,12 +574,12 @@ def test_save_link_only_under_last_finished_turn(win):
 
 def test_remove_quick_action_undo_and_restore_defaults(win):
     win._remove_quick("Co teraz?")
-    assert [a.label for a in win.quick.items] == ["Ustaw kraj", "Co byś wybrał?"]
+    assert [a.label for a in win.quick.items] == DEFAULTS[:2]
     win._undo_remove_quick()
-    assert [a.label for a in win.quick.items] == ["Ustaw kraj", "Co teraz?", "Co byś wybrał?"]
-    win._remove_quick("Ustaw kraj")
+    assert [a.label for a in win.quick.items] == DEFAULTS
+    win._remove_quick(DEFAULTS[0])
     win._restore_quick()
-    assert [a.label for a in win.quick.items][0] == "Ustaw kraj"
+    assert [a.label for a in win.quick.items][0] == DEFAULTS[0]
     assert win.scroll.settings_view.quick_note_label.text() == texts.QUICK_RESTORED.format(n=1, word="przycisk")
     win._restore_quick()
     assert win.scroll.settings_view.quick_note_label.text() == texts.QUICK_ALL_THERE
@@ -555,13 +589,14 @@ def test_remove_quick_action_undo_and_restore_defaults(win):
 
 # --------------------------------------------------------------------------- ustawienia UI
 
-def test_lock_mouse_setting_persisted_in_ui_json(win):
-    sv = win.scroll.settings_view
-    assert sv.lock_mouse.isChecked()             # domyślnie włączone
-    sv.lock_mouse.setChecked(False)
-    assert UiSettings.load().lock_mouse is False
-    sv.lock_mouse.setChecked(True)
-    assert UiSettings.load().lock_mouse is True
+def test_mouse_lock_from_the_file_survives_a_change_of_another_setting(qapp, control, tmp_path):
+    path = tmp_path / "ui.json"
+    path.write_text('{"mouse_lock": false}', encoding="utf-8")
+    w = MainWindow(control, tray=False, track_game=False, ui_settings_path=path)
+    w.scroll.settings_view.save_talks.setChecked(True)
+    w.shutdown()
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "mouse_lock": False, "read_aloud": True, "save_talks": True}
 
 
 # --------------------------------------------------------------------------- tryb pokazowy (wątki jak w rdzeniu)
@@ -600,7 +635,6 @@ def test_core_loaded_in_background_gets_question_asked_while_loading(qapp, monke
         def __init__(self, sink):
             super().__init__()
             self.sink = sink
-            self.settings = types.SimpleNamespace(auto_events=True)
             self.started = threading.Event()
             created.append(self)
 
@@ -630,7 +664,6 @@ def test_core_loaded_in_background_gets_question_asked_while_loading(qapp, monke
     assert w.control is runtime
     assert w.loading_control is None
     assert runtime.asks() == ["Pytanie w trakcie startu"]
-    assert w.ribbon.toggle.isChecked()                    # Settings.auto_events z rdzenia
     assert runtime.started.wait(2)
     assert busy_text() == "Zajęty (z rdzenia)"
     w.handle_event(READY)

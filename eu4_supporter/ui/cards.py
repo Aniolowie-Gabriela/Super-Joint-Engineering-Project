@@ -11,10 +11,10 @@ from eu4_supporter.ui.widgets import KeyField, OverlayWindow, gold_button, label
 
 
 class FixCard(OverlayWindow):
-    """Jedna linijka + jeden przycisk + „Schowaj”. Nie zabiera fokusu."""
+    """Jedna linijka + jeden przycisk + „Zwiń”. Nie zabiera fokusu."""
 
     action_clicked = Signal(str)      # kod stanu, dla którego kliknięto przycisk
-    hide_clicked = Signal(str)
+    fold_clicked = Signal()
 
     def __init__(self) -> None:
         super().__init__(accept_focus=False)
@@ -29,10 +29,10 @@ class FixCard(OverlayWindow):
         self.text.setFont(theme.font(14))
         self.text.setContentsMargins(0, 6, 0, 0)
         top.addWidget(self.text, 1, Qt.AlignmentFlag.AlignTop)
-        self.hide_link = link_button(texts.HIDE_CARD, parent=self)
-        self.hide_link.setFixedSize(64, 28)
-        self.hide_link.clicked.connect(lambda: self.hide_clicked.emit(self.code))
-        top.addWidget(self.hide_link, 0, Qt.AlignmentFlag.AlignTop)
+        self.fold_link = link_button(texts.FOLD, texts.FOLD_TIP, self)
+        self.fold_link.setFixedSize(64, 28)
+        self.fold_link.clicked.connect(self.fold_clicked)
+        top.addWidget(self.fold_link, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(top)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -69,7 +69,7 @@ class FixCard(OverlayWindow):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:
-            self.hide_clicked.emit(self.code)
+            self.fold_clicked.emit()
             return
         super().keyPressEvent(event)
 

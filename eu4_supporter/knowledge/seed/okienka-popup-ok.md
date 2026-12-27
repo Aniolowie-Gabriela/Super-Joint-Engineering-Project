@@ -9,4 +9,5 @@ sources: []
 created: "2026-12-10"
 updated: "2026-12-10"
 ---
-Okno DefaultPopup to komunikat gry (bywa ich kilka naraz: DefaultPopup[1], DefaultPopup[2]...). Zamykaj je przyciskiem OK: AgreeButton, a gdy go nie ma, CenterOK. Nigdy nie klikaj w nim "Go to" (DeclineButton): przenosi kamerę i otwiera inne widoki, co rozbija bieżącą czynność. Przed zamknięciem przeczytaj Header i Line1..Line4 i przekaż graczowi treść. Okna potwierdzeń (DefaultConfirm: Ok, DefaultDiplomacyDialog: Confirm) zatwierdzaj tylko wtedy, gdy są częścią tego, o co prosił gracz; w pozostałych przypadkach anuluj.
+Okno DefaultPopup to komunikat gry (bywa ich kilka naraz: DefaultPopup[1], DefaultPopup[2]...). Treść jest w Header i Line1..Line4: przeczytaj ją i przekaż graczowi. game_close_windows zamyka takie komunikaty przyciskiem OK i podaje ich treść.
+Okna potwierdzeń (DefaultConfirm, DefaultDiplomacyDialog) należą do gracza: przeczytaj, o co pytają, i doradź. Pamiętaj, że game_close_windows je anuluje, więc nie używaj go, gdy gracz ma takie okno otwarte.

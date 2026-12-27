@@ -116,6 +116,33 @@ def test_search_caps_results(game: Path) -> None:
     assert out[-1].startswith("[showing the first 2 matches")
 
 
+def test_history_is_searched_only_on_request(game: Path) -> None:
+    write(game / "history" / "provinces" / "262 - Krakow.txt", "marketplace = yes\n")
+    gf = GameFiles(game)
+    assert "history/" not in gf.search("marketplace")
+    assert "history/provinces/262 - Krakow.txt:1" in gf.search("marketplace", "history")
+    assert 'path_prefix "history"' in gf.search("zzz_nothing")
+
+
+def test_search_keeps_file_order_across_batches(game: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files_mod, "READ_BATCH", 2)
+    for n in range(9):
+        write(game / "decisions" / f"{n}.txt", "needle\n")
+    assert GameFiles(game).search("needle").splitlines() == [f"decisions/{n}.txt:1: needle" for n in range(9)]
+
+
+def test_search_stops_when_it_takes_too_long(game: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files_mod, "SEARCH_SECONDS", -1.0)
+    assert "narrow path_prefix" in GameFiles(game).search("marketplace")
+
+
+def test_warm_up_leaves_nothing_to_index(game: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gf = GameFiles(game)
+    gf.warm_up()
+    monkeypatch.setattr(gf, "_texts", lambda _wanted: pytest.fail("spis wydarzeń liczony drugi raz"))
+    assert "flavor_tst.5" in (gf.event_definition("flavor_tst.5") or "")
+
+
 def test_search_scan_budget(game: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(files_mod, "MAX_SCAN_BYTES", 10)
     assert "[stopped after" in GameFiles(game).search("marketplace")

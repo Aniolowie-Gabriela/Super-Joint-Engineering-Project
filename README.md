@@ -1,3 +1,33 @@
+# EU4 Supporter
+
+Doradca w grze: stoisz przed wyborem (trzech doradców, wydarzenie, idee, rywale), pytasz „co wybrać?”, a Supporter czyta okno gry, sprawdza skutki w plikach gry i rady graczy (Reddit, wiki, forum) i mówi, co wziąć i dlaczego, prostymi słowami, bo zakłada, że dopiero uczysz się gry. Otwiera okna tylko po to, żeby je przeczytać. Wybierasz Ty.
+
+Gdy wyraźnie każesz („ustaw to za mnie”), przygotuje zmianę i pokaże ją na pasku. Nic się nie stanie, dopóki nie klikniesz **Zrób to** albo nie powiesz „zrób to”. Umie: suwaki budżetu, doradcę, rywali, przywileje i ziemię stanów, generała i edykty. Nie rusza dyplomacji, armii ani wydarzeń.
+
+Pamięta to, co sam postanowisz w danej kampanii („nie chcę kolonii”), osobno dla każdej kampanii. Zobaczysz wtedy „Zapamiętałem: …” i możesz to cofnąć; cała lista jest w Ustawieniach.
+
+## Instalacja (Windows 10 i 11)
+
+1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.1/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
+2. Supporter włączy się sam i pokaże, czego mu brakuje: gra EU4 1.37.5, dodatek [Anvil](https://anvil.happydwarf.dev/docs/install/) z wtyczką Tongs, klucz Claude, klucz OpenAI (głos i rady graczy, można pominąć). Klucz wystarczy skopiować ze strony, Supporter wklei go sam.
+3. Włącz EU4, wczytaj kampanię, kliknij **Zapytaj** (albo stuknij **F8**) i mów. Supporter sam pozna, że skończyłeś, i odpowie na głos. Pisanie: klik w **S**.
+
+Odpowiedź kosztuje ok. 5 centów na koncie Claude. Klucze leżą w Menedżerze poświadczeń Windows, a ustawienia i pamięć kampanii w `%LOCALAPPDATA%\EU4 Supporter`; odinstalowanie programu ich nie usuwa.
+
+Pasek złapiesz myszą i przeciągniesz, gdzie chcesz, także na drugi monitor. Mowa idzie przez OpenAI (`gpt-transcribe`, `gpt-realtime-2.1-mini`): razem ok. 0,3 centa za pytanie z odpowiedzią.
+
+### Ze źródeł
+
+```powershell
+py -3.14 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Uruchom-Supporter.cmd
+```
+
+Instalator buduje `.venv\Scripts\python.exe tools\build-installer.py --iscc <ścieżka do ISCC.exe>` ([Inno Setup 6](https://jrsoftware.org/isdl.php)). Wynik: `outputs\EU4-Supporter-Setup-x64.exe`.
+
+Kod: folder `eu4_supporter`. Rady graczy (klucz OpenAI albo Gemini): [docs/community-setup.md](docs/community-setup.md). Reszta tego pliku opisuje starsze wersje.
+
 # Luna do Europa Universalis IV
 
 **[Pobierz Lunę 2.0 preview 3 dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.3/Luna-EU4-Windows-x64.zip)**. Rozpakuj cały ZIP i uruchom `Atlas-Polska.exe`. Do odczytu mapy na żywo potrzebujesz EU4 1.37.5 z Anvil i Tongs. Instrukcja drużyny prowadzi od instalacji do pierwszego pytania i pokazuje, gdzie zmienić poszczególne części aplikacji. [Luna dla drużyny](docs/luna-dla-zespolu.md)

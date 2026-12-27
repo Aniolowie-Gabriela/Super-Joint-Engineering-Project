@@ -4,7 +4,6 @@ Moduły rozmawiają ze sobą tylko przez typy z tego pliku:
 
 - ``eu4_supporter.game``    -> ``GameBridge``   (oczy i ręce: Tongs, pliki gry, zrzut ekranu)
 - ``eu4_supporter.agent``   -> ``ModelClient``  (Claude) i ``Agent`` (pętla rozmowy)
-- ``eu4_supporter.agent.events`` -> ``EventResolver`` (automatyczne decyzje w wydarzeniach)
 - ``eu4_supporter.ui``      -> słucha ``SupporterEvent`` i woła ``AgentControl``
 
 Wszystkie teksty przeznaczone dla gracza są po polsku i mieszczą się w jednej linijce,
@@ -20,8 +19,12 @@ from typing import Any, Awaitable, Callable, Literal, Protocol, Union
 
 # --------------------------------------------------------------------------- narzędzia
 
-ToolKind = Literal["read", "act"]
-"""read: niczego w grze nie zmienia. act: zmienia grę albo kamerę/widok gracza."""
+ToolKind = Literal["read", "act", "propose"]
+"""read: niczego w grze nie zmienia. act: zmienia grę albo kamerę/widok gracza. propose: zmieniłoby grę, więc
+model może to tylko zaproponować: ``GameBridge.plan`` zapisuje wywołanie, a ``perform`` uruchamia je dopiero
+po zgodzie gracza."""
+
+Changed = Literal["no", "yes", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -40,13 +43,40 @@ class ToolOutcome:
 
     ``content`` to lista bloków treści API Anthropic: ``{"type": "text", "text": ...}``
     i/lub ``{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": ...}}``.
-    ``summary`` to jedna linijka po polsku do dziennika działań (tylko dla narzędzi ``act``),
+    ``summary`` to jedna linijka po polsku do dziennika działań (tylko dla narzędzi, które zmieniają grę),
     np. "Otworzyłem prowincję Kraków".
+    ``changed`` mówi, czy gra się zmieniła (tylko ``GameBridge.perform``). To nie to samo co ``is_error``:
+    "unknown" znaczy, że kliknięcie zgody poszło, ale skutku nie widać.
     """
 
     content: list[dict[str, Any]]
     is_error: bool = False
     summary: str = ""
+    changed: Changed = "no"
+
+
+@dataclass(frozen=True)
+class PlannedCall:
+    """Jedna zmiana w grze, na którą gracz ma się zgodzić. Opis układa kod z odczytów gry, nigdy model."""
+
+    tool: str
+    args_json: str                   # dokładne argumenty (JSON); tekst, bo po pokazaniu graczowi nic ich nie zmienia
+    key: str                         # czego dotyczy, np. "advisor:adm"; druga propozycja o tym samym zastępuje pierwszą
+    line_pl: str                     # "Zatrudnić doradcę administracyjnego: Jan Judycki (15 dukatów, potem 1 co miesiąc)"
+    spoken_pl: str                   # to samo krócej, do przeczytania na głos
+    expect: tuple[tuple[str, str], ...] = ()   # co gracz widział (cena, kto tam siedzi); ``perform`` sprawdza to od nowa
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """Zmiany czekające na zgodę gracza. Żyje w wątku agenta; okno zna tylko numer i gotowe zdania."""
+
+    id: int                          # numer tury, w której powstała
+    calls: tuple[PlannedCall, ...]
+    run: str | None
+    player_tag: str | None
+    made_at: float                   # time.monotonic()
+    plain_yes: bool = True           # False: w odpowiedzi było też inne pytanie, więc samo „tak” nie wystarcza
 
 
 # --------------------------------------------------------------------------- gra
@@ -69,6 +99,7 @@ class GameStatus:
     player_tag: str | None = None    # np. "POL"
     player_name: str | None = None   # np. "Polska"
     paused: bool | None = None
+    run: str | None = None           # jedna ciągła gra: zmienia się po każdym wczytaniu i starcie EU4
 
 
 class GameBridge(Protocol):
@@ -81,7 +112,16 @@ class GameBridge(Protocol):
     async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         """Wywołuje narzędzie. Nigdy nie rzuca wyjątku za błąd gry: zwraca ``is_error=True``
         z czytelnym dla modelu opisem. Wyniki tekstowe dłuższe niż ~24 000 znaków przycina
-        z dopiskiem, ile ucięto."""
+        z dopiskiem, ile ucięto. Narzędzia ``propose`` odrzuca: te idą przez ``plan`` i ``perform``."""
+
+    async def plan(self, name: str, args: dict[str, Any]) -> PlannedCall | ToolOutcome:
+        """Przygotowuje zmianę do pokazania graczowi. Niczego nie klika i niczego nie czyta z gry na nowo:
+        bierze liczby z ostatniego odczytu. Gdy czegoś brakuje, zwraca ``ToolOutcome`` z ``is_error``
+        i wskazówką dla modelu, co najpierw przeczytać."""
+
+    async def perform(self, call: PlannedCall) -> ToolOutcome:
+        """Jedyna droga do zmiany w grze; wołana tylko po zgodzie gracza. Sprawdza od nowa to, co gracz
+        widział (``expect``), i odmawia, gdy coś się zmieniło. Nie rzuca wyjątków poza przerwaniem."""
 
     async def status(self) -> GameStatus:
         """Szybki stan gry (tongs_state + ustawienia Tongs). Nie rzuca wyjątków."""
@@ -97,9 +137,6 @@ class GameBridge(Protocol):
 
     async def open_events(self) -> list[dict[str, Any]]:
         """Otwarte wydarzenia (wynik tongs_event_list: id, title, description, options...)."""
-
-    async def choose_event(self, event_number: int, option_number: int) -> ToolOutcome:
-        """Wybiera opcję wydarzenia (numeracja z ``open_events``, od 1)."""
 
     async def event_definition(self, event_id: str) -> str | None:
         """Tekst definicji wydarzenia z plików gry (events/*.txt), np. dla 'flavor_pol.5'."""
@@ -129,6 +166,7 @@ class ModelTurn:
     tool_uses: list[ToolUse]
     text: str                        # sklejony tekst odpowiedzi (bloki "text")
     sources: list[Source] = field(default_factory=list)  # z wyszukiwania w sieci
+    context_tokens: int = 0          # ile tokenów ma rozmowa po tej odpowiedzi (0: nie wiadomo)
 
 
 class ModelClient(Protocol):
@@ -145,6 +183,11 @@ class ModelClient(Protocol):
     ) -> ModelTurn:
         """Jedno zapytanie strumieniowe (model rozmowy). ``on_progress`` dostaje krótkie
         notatki modelu między narzędziami, ``on_text`` fragmenty odpowiedzi."""
+
+    async def compact(
+        self, *, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> list[Any] | None:
+        """Streszcza całą rozmowę. Zwraca bloki, które zastępują ``messages``, albo None, gdy się nie udało."""
 
     async def decide_json(
         self, *, system: str, content: list[dict[str, Any]], schema: dict[str, Any]
@@ -200,6 +243,14 @@ class AnswerDelta:
 
 
 @dataclass(frozen=True)
+class Spoken:
+    """Co przeczytać graczowi na głos; najwyżej raz na turę, zwykle zanim skończy się odpowiedź."""
+
+    turn_id: int
+    text: str                        # zwykły tekst, jedno albo dwa zdania
+
+
+@dataclass(frozen=True)
 class TurnFinished:
     turn_id: int
     answer_markdown: str
@@ -218,21 +269,61 @@ class TurnFailed:
 class TurnStopped:
     turn_id: int
     actions: tuple[JournalEntry, ...] = ()
+    message_pl: str = ""             # co zostało zrobione, a co nie, gdy gracz przerwał zmiany w grze
 
 
 @dataclass(frozen=True)
-class EventDecided:
-    """Automatyczna decyzja w wydarzeniu."""
+class ProposalShown:
+    """Czekam na zgodę gracza. Przychodzi tuż przed ``TurnFinished`` tej samej tury. Drugi raz z tym samym
+    ``id``: zmieniło się tylko ``note`` (np. "Zatrzymaj grę spacją i kliknij jeszcze raz.")."""
 
-    entry: JournalEntry
-    event_title: str
-    option_text: str
-    reason_pl: str                   # "bo daje stabilność, a masz jej mało"
+    id: int
+    lines: tuple[str, ...]           # po jednej na zmianę; pokazać w całości, bez skracania
+    plain_yes: bool = True           # False: w odpowiedzi było inne pytanie, więc samo „tak” nie wystarczy
+    note: str = ""
 
 
 @dataclass(frozen=True)
-class EventDecisionFailed:
-    event_title: str
+class ProposalClosed:
+    """Propozycja nie czeka już na zgodę (zgoda, odmowa, nowe pytanie, inna kampania)."""
+
+    id: int
+    message_pl: str = ""             # powód do pokazania graczowi; pusty: nic nie mówić
+
+
+@dataclass(frozen=True)
+class MemoryEntry:
+    """Jedno ustalenie z graczem w tej kampanii."""
+
+    id: str                          # stały numer w kampanii, nigdy pozycja na liście
+    text_pl: str                     # "Gracz nie chce kolonii, stawia na podboje na lądzie."
+    game_date: str | None = None
+    removed: bool = False            # gracz właśnie usunął; „Cofnij” przywraca
+
+
+@dataclass(frozen=True)
+class MemoryNote:
+    """Supporter coś zapamiętał albo zapomniał w tej turze. Przychodzi po zapisie na dysk, przed ``TurnFinished``.
+    Drugi raz dla tej samej tury (po „Cofnij”) zastępuje poprzednie zdanie."""
+
+    turn_id: int
+    text_pl: str                     # gotowe zdanie, okno pokazuje je bez zmian
+    undo: bool = True                # False: nie ma czego cofnąć
+
+
+@dataclass(frozen=True)
+class MemoryChanged:
+    """Cała lista ustaleń tej kampanii. ``known`` False: nie widzę kampanii."""
+
+    known: bool
+    entries: tuple[MemoryEntry, ...] = ()
+    problem_pl: str = ""             # "Nie mogę tego zapisać. Spróbuj jeszcze raz."
+
+
+@dataclass(frozen=True)
+class ConversationReset:
+    """Rdzeń sam zaczął nową rozmowę (gracz wczytał inną kampanię)."""
+
     message_pl: str
 
 
@@ -247,8 +338,9 @@ class StatusChanged:
     game: GameStatus | None = None
 
 
-SupporterEvent = Union[TurnStarted, Progress, ActionDone, AnswerDelta, TurnFinished, TurnFailed,
-                  TurnStopped, EventDecided, EventDecisionFailed, StatusChanged]
+SupporterEvent = Union[TurnStarted, Progress, ActionDone, AnswerDelta, Spoken, TurnFinished, TurnFailed,
+                  TurnStopped, StatusChanged, ProposalShown, ProposalClosed, MemoryNote, MemoryChanged,
+                  ConversationReset]
 EventSink = Callable[[SupporterEvent], None]
 """Odbiorca zdarzeń. Wywoływany z wątku agenta; UI sam przerzuca je do wątku Qt."""
 
@@ -260,9 +352,15 @@ class AgentControl(Protocol):
     def ask(self, text: str) -> None: ...
     def stop(self) -> None: ...
     def new_conversation(self) -> None: ...
-    def set_auto_events(self, enabled: bool) -> None: ...
     def save_api_key(self, key: str) -> None: ...
     def retry_connection(self) -> None: ...
+    def approve(self, proposal_id: int) -> None:
+        """Gracz zgodził się na propozycję. Dalej jak przy pytaniu: TurnStarted, Progress, ActionDone, TurnFinished."""
+    def decline(self, proposal_id: int) -> None: ...
+    def undo_memory(self, turn_id: int) -> None: ...
+    def forget(self, entry_id: str) -> None: ...
+    def remember(self, entry_id: str) -> None:
+        """Przywraca wpis usunięty przez ``forget``."""
     def shutdown(self) -> None: ...
 
 

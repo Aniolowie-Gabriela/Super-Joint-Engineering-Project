@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from eu4_supporter.community.cache import COUNTRY_WORDS
 from eu4_supporter.community.service import SEARCHES_RESERVE, CommunityService, clean_tag
+from eu4_supporter.community.subject import canonical_question
 
 log = logging.getLogger("eu4_supporter.community.harvest")
 
@@ -28,9 +29,14 @@ TOPIC_QUESTIONS: dict[str, tuple[str, ...]] = {
     "rzeczpospolita": ("Jak i kiedy utworzyć Rzeczpospolitą grając jako {pl}?",),
     "sejm": ("Jak radzić sobie z sejmem grając jako {pl} (Rzeczpospolita)?",),
     "stany": ("Jak zarządzać stanami (szlachta, duchowieństwo, mieszczanie) grając jako {pl}?",),
-    "doradcy": ("Jakich doradców zatrudniać grając jako {pl} na start?",),
+    "doradcy": (),
     "misje": ("Które misje robić najpierw grając jako {pl}?",),
 }
+TOPIC_SUBJECTS: dict[str, tuple[str, ...]] = {
+    "rywale": ("rival",), "sojusze": ("ally",), "idee": ("ideas",),
+    "doradcy": ("advisor:adm", "advisor:dip", "advisor:mil"),
+}
+"""Temat -> rzeczy z gry (``subject.py``), o które gra spyta tak samo; zebrana rada trafia od razu."""
 GENERIC_QUESTION = "Co radzą doświadczeni gracze w temacie „{topic}” grając jako {pl}?"
 
 
@@ -44,10 +50,16 @@ def build_questions(tag: str, topics: Sequence[str], *, english_name: str | None
         topic = raw.strip().lower()
         if not topic:
             continue
-        templates = TOPIC_QUESTIONS.get(topic, (GENERIC_QUESTION,))
+        out += [(topic, str(canonical_question(about, pl))) for about in TOPIC_SUBJECTS.get(topic, ())]
+        templates = TOPIC_QUESTIONS.get(topic, () if topic in TOPIC_SUBJECTS else (GENERIC_QUESTION,))
         for template in templates[:2]:
             out.append((topic, template.format(pl=pl, en=en, topic=topic)))
     return list(dict.fromkeys(out))
+
+
+def subject_of(topic: str, question: str, country: str) -> str | None:
+    """Rzecz z gry, której dotyczy pytanie z ``build_questions``."""
+    return next((a for a in TOPIC_SUBJECTS.get(topic, ()) if canonical_question(a, country) == question), None)
 
 
 @dataclass
@@ -77,8 +89,10 @@ async def run_harvest(
     report = HarvestReport()
     name = await asyncio.to_thread(service.country_name, tag)
     questions = build_questions(tag, topics, english_name=name)
+    country = COUNTRY_WORDS.get(tag, (None,))[0] or name or tag
     for index, (topic, question) in enumerate(questions):
-        cached = await asyncio.to_thread(service.lookup_sync, question, tag)
+        about = subject_of(topic, question, country)
+        cached = await asyncio.to_thread(service.lookup_sync, question, tag, about)
         if cached is not None:
             report.cache_hits += 1
             out(f"  [pamięć] {question}")
@@ -93,7 +107,7 @@ async def run_harvest(
             report.skipped += len(questions) - index
             break
         answer = await service.ask(question, tag, force_fresh=True, topics=[topic], journal=False,
-                                   search_budget=max_searches - report.searches, verify="inline")
+                                   search_budget=max_searches - report.searches, verify="inline", about=about)
         report.asked += 1
         report.searches += answer.searches
         report.usd += answer.estimated_usd

@@ -12,6 +12,10 @@ accessibility). Tongs never shows up here: its input goes into the game process 
 through the plugin, keys through the game's SDL queue; "the real cursor does not move", tongs_mcp
 ``tongs_move``), so nothing of ours is ever filtered by the hook.
 
+The player's hand is not lost: the real cursor stands still while the guard is engaged, but the hook
+adds up the swallowed moves and puts the cursor where the hand went as soon as the guard ends.
+Swallowed button presses are not replayed (the window under them may have changed).
+
 Limits that make it safe:
 
 - engaged only inside ``hold()`` around one click sequence, re-entrant (nested holds keep one
@@ -343,6 +347,8 @@ MSG_UNHOOK = WM_APP + 2
 PM_NOREMOVE = 0x0000
 MSLL_FLAGS_OFFSET = 12   # MSLLHOOKSTRUCT: POINT pt (8), DWORD mouseData (4), DWORD flags
 KBDLL_FLAGS_OFFSET = 8   # KBDLLHOOKSTRUCT: DWORD vkCode, DWORD scanCode, DWORD flags
+DPI_PER_MONITOR_V2 = -4  # DPI_AWARENESS_CONTEXT: hook points and cursor positions in the same pixels
+VIRTUAL_SCREEN = (76, 77, 78, 79)  # GetSystemMetrics: left, top, width, height of all monitors
 
 
 class WindowsHookBackend:
@@ -372,6 +378,10 @@ class WindowsHookBackend:
         user32.PeekMessageW.restype = wintypes.BOOL
         user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.PostThreadMessageW.restype = wintypes.BOOL
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.GetCursorPos.restype = wintypes.BOOL
+        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        user32.SetCursorPos.restype = wintypes.BOOL
         kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
         kernel32.GetCurrentThreadId.argtypes = []
@@ -379,7 +389,12 @@ class WindowsHookBackend:
         self._user32 = user32
         self._kernel32 = kernel32
         self._MSG = wintypes.MSG
+        self._POINT = wintypes.POINT
         self._flags_at = ctypes.c_uint32.from_address
+        self._point_at = wintypes.POINT.from_address
+        self._frozen: tuple[int, int] | None = None  # where the real cursor stands while engaged
+        self._hand: tuple[int, int] | None = None    # where the player's hand has taken it since
+        self._bounds = (0, 0, 0, 0)
         self._mouse_proc = self._HOOKPROC(self._mouse_cb)  # kept alive as long as the hooks
         self._key_proc = self._HOOKPROC(self._key_cb)
         self._on_mouse: MouseCallback | None = None
@@ -401,11 +416,28 @@ class WindowsHookBackend:
         try:
             on_mouse = self._on_mouse
             if code == HC_ACTION and on_mouse is not None and lparam:
-                if on_mouse(wparam, self._flags_at(lparam + MSLL_FLAGS_OFFSET).value):
+                swallowed = on_mouse(wparam, self._flags_at(lparam + MSLL_FLAGS_OFFSET).value)
+                if wparam == WM_MOUSEMOVE and self._frozen is not None:
+                    self._follow_hand(lparam, swallowed)
+                if swallowed:
                     return 1
         except BaseException:  # noqa: BLE001
             pass
         return self._next(code, wparam, lparam)
+
+    def _follow_hand(self, lparam: int, swallowed: bool) -> None:
+        """Adds up a swallowed move. The hook gets the point the cursor would go to, and the cursor
+        stands still, so the move is that point minus the frozen one. A move that passes (Esc, the
+        cap, another tool) puts the cursor back in use: nothing to catch up with any more."""
+        frozen = self._frozen
+        if not swallowed or frozen is None:
+            self._frozen = self._hand = None
+            return
+        point = self._point_at(lparam)
+        x, y = self._hand or frozen
+        left, top, right, bottom = self._bounds
+        self._hand = (min(max(x + point.x - frozen[0], left), right),
+                      min(max(y + point.y - frozen[1], top), bottom))
 
     def _key_cb(self, code: int, wparam: int, lparam: int) -> int:
         try:
@@ -428,6 +460,7 @@ class WindowsHookBackend:
         msg = self._MSG()
         try:
             self._tid = self._kernel32.GetCurrentThreadId()
+            self._use_real_pixels()
             self._user32.PeekMessageW(self._ct.byref(msg), None, WM_USER, WM_USER, PM_NOREMOVE)  # makes the queue
         finally:
             self._ready.set()
@@ -445,9 +478,34 @@ class WindowsHookBackend:
             self._remove()
             self._ack.set()
 
+    def _use_real_pixels(self) -> None:
+        """This thread only: without it a process that is not DPI aware (dev tools without Qt) gets
+        scaled cursor positions but unscaled hook points."""
+        try:
+            set_context = self._user32.SetThreadDpiAwarenessContext
+            set_context.argtypes = [self._ct.c_void_p]
+            set_context.restype = self._ct.c_void_p
+            set_context(DPI_PER_MONITOR_V2)
+        except (AttributeError, OSError):  # before Windows 10 1703
+            pass
+
+    def _freeze(self) -> None:
+        point = self._POINT()
+        self._hand = None
+        self._frozen = (point.x, point.y) if self._user32.GetCursorPos(self._ct.byref(point)) else None
+        left, top, width, height = (self._user32.GetSystemMetrics(i) for i in VIRTUAL_SCREEN)
+        self._bounds = (left, top, left + width - 1, top + height - 1)
+
+    def _catch_up(self) -> None:
+        """After the unhook: the cursor goes where the hand went (nothing when it did not move)."""
+        hand, self._hand, self._frozen = self._hand, None, None
+        if hand is not None:
+            self._user32.SetCursorPos(*hand)
+
     def _install(self) -> None:
         module = self._kernel32.GetModuleHandleW(None)
         if not self._mouse_hook:
+            self._freeze()
             self._mouse_hook = self._user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, module, 0) or None
         if self._mouse_hook and not self._key_hook:
             self._key_hook = self._user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._key_proc, module, 0) or None
@@ -458,6 +516,7 @@ class WindowsHookBackend:
             setattr(self, name, None)
             if handle:
                 self._user32.UnhookWindowsHookEx(handle)
+        self._catch_up()
 
     def _start(self) -> bool:
         if self._thread is None:

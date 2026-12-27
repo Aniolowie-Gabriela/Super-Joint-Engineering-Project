@@ -16,7 +16,7 @@ from eu4_supporter import runtime as runtime_mod
 from eu4_supporter.config import Settings, data_dir
 from eu4_supporter.game import input_guard as ig
 from eu4_supporter.game.input_guard import InputGuard, mouse_lock_setting
-from eu4_supporter.game.procedures import GameProcedures
+from eu4_supporter.game.procedures import GameProcedures, _Run
 from tests.supporter.test_procedures import KRAKOW, SANDOMIERZ, FakeTongs, alerts_bar, armies, topbar
 from tests.supporter.test_procedures import text as outcome_text
 from tests.supporter.test_procedures_setup import Game, SetupTongs
@@ -480,7 +480,134 @@ async def test_army_move_on_the_map_clicks_with_the_mouse_blocked() -> None:
     assert not guard.engaged and backend.hooks == backend.unhooks >= 2
 
 
-async def test_outliner_click_and_alert_click_are_held() -> None:
+class Pointer:
+    """A game whose widget clicks are refused (``error``) while the player's mouse is free and moving."""
+
+    def __init__(self, guard: InputGuard, error: dict[str, Any] | None) -> None:
+        self.guard, self.error = guard, error
+        self.held: list[bool] = []
+
+    async def __call__(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        assert name == "tongs_ui_click"
+        self.held.append(self.guard.engaged)
+        if self.error is not None and not self.guard.engaged:
+            return {"ok": False, **self.error}
+        return {"ok": True}
+
+
+async def test_a_click_leaves_the_mouse_free_when_nobody_moves_it() -> None:
+    guard, backend, _, _ = make()
+    game = Pointer(guard, None)
+    run = _Run(game, no_sleep, 20, guard)
+    for _ in range(3):
+        assert (await run.click("a/b", "x"))["ok"] is True
+    assert game.held == [False] * 3 and backend.hooks == 0
+
+
+@pytest.mark.parametrize("retry", [True, False])
+@pytest.mark.parametrize("covered_by", [None, "minimap_panel/custom_mapmode_2"])
+async def test_a_moving_mouse_is_blocked_only_after_a_refusal(retry: bool, covered_by: str | None) -> None:
+    guard, backend, _, _ = make()
+    game = Pointer(guard, {"error": "covered", "covered_by": covered_by})
+    run = _Run(game, no_sleep, 20, guard)
+    assert (await run.click("a/b", "x", retry=retry))["ok"] is True
+    assert game.held == [False, True]
+    assert (await run.click("a/c", "y", retry=retry))["ok"] is True
+    assert game.held == [False, True, True]  # the mouse is known to move: no second refusal
+    assert not guard.engaged and backend.hooks == backend.unhooks == 2
+
+
+async def test_clicks_the_model_sends_directly_survive_a_moving_mouse() -> None:
+    from tests.supporter.test_game_bridge import FakeServer
+    from tests.supporter.test_game_bridge import make as make_bridge
+
+    guard, _, _, _ = make()
+    held: list[tuple[str, bool, dict[str, Any]]] = []
+
+    def answer(name: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+        def on(args: dict[str, Any]) -> dict[str, Any]:
+            held.append((name, guard.engaged, args))
+            return {"ok": True} if guard.engaged else {"ok": False, "error": "covered"}
+        return on
+
+    names = ("tongs_ui_click", "tongs_event_choose", "tongs_click_point")
+    bridge = make_bridge(FakeServer({n: answer(n) for n in names}), None)
+    bridge._procedures.guard = guard
+    assert not (await bridge.call("tongs_ui_click", {"selector": "a", "wait": 30})).is_error
+    assert not (await bridge.call("tongs_event_choose", {"event": 1, "option": 2})).is_error
+    assert not (await bridge.call("tongs_click_point", {"x": 1, "y": 2})).is_error
+    assert [(n, h) for n, h, _ in held] == [
+        ("tongs_ui_click", False), ("tongs_ui_click", True),
+        ("tongs_event_choose", False), ("tongs_event_choose", True),
+        ("tongs_click_point", True),  # clicks whatever is there: never with a free mouse
+    ]
+    assert "wait" not in held[1][2]  # never a long wait with the mouse blocked
+    assert not guard.engaged
+
+
+async def test_a_refusal_that_is_not_about_the_pointer_is_not_repeated() -> None:
+    from tests.supporter.test_game_bridge import FakeServer
+    from tests.supporter.test_game_bridge import make as make_bridge
+
+    server = FakeServer({"tongs_event_choose": {"ok": False, "error": "disabled"}})
+    assert (await make_bridge(server, None).call("tongs_event_choose", {"option": 2})).is_error
+    assert server.names() == ["tongs_event_choose"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.WinDLL exists only on Windows")
+def test_the_cursor_catches_up_with_the_hand_after_the_block() -> None:
+    """The real callback with a fake cursor: swallowed moves add up, stay on screen, and end once."""
+    import ctypes
+
+    class User32:
+        def __init__(self) -> None:
+            self.set: list[tuple[int, int]] = []
+
+        def SetCursorPos(self, x: int, y: int) -> int:  # noqa: N802
+            self.set.append((x, y))
+            return 1
+
+        def CallNextHookEx(self, *_: Any) -> int:  # noqa: N802
+            return 0
+
+    backend = ig.WindowsHookBackend()
+    backend._user32 = user32 = User32()
+    data = (ctypes.c_int32 * 8)()
+
+    def move(x: int, y: int) -> int:
+        data[0], data[1] = x, y
+        return backend._mouse_proc(ig.HC_ACTION, ig.WM_MOUSEMOVE, ctypes.addressof(data))
+
+    def freeze() -> None:
+        backend._frozen, backend._hand, backend._bounds = (100, 100), None, (0, 0, 1919, 1079)
+
+    backend._on_mouse = lambda message, flags: True
+    freeze()
+    assert move(110, 95) == 1 and move(105, 100) == 1  # +10,-5 then +5,0, each from the frozen point
+    backend._remove()
+    assert user32.set == [(115, 95)]
+    backend._remove()
+    assert user32.set == [(115, 95)]  # only once
+
+    freeze()
+    move(-900, 100)
+    move(130, 100)
+    backend._remove()
+    assert user32.set[-1] == (30, 100)  # held at the edge of the screen, then +30
+
+    freeze()
+    backend._remove()
+    assert len(user32.set) == 2  # the hand did not move: the cursor is left alone
+
+    freeze()
+    move(150, 100)
+    backend._on_mouse = lambda message, flags: False  # Esc or the cap: the player has the cursor back
+    move(101, 100)
+    backend._remove()
+    assert len(user32.set) == 2
+
+
+async def test_outliner_click_is_free_and_alert_click_is_held() -> None:
     guard, _, _, _ = make()
     fake = FakeTongs()
     armies(fake)
@@ -488,7 +615,7 @@ async def test_outliner_click_and_alert_click_are_held() -> None:
     outcome = await GameProcedures(raw, sleep=no_sleep, guard=guard).call(
         "game_army_move", {"army": "armia z kraków", "province_id": SANDOMIERZ})
     assert not outcome.is_error, outcome_text(outcome)
-    assert raw.during("tongs_ui_click") and all(raw.during("tongs_ui_click"))
+    assert raw.during("tongs_ui_click") == [False]  # a checked click: the mouse stays free unless refused
 
     fake = FakeTongs()
     topbar(fake)

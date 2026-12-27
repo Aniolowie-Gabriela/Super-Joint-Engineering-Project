@@ -31,15 +31,16 @@ from eu4_supporter.contracts import (  # noqa: E402
     ActionDone, AnswerDelta, Progress, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
 )
 
-# USD za 1M tokenów (cennik Anthropic, claude-api skill, cache 2026-11-03)
+# USD za 1M tokenów (cennik Anthropic, claude-api skill, cache 2026-12-10)
 PRICES = {
-    "claude-sonnet-5-5": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 2.50},
+    "claude-sonnet-5-6": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 4.00},  # zapis na 1 h
+    "claude-opus-5-6": {"in": 4.00, "out": 20.00, "cache_read": 0.20, "cache_write": 8.00},
+    "claude-sonnet-5-5": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 4.00},  # po fallbacku
     "claude-haiku-5-5": {"in": 0.10, "out": 0.50, "cache_read": 0.01, "cache_write": 0.125},
 }
 WEB_SEARCH_USD = 10.0 / 1000
 
-SETUP_Q = ("Ustaw kraj na start: alerty, rywale, doradcy, Sejm, stany, budżet, generałowie — zrób, "
-           "potem krótko zrelacjonuj.")
+CHOICE_Q = "Sprawdź kandydatów na doradców w wolnych miejscach i napisz krótko, których zatrudnić i dlaczego."
 SIDE_Q = "Ile mam złota?"
 RIVALS_Q1 = "Kogo najlepiej wziąć na rywali jako Polska i dlaczego? Krótko."
 RIVALS_Q2 = "Jako Polska: których sąsiadów opłaca się mieć za rywali i z jakiego powodu? W skrócie."
@@ -138,7 +139,7 @@ class UsageHandler(logging.Handler):
         searches = int(getattr(server, "web_search_requests", 0) or 0) if server else 0
         tokens = {"in": get("input_tokens"), "out": get("output_tokens"),
                   "cache_read": get("cache_read_input_tokens"), "cache_write": get("cache_creation_input_tokens")}
-        price = next((p for k, p in PRICES.items() if str(model).startswith(k)), PRICES["claude-sonnet-5-5"])
+        price = next((p for k, p in PRICES.items() if str(model).startswith(k)), PRICES["claude-sonnet-5-6"])
         usd = sum(tokens[k] * price[k] for k in tokens) / 1e6 + searches * WEB_SEARCH_USD
         entry = {"t": self.rec.now(), "stop": stop, "model": str(model), **tokens, "web_searches": searches,
                  "usd": round(usd, 4)}
@@ -262,7 +263,7 @@ class DryModel:
         await asyncio.sleep(2)
         on_progress("(atrapa) planuję…")
         last = messages[-1]["content"]
-        if isinstance(last, list) and last and last[0].get("type") == "text" and "Ustaw kraj" in last[0]["text"]:
+        if isinstance(last, list) and last and last[0].get("type") == "text" and "doradców" in last[0]["text"]:
             use = {"type": "tool_use", "id": "dry1", "name": "game_country_overview", "input": {}}
             return ModelTurn([use], "tool_use", [ToolUse("dry1", "game_country_overview", {})], "")
         on_text("(atrapa) gotowe.")
@@ -309,8 +310,8 @@ def main() -> int:
                              "knowledge": rt.knowledge is not None})
     try:
         if status and status[1].code == "ready":
-            r = run_turn(rt, rec, SETUP_Q, 240, side=SIDE_Q, side_after=10)
-            summary["steps"].append({"step": "b+c ustaw kraj", **r})
+            r = run_turn(rt, rec, CHOICE_Q, 240, side=SIDE_Q, side_after=10)
+            summary["steps"].append({"step": "b+c którego doradcę", **r})
             if not args.skip_research and rec.cost() < args.budget:
                 usage_path = data_dir() / "wiedza" / "uzycie_wyszukiwarki.json"
                 u0 = read_json(usage_path)
@@ -322,8 +323,8 @@ def main() -> int:
                 summary["steps"].append({"step": "d rywale #2 (inne słowa)", **r2, "usage_changed": u1 != u2})
                 summary["search_usage"] = {"before": u0, "after1": u1, "after2": u2}
         else:
-            r = run_turn(rt, rec, SETUP_Q, 20)
-            summary["steps"].append({"step": "b ustaw kraj (bez gotowości)", **r})
+            r = run_turn(rt, rec, CHOICE_Q, 20)
+            summary["steps"].append({"step": "b którego doradcę (bez gotowości)", **r})
     finally:
         t = rec.now()
         rt.shutdown()

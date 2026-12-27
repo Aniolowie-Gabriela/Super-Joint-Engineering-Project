@@ -438,7 +438,8 @@ def make(server: FakeServer) -> tuple[TongsGameBridge, list[float]]:
     async def sleep(seconds: float) -> None:
         slept.append(seconds)
 
-    bridge = TongsGameBridge(lambda: server, None, command_types=lambda: TYPES, find_dir=lambda: None, sleep=sleep)
+    bridge = TongsGameBridge(lambda: server, None, command_types=lambda: TYPES, find_dir=lambda: None, sleep=sleep,
+                             read_only=False)
     return bridge, slept
 
 

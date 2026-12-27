@@ -13,7 +13,8 @@ pitfalls they work around were measured live on EU4 1.37.5 (docs/ui-map-1.37.md)
 - rows are picked by what they are (flag tag, title), never by their index (the rival list
   reorders after each pick);
 - the player's shield sometimes only toggles a remembered country view off: a second click opens it;
-- dialogs are agreed to with ``_Run.confirm`` (the first Ok right after a dialog shows can fail);
+- dialogs are agreed to with ``_Run.confirm`` (the first Ok right after a dialog shows can fail) and only
+  when their title and text name what was clicked; anything else is cancelled;
 - a news popup's DeclineButton ("Go to") and a unit's disband button are never clicked, Escape never.
 """
 
@@ -40,6 +41,8 @@ from eu4_supporter.game.procedures import (
     POLL_TRIES,
     SINGLE_UNIT,
     UNIT_DESELECT,
+    PRICE_SLACK,
+    REFUSED,
     WAIT_OPEN,
     WAIT_SHORT,
     GameProcedures,
@@ -47,11 +50,14 @@ from eu4_supporter.game.procedures import (
     _any_text,
     _base,
     _child,
+    _click_reason,
     _enabled,
     _Fail,
     _failure,
+    _moved_on,
     _named,
     _norm,
+    _not_allowed,
     _outcome,
     _parent,
     _point,
@@ -61,8 +67,14 @@ from eu4_supporter.game.procedures import (
     _under,
     _visible,
     _walk,
+    ducats,
     fmt,
+    fold,
+    game_date,
+    mil_points,
     parse_number,
+    parse_ratio,
+    says,
 )
 
 # --------------------------------------------------------------------------- limits
@@ -74,6 +86,8 @@ SLIDER_TOLERANCE = 5.0    # % between the wanted and the read knob position
 KNOB_WIDTH = 24           # SliderButton width (measured, ui_scale 1.5)
 SLIDER_END_INSET = 8      # px inside the track's ends: clicks there put the knob at 0% / 100%
 SLIDER_CLICKS = 4         # track clicks per slider (measured: about one click in three does not take)
+SEIZE_LOYALTY = 20        # what seize_land costs every estate, and under how much its rebels may rise:
+REBEL_LOYALTY = 30        # common/estate_crown_land/00_interactions.txt, localisation seize_land_rebels_tt
 
 # --------------------------------------------------------------------------- widgets
 
@@ -86,6 +100,9 @@ SELECT_RIVALS = "countrydiplomacyview/select_rivals_window"
 RIVAL_LIST = SELECT_RIVALS + "/list"
 RIVAL_BACK = SELECT_RIVALS + "/back"
 EXPENSES = "countryeconomyview/expenses_listbox"
+OUTLINER = "outliner"
+WAR_SCORES = "menubar//waroverview_shieldItem*/progress"  # one shield per war, bottom right (menubar.gui)
+OUTLINER_ROWS = 40
 ESTATES_LIST = "countryestatesview/estates_listbox"
 PRIV_WINDOW = "estate_privileges_window"
 PRIV_LIST = PRIV_WINDOW + "/privileges_listbox"
@@ -117,6 +134,11 @@ LEGITIMACY_FIELDS = (
 )
 POWER_FIELDS = (("text_ADM", "ADM"), ("text_DIP", "DIP"), ("text_MIL", "MIL"))
 ENVOY_FIELDS = (("text_diplomats", "dyplomaci"), ("text_merchants", "kupcy"))
+
+# titles of the confirmations (localisation 1.37.5, English interface), compared folded
+RIVAL_TITLE = "confirm rival"
+GRANT_TITLE = "grant privilege"
+LEADER_TITLE = "confirm new leader"
 
 SEJM_FRAMES = {50: "brak debaty", 51: "za mało miejsc w Sejmie"}
 NO_DEBATE_FRAME = 50
@@ -190,10 +212,10 @@ def _one_line(text: str, limit: int = 220) -> str:
     return joined if len(joined) <= limit else joined[: limit - 1] + "…"
 
 
-def _strip_head(text: str, head: str) -> str:
+def _strip_head(text: str, *heads: str) -> str:
     """ "Modifiers:\\nA\\nB" -> "A; B"."""
     lines = [s.strip() for s in str(text or "").splitlines() if s.strip()]
-    if lines and _norm(lines[0]).rstrip(":") == head:
+    if lines and fold(lines[0]).rstrip(":") in heads:
         lines = lines[1:]
     return _join(lines)
 
@@ -232,14 +254,15 @@ def _pick_by_name(items: list[T], wanted: str, name: Callable[[T], str], what_pl
     raise _Fail(f"Nie ma pozycji „{wanted}” ({what_pl}). Dostępne: {listed}.", f"available: {listed}")
 
 
-def _other_crown_action(title: str, action: str) -> str | None:
-    """Another crown land action the dialog title names while not naming ``action`` (a click that
-    hit the wrong button), else None. An unknown title passes."""
-    low = _norm(title)
-    if not low or any(word in low for word in CROWN_TITLE_WORDS.get(action, ())):
-        return None
-    return next((key for key, words in CROWN_TITLE_WORDS.items()
-                 if key != action and any(word in low for word in words)), None)
+def _crown_action_of(title: str) -> str | None:
+    """The crown land action a dialog title names ("Confirm Seize Land"), or None."""
+    return next((key for key, words in CROWN_TITLE_WORDS.items() if any(says(title, word) for word in words)), None)
+
+
+def _mil_price(text: str) -> float | None:
+    """The price of a leader in military points: "This will cost 50 mil", "This will cost you §Y50§!£mil"."""
+    m = re.search(r"cost\D{0,8}(\d+(?:\.\d+)?)\W*mil\b", fold(text))
+    return float(m.group(1)) if m else None
 
 
 def _estate_pl(name: str) -> str:
@@ -262,6 +285,13 @@ class Estate:
     def line(self) -> str:
         return (f"{_estate_pl(self.name)}: lojalność {self.loyalty or '?'}, wpływ {self.influence or '?'}, "
                 f"przywileje {self.privileges or '?'}")
+
+
+def estates_at_risk(estates: Iterable[Estate]) -> list[str]:
+    """Estates that may rise up when their land is seized. One with a privilege against it loses no loyalty: the
+    view does not say which, so "may"."""
+    risky = REBEL_LOYALTY + SEIZE_LOYALTY
+    return [_estate_pl(e.name) for e in estates if (loyalty := parse_number(e.loyalty)) is None or loyalty < risky]
 
 
 @dataclass
@@ -366,6 +396,20 @@ class Privilege:
         return " | ".join(parts)
 
 
+PRIVILEGE_SHOWN = ("loyalty", "influence", "landshare", "max_absolutism", "modifiers", "effects", "cooldown")
+"""What must not change after the consent (``_same_shown``)."""
+
+
+def _same_shown(key: str, shown: str, now: str) -> bool:
+    if key == "cooldown":
+        before, after = game_date(shown), game_date(now)
+        if before and after:  # "until 1469.11.11" is counted from today, so it moves with the calendar
+            return after[0] - before[0] <= 1
+    if key == "modifiers":  # some grow with the estate's land, which another change of the same consent may move
+        shown, now = (re.sub(r"[\d.]+", "#", t) for t in (shown, now))
+    return fold(shown) == fold(now)
+
+
 @dataclass
 class LeaderEntry:
     index: int
@@ -422,7 +466,31 @@ class CountrySetup:
                 return await self.budget_set(str(args["slider"]), int(args["percent"]), keep)
             case "game_general_recruit":
                 return await self.general_recruit(args.get("assign_to"))
+            case "game_edicts" | "game_edict_set":
+                return await self._edicts().call(name, args)
         return _failure("Nie znam takiego działania.", f"unknown set-up procedure {name!r}", None)
+
+    async def perform(self, name: str, args: Mapping[str, Any], expect: Mapping[str, str]) -> ToolOutcome:
+        """One change the player agreed to (``GameProcedures.perform``)."""
+        match name:
+            case "game_rivals_set":
+                return await self.rivals_set(list(args["tags"]), expect)
+            case "game_estate_privilege_grant":
+                return await self.privilege_grant(args["estate"], args["privilege"], expect=expect)
+            case "game_crown_land":
+                return await self.crown_land(args["action"], expect=expect)
+            case "game_budget_set":
+                return await self.budget_set(args["slider"], args["percent"], expect=expect)
+            case "game_general_recruit":
+                return await self.general_recruit(None, expect)
+            case "game_edict_set":
+                return await self._edicts().edict_set(args["state"], args["edict"], expect=expect)
+        return _failure("Nie znam takiego działania.", f"unknown set-up change {name!r}", None)
+
+    def _edicts(self) -> Any:
+        from eu4_supporter.game.state_edicts import Edicts  # imports this module: no cycle at load
+
+        return Edicts(self.p)
 
     # ================================================================ shared steps
 
@@ -492,6 +560,24 @@ class CountrySetup:
                 found.setdefault(_base(node), (text, _visible(node)))
         return found
 
+    async def _question(self, run: _Run, dialog: str, missing_pl: str) -> tuple[str, str]:
+        """(title, description) of the confirmation that should show after the click just sent."""
+        asked = await self._asked(run, dialog)
+        if asked is None:
+            raise _Fail(missing_pl, f"{dialog} not shown")
+        return asked
+
+    async def _asked(self, run: _Run, dialog: str) -> tuple[str, str] | None:
+        """``_question``, or None when the game asks nothing."""
+        await run.wait(WAIT_OPEN)
+        if not await run.await_shown(dialog):
+            return None
+        run.picked = False
+        nodes = await run.tree(dialog, depth=4, every=True)
+        description = _named(nodes, "description")
+        text = str((description or {}).get("text") or "") or _any_text(description)
+        return _any_text(_named(nodes, "title")), text
+
     async def _mil(self, run: _Run) -> float | None:
         return parse_number(await run.text("topbar/text_MIL"))
 
@@ -537,9 +623,9 @@ class CountrySetup:
                 if answer.get("error") != "covered" or not answer.get("covered_by"):
                     answer = await run.click_by_point(path, answer)
         if answer.get("ok") is not True:
-            reasons = {"disabled": "jest nieaktywny", "covered": "jest zasłonięty", "not_found": "nie ma go na ekranie",
-                       "not_visible": "nie jest widoczny", "ambiguous": "pasuje kilka elementów"}
-            raise _Fail(f"Nie mogłem kliknąć: {what_pl} ({reasons.get(str(answer.get('error')), 'gra odmówiła')}).",
+            if answer.get("error") in REFUSED:
+                run.picked = False
+            raise _Fail(f"Nie mogłem kliknąć: {what_pl} ({_click_reason(answer)}).",
                         f"ui_click {selector} (row of {path}): {answer.get('error')}")
 
     async def _reveal(self, run: _Run, list_selector: str, read: Callable[[], Awaitable[list[T]]],
@@ -580,15 +666,17 @@ class CountrySetup:
             first = await asyncio.gather(
                 part("pasek u góry", self._topbar(run)), part("alerty", self.p._read_alerts(run)),
                 part("wydarzenia", self._events(run)), part("rywale", self._rival_tags(run, tag)),
+                part("wojny", self._wars(run)), part("lista po prawej", self._outliner(run)),
                 return_exceptions=True)  # every read ends before an error goes on (no orphan tasks)
             for result in first:
                 if isinstance(result, BaseException):
                     raise result
-            (_, top), (_, alerts), (_, events), (_, known_rivals) = first
+            (_, top), (_, alerts), (_, events), (_, known_rivals), (_, wars), (_, outliner) = first
             top, alerts, events = top or {}, alerts or [], events or []
             advisors: list[tuple[int, str]] | None = None
             estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None
             sliders: list[Slider] | None = None
+            finance = ""
             generals: tuple[str, bool] | None = None
             view = ""
             remaining: list[str] = []
@@ -600,7 +688,7 @@ class CountrySetup:
                     readers: dict[str, tuple[str, Callable[[], Awaitable[Any]]]] = {
                         "court": ("doradcy", lambda: self._advisors(run)),
                         "estates": ("stany", lambda: self._read_estates(run)),
-                        "economy": ("suwaki budżetu", lambda: self._read_sliders(run)),
+                        "economy": ("gospodarka", lambda: self._economy(run)),
                         "military": ("generałowie", lambda: self._generals(run)),
                     }
                     # the tab already shown first; the court last, where the next step (advisors) starts
@@ -616,7 +704,9 @@ class CountrySetup:
                                 continue  # where the view stands now is not known: keep the last good one
                         view = VIEWS[tab]
                     advisors, estates = got.get("court"), got.get("estates")
-                    sliders, generals = got.get("economy"), got.get("military")
+                    finance, sliders = got.get("economy") or ("", None)
+                    generals = got.get("military")
+                    self._saw_country(top, estates, sliders, generals)
                 failed = False
             finally:
                 if not run.broken:
@@ -626,12 +716,23 @@ class CountrySetup:
                         remaining = await self._leave(run, view, keep_open)
 
             lines = [f"Stan kraju {tag or '?'}" + (f", {date}" if date else "") + ":"]
+            # what is going on first; the settings after it: they are always there, important or not
             lines.append(self._topbar_line(top))
+            if finance:
+                lines.append(finance)
+            if wars is not None:
+                lines.append(f"Wojny: {len(wars)} (wynik: {', '.join(wars)})." if wars
+                             else "Wojny: nie widzę ikon wojen.")
+            if outliner is not None:
+                lines.append("Lista po prawej: " + ("; ".join(outliner) or "pusta") + ".")
+            lines.append("Wydarzenia: " + ("; ".join(self._event_line(e) for e in events) if events else "brak") + ".")
+            lines.append("Ustawienia (są tu zawsze, także gdy nie mają teraz znaczenia):")
             lines.append(self._alerts_line(alerts))
-            lines.append(self._rivals_line(known_rivals, alerts))
             if advisors is not None:
                 lines.append(self._advisors_line(advisors))
-            lines.append(self._sejm_line(alerts))
+            lines.append(self._rivals_line(known_rivals, alerts))
+            if sejm := self._sejm_line(alerts):
+                lines.append(sejm)
             if estates is not None:
                 lines += self._estates_lines(*estates)
             if sliders is not None:
@@ -641,7 +742,6 @@ class CountrySetup:
                 label, can = generals
                 lines.append(f"Generałowie: {label or '?'}; rekrutacja generała (50 MIL): "
                              f"{'dostępna' if can else 'niedostępna'}.")
-            lines.append("Wydarzenia: " + ("; ".join(self._event_line(e) for e in events) if events else "brak") + ".")
             lines += notes
             if keep_open and view and not remaining:
                 lines.append("Widok kraju zostawiłem otwarty (zamknij go na koniec przez game_close_windows).")
@@ -650,6 +750,21 @@ class CountrySetup:
             return _outcome(lines, "Sprawdziłem stan kraju")
 
         return await self.p._guarded(CAP_OVERVIEW, body)
+
+    def _saw_country(self, top: Mapping[str, tuple[str, bool]],
+                     estates: tuple[list[Estate], str | None, list[CrownAction]] | None,
+                     sliders: list[Slider] | None, generals: tuple[str, bool] | None) -> None:
+        """Keeps what the overview read, for a proposal (``Seen``). A part it could not read keeps the older read."""
+        seen = self.p.seen
+        for name in ("gold", "mil"):
+            if f"text_{name}" in top:
+                setattr(seen, name, parse_number(top[f"text_{name}"][0]))
+        if estates is not None:
+            seen.crown = estates
+        if sliders is not None:
+            seen.sliders = sliders
+        if generals is not None:
+            seen.generals = generals
 
     async def _open_country(self, run: _Run) -> str:
         """Opens the player's country view on whatever tab it remembers (F1); returns that tab, or ""
@@ -686,7 +801,7 @@ class CountrySetup:
 
     def _alerts_line(self, alerts: list[_Alert]) -> str:
         if not alerts:
-            return "Alerty: brak."
+            return "Przypomnienia gry: brak."
         names = []
         for alert in alerts:
             title = alert.known_title
@@ -696,7 +811,7 @@ class CountrySetup:
                 names.append(f"nieznany alert (ikona {alert.frame})")
             else:
                 names.append(f"nieznany alert (ikona {alert.sprite or '?'})")
-        return f"Alerty ({len(alerts)}): " + "; ".join(names) + "."
+        return f"Przypomnienia gry ({len(alerts)}): " + "; ".join(names) + "."
 
     def _rivals_line(self, rivals: list[str] | None, alerts: list[_Alert]) -> str:
         """Rivals from tongs_country: measured right with none and with three set, while the
@@ -722,7 +837,7 @@ class CountrySetup:
         states = [SEJM_FRAMES[a.frame] for a in alerts
                   if a.sprite.lower() == ALERT_ICONS and a.frame in SEJM_FRAMES]
         if not states:
-            return "Sejm: brak alertów Sejmu (kraj nie ma Sejmu albo debata trwa)."
+            return ""  # most countries have no Sejm: a line about it only invited advice about it
         if SEJM_FRAMES[NO_DEBATE_FRAME] not in states:
             # e2e 2026-12-10: only "Too few seats" while "Fund Expansion of Universities" was debated. The
             # country has a Sejm (an alert of it is up) and "No Debate" is not: a debate is going on.
@@ -812,6 +927,41 @@ class CountrySetup:
                 sliders.append(Slider(key, label, str(slider.get("path") or ""), track, knob))
                 label = ""
         return sliders
+
+    async def _economy(self, run: _Run) -> tuple[str, list[Slider]]:
+        """(the budget line, the sliders). The line is extra: without its texts the sliders still count."""
+        sliders = await self._read_sliders(run)
+        nodes = await run.tree(VIEWS["economy"], depth=3, every=True)
+        parts = [f"{pl} {text}" for name, pl in (("incomes_total", "dochody"), ("expenses_total", "wydatki"),
+                                                 ("balance", "bilans")) if (text := _text(_named(nodes, name)))]
+        for row in _walk(nodes):
+            if _base(row) == "countryeconomyview_listitem" and "interest" in _norm(_text(_child(row, "name"))):
+                if value := _text(_child(row, "value")):
+                    parts.append(f"odsetki od pożyczek {value}")
+        return ("Budżet miesięczny: " + ", ".join(parts) + "." if parts else ""), sliders
+
+    async def _wars(self, run: _Run) -> list[str]:
+        """The war score of each war, from the shields at the bottom right."""
+        return [_text(m) or "?" for m in await run.find_all(WAR_SCORES, limit=10)]
+
+    async def _outliner(self, run: _Run) -> list[str]:
+        """The player's outliner (sieges, battles, armies, ...), one text per row. Rows scrolled out of the
+        list say visible false but are real (measured live 2026-12-27: fleets below the fold), so they count.
+        Estates are left out: the report has them among the settings."""
+        rows: list[str] = []
+        header = ""
+        for node in _walk(await run.tree(OUTLINER, depth=6, every=True)):
+            name = _base(node)
+            if not (name.startswith("outliner_") and name.endswith("_entry")):
+                continue
+            label, info = (_one_line(_text(_named([node], n)), 60) for n in ("entry_text", "info_text"))
+            if name == "outliner_header_entry":
+                header = f"[{label}]" if label else ""
+            elif (label or info) and "estate_loyalty" not in label:
+                rows += [header] if header else []     # a header only with rows under it
+                rows.append(" ".join(t for t in (label, info) if t))
+                header = ""
+        return rows[:OUTLINER_ROWS] + ([f"… i {len(rows) - OUTLINER_ROWS} więcej"] if len(rows) > OUTLINER_ROWS else [])
 
     async def _generals(self, run: _Run) -> tuple[str, bool]:
         """("Army: 0/2", whether recruiting a general is possible) from one read of the military view."""
@@ -917,6 +1067,7 @@ class CountrySetup:
                 button=str(button["path"]) if button and button.get("path") else None,
                 visible=_visible(row), enabled=_enabled(button), y=rect[1] if rect else float(_index(row)),
             ))
+        self.p.names.update({c.tag: c.name for c in out if c.tag and c.name})
         return out
 
     async def rival_candidates(self) -> ToolOutcome:
@@ -928,6 +1079,7 @@ class CountrySetup:
                 # measured live: 7 s of clicks only to see full slots, and a failure when the Diplomacy
                 # tab remembers another country (the "Too few rivals" alert is gone then)
                 names = ", ".join(f"{t} ({self.p._country(t)})" for t in known)
+                self.p.seen.rivals = (known, 0, [])
                 return _outcome([f"Obecni rywale: {names}; wolne miejsca: 0 z {MAX_RIVALS}.",
                                  "Wszystkie miejsca na rywali są zajęte, więc gra nie pokazuje listy kandydatów."],
                                 "Sprawdziłem kandydatów na rywali")
@@ -941,6 +1093,7 @@ class CountrySetup:
                     await run.click(RIVAL_BACK, "Wróć", soft=True, retry=False)
             finally:
                 remaining = await self._close(run)
+            self.p.seen.rivals = (current, len(free), candidates)
             names = ", ".join(f"{t} ({self.p._country(t)})" for t in current) or "brak"
             lines = [f"Obecni rywale: {names}; wolne miejsca: {len(free)} z {len(slots)}."]
             if not free:
@@ -956,7 +1109,19 @@ class CountrySetup:
 
         return await self.p._guarded(CAP_SETUP, body)
 
-    async def rivals_set(self, tags: list[str]) -> ToolOutcome:
+    def _same_rivals(self, now: list[str], expect: Mapping[str, str] | None) -> None:
+        if expect is not None and sorted(now) != expect["rivals"].split():
+            names = ", ".join(self.p._country(t) for t in now) or "brak"
+            raise _moved_on(f"Twoi rywale teraz: {names}", f"rivals: {now}")
+
+    async def _check_rivals(self, run: _Run, wanted: list[str]) -> None:
+        """Every country the player agreed to can still be chosen: checked before the first click that counts."""
+        listed = {c.tag for c in await self._read_rivals(run)} if await self._open_free_rival_list(run) else set()
+        gone = [self.p._country(t) for t in wanted if t not in listed]
+        if gone:
+            raise _moved_on(f"na liście kandydatów na rywali nie ma już: {', '.join(gone)}", f"listed: {sorted(listed)}")
+
+    async def rivals_set(self, tags: list[str], expect: Mapping[str, str] | None = None) -> ToolOutcome:
         wanted: list[str] = []
         for tag in tags:
             if tag.upper() not in wanted:
@@ -973,6 +1138,7 @@ class CountrySetup:
                 facts.append(f"Pominąłem {player}: to nasz własny kraj.")
             known = await self._rival_tags(run, player)
             if known is not None:
+                self._same_rivals(known, expect)
                 targets = [t for t in wanted if t != player]
                 rest = [t for t in targets if t not in known]
                 if not rest or len(known) >= MAX_RIVALS:
@@ -982,6 +1148,9 @@ class CountrySetup:
             try:
                 await self._open_own_diplomacy(run, player)
                 before = [f for _, f in await self._rival_slots(run) if f]
+                self._same_rivals(before, expect)
+                if expect is not None:
+                    await self._check_rivals(run, wanted)
                 for tag in (t for t in wanted if t != player):
                     slots = await self._rival_slots(run)
                     if tag in (f for _, f in slots):
@@ -995,10 +1164,12 @@ class CountrySetup:
                         no_slot.append(tag)
                         continue
                     shown: list[int] = []
+                    names: list[str] = []
 
                     async def read() -> list[RivalCandidate]:
                         rows = await self._read_rivals(run)
                         shown[:] = [c.index for c in rows if c.visible]
+                        names[:] = [c.name for c in rows]
                         return rows
 
                     pick = await self._reveal(run, RIVAL_LIST, read,
@@ -1006,34 +1177,42 @@ class CountrySetup:
                     if pick is None or not pick.button or not pick.enabled:
                         missing.append(tag)
                         continue
-                    await self._click_row(run, pick.button, pick.index, shown, f"kandydat na rywala {pick.name or tag}")
-                    await run.wait(WAIT_OPEN)
-                    if not await run.await_shown(CONFIRM):
-                        raise _Fail(f"Po wyborze rywala {tag} nie pojawiło się okno potwierdzenia.", "DefaultConfirm not shown")
-                    dialog = await run.tree(CONFIRM, depth=4, every=True)
-                    desc = _any_text(_named(dialog, "description"))
+                    run.picks(CONFIRM)
+                    await self._click_row(run, pick.button, pick.index, shown, f"kandydat na rywala {self.p._country(tag)}")
+                    title, desc = await self._question(
+                        run, CONFIRM, f"Po wyborze rywala {self.p._country(tag)} nie pojawiło się okno potwierdzenia.")
+                    # "Confirm Replace Rival" and "Remove Rival" cost diplomatic points: never ours
+                    if fold(title) != RIVAL_TITLE or not says(desc, pick.name, names):
+                        raise _Fail(f"Gra pyta o coś innego niż rywal {self.p._country(tag)}.",
+                                    f"DefaultConfirm {title!r}: {desc!r}")
                     await run.confirm(CONFIRM, "Ok w oknie potwierdzenia rywala",
                                       "Okno potwierdzenia rywala nie zamknęło się po kliknięciu Ok.", expect=desc)
                     for attempt in range(POLL_TRIES):
                         if tag in (f for _, f in await self._rival_slots(run)):
                             added.append(tag)
+                            run.took()
                             break
                         if attempt + 1 < POLL_TRIES:
                             await run.wait(WAIT_OPEN)
                     else:
-                        raise _Fail(f"Potwierdziłem rywala {tag}, ale nie widzę go w miejscach na rywali.",
+                        raise _Fail(f"Potwierdziłem rywala {self.p._country(tag)}, ale nie widzę go w miejscach na rywali.",
                                     "rival slot without the tag")
-                if await self._drawn(run, SELECT_RIVALS):
-                    await run.click(RIVAL_BACK, "Wróć", soft=True, retry=False)
-                after = [f for _, f in await self._rival_slots(run) if f]
+                after = await self.p._extra(self._rivals_after(run)) or [*before, *added]
             except _Fail as f:
                 await self._close(run)
                 facts += [f"Dodani przed błędem: {', '.join(added) or 'nikt'}."]
-                return _failure(f.message_pl, f.detail, run, facts)
+                done = ", ".join(self.p._country(t) for t in added)
+                message = f"Ustawiłem rywali: {done}. Z resztą się nie udało: {f.message_pl}" if added else f.message_pl
+                return _failure(message, f.detail, run, facts)
             remaining = await self._close(run)
             return self._rivals_report(before, after, added, already, missing, no_slot, facts, remaining, run)
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
+
+    async def _rivals_after(self, run: _Run) -> list[str]:
+        if await self._drawn(run, SELECT_RIVALS):
+            await run.click(RIVAL_BACK, "Wróć", soft=True, retry=False)
+        return [f for _, f in await self._rival_slots(run) if f]
 
     def _rivals_report(self, before: list[str], after: list[str], added: list[str], already: list[str],
                        missing: list[str], no_slot: list[str], facts: list[str], remaining: list[str] | None,
@@ -1059,8 +1238,10 @@ class CountrySetup:
             if already and not missing and not no_slot:
                 return _outcome(["Ci rywale już są ustawieni."] + lines, "Sprawdziłem rywali: bez zmian")
             return _failure("Nie ustawiłem żadnego rywala.", "", run, lines)
-        names = ", ".join(self.p._country(t) for t in added)
-        return _outcome(lines, f"Ustawiłem rywali: {names}")
+        summary = f"Ustawiłem rywali: {', '.join(self.p._country(t) for t in added)}"
+        if left := [self.p._country(t) for t in (*missing, *no_slot)]:
+            summary += f". Nie ustawiłem: {', '.join(left)}"
+        return _outcome(lines, summary)
 
     # ================================================================ Sejm
 
@@ -1206,7 +1387,7 @@ class CountrySetup:
                     remaining = await self._leave_parliament(run, state, fast, (back[0] or True) if back else False)
             lines = self._parliament_lines(state)
             if issues:
-                lines.append(f"Sprawy do debaty ({len(issues)}); podaj nazwę do game_sejm_debate:")
+                lines.append(f"Sprawy do debaty ({len(issues)}):")
                 lines += [f"{i.index}. {i.name} — {i.effect}" for i in issues]
             elif not state.current:
                 lines.append("Gra nie pozwala teraz rozpocząć debaty (przycisk nieaktywny).")
@@ -1246,17 +1427,17 @@ class CountrySetup:
                     raise _Fail(f"Nie znalazłem przycisku wyboru sprawy „{chosen.name}”.", "no select_button")
                 if not pick.enabled:
                     raise _Fail(f"Gra nie pozwala wybrać sprawy „{pick.name}”.", "select_button disabled")
+                run.dialog = CONFIRM
                 await self._click_row(run, pick.button, pick.index, shown, f"sprawa {pick.name}")
+                run.agreed = True  # measured: the pick starts the debate at once, the game asks nothing
                 await run.wait(WAIT_OPEN)
-                if await run.await_shown(CONFIRM, tries=1):  # not measured: a dialog would need an Ok
-                    dialog = await run.tree(CONFIRM, depth=4, every=True)
-                    desc = _any_text(_named(dialog, "description"))
-                    facts.append(f"Okno potwierdzenia: {desc}")
-                    await run.confirm(CONFIRM, "Ok", "Okno potwierdzenia nie zamknęło się.", expect=desc)
+                if await run.await_shown(CONFIRM, tries=1):
+                    raise _Fail("Gra pokazała nieznane okno potwierdzenia.", "unexpected DefaultConfirm")
                 after = state
                 for attempt in range(POLL_TRIES):
                     after = await self._read_parliament(run)
                     if after.current and _norm(pick.name) in _norm(after.current):
+                        run.took()
                         break
                     if attempt + 1 < POLL_TRIES:
                         await run.wait(WAIT_OPEN)
@@ -1274,7 +1455,7 @@ class CountrySetup:
             lines.append(self._closed_line(remaining, "Okno Sejmu"))
             return _outcome(lines, f"Rozpocząłem debatę w Sejmie: {pick.name}")
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
 
     # ================================================================ estates
 
@@ -1294,6 +1475,7 @@ class CountrySetup:
             except _Fail:
                 await self._close(run)
                 raise
+            self.p.seen.crown = (estates, crown, actions)
             remaining = await self._leave(run, VIEWS["estates"], keep_open)
             lines = [f"Stany ({len(estates)}):"] + [f"- {e.line()}" for e in estates]
             lines += self._estates_lines([], crown, actions)[1:]
@@ -1376,7 +1558,7 @@ class CountrySetup:
             out.append(Privilege(
                 index=_index(row), title=title,
                 modifiers=_strip_head(str((_child(row, "modifiers") or {}).get("text") or ""), "modifiers"),
-                effects=_strip_head(str((_child(row, "effects") or {}).get("text") or ""), "effects"),
+                effects=_strip_head(str((_child(row, "effects") or {}).get("text") or ""), "effects", "effect"),
                 cooldown=_text(_child(row, "cooldown")), loyalty=_text(_child(row, "loyalty")),
                 influence=_text(_child(row, "influence")), landshare=_text(_child(row, "landshare")),
                 max_absolutism=_text(_child(row, "max_absolutism")),
@@ -1433,6 +1615,7 @@ class CountrySetup:
             except _Fail:
                 await self._close(run)
                 raise
+            self.p.seen.privileges[fold(estate.name)] = (estate.name, privileges, seen)
             keep = keep_open and not stuck
             remaining = await self._close(run) if stuck else await self._leave(run, VIEWS["estates"], keep)
             lines = [f"Przywileje stanu {_estate_pl(estate.name)} ({estate.privileges}); ziemia korony ujemna = "
@@ -1445,15 +1628,42 @@ class CountrySetup:
 
         return await self.p._guarded(CAP_SETUP, body)
 
-    async def privilege_grant(self, estate_name: str, privilege: str, keep_open: bool = False) -> ToolOutcome:
+    @staticmethod
+    def _match_privilege(listed: list[Privilege], title: str, expect: Mapping[str, str] | None) -> Privilege:
+        """The privilege with exactly this title (a part of it could be another one), and with what the player saw:
+        checked once its row is on screen, as a hidden one may show the texts of a template. Raises _Fail."""
+        found = [p for p in listed if fold(p.title) == fold(title)]
+        if len(found) != 1:
+            have = ", ".join(p.title for p in listed) or "nic"
+            raise _moved_on(f"na liście nie ma już przywileju „{title}”", f"listed: {have}") if expect is not None else \
+                _Fail(f"Nie ma przywileju „{title}” na liście tego stanu. Dostępne: {have}.", "no such title")
+        for key in PRIVILEGE_SHOWN if expect is not None and found[0].visible else ():
+            if not _same_shown(key, (expect or {})[key], getattr(found[0], key)):
+                raise _moved_on(f"przywilej „{found[0].title}” ma teraz inne skutki", f"{key} {getattr(found[0], key)!r}")
+        return found[0]
+
+    @staticmethod
+    def _check_grant(title: str, desc: str, privilege: str, listed: list[str], estate: str) -> None:
+        """The dialog grants this privilege to this estate. Only its first question counts: the effects below
+        it name other estates too."""
+        asked = fold(desc).split("?")[0]
+        if (fold(title) != GRANT_TITLE or not says(asked, privilege, listed)
+                or not says(asked.replace(fold(privilege), " "), estate)):
+            raise _Fail(f"Gra pyta o coś innego niż przywilej „{privilege}” dla stanu {_estate_pl(estate)}.",
+                        f"DefaultConfirm {title!r}: {desc!r}")
+
+    async def privilege_grant(self, estate_name: str, privilege: str, keep_open: bool = False,
+                              expect: Mapping[str, str] | None = None) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             facts: list[str] = []
             try:
                 _, (estates, crown_before, _) = await self.p._on_tab(run, "estates", lambda: self._read_estates(run))
                 estate = self._match_estate(estates, estate_name)
+                if expect is not None and fold(estate.name) != fold(estate_name):
+                    raise _moved_on(f"nie widzę już stanu {estate_name}", f"estates: {[e.name for e in estates]}")
                 await self._open_privileges(run, estate, estates)
                 listed = await self._read_privileges(run)
-                chosen = _pick_by_name(listed, privilege, lambda p: p.title, f"przywileje stanu {estate.name}")
+                chosen = self._match_privilege(listed, privilege, expect)
                 shown: list[int] = []
 
                 async def read() -> list[Privilege]:
@@ -1461,21 +1671,22 @@ class CountrySetup:
                     shown[:] = [p.index for p in rows if p.visible]
                     return rows
 
+                # by title, never by its number: the list may be in another order than a read ago
                 pick = await self._reveal(run, PRIV_LIST, read,
-                                          lambda items: next((p for p in items if p.index == chosen.index), None))
+                                          lambda items: self._match_privilege(items, chosen.title, expect))
                 if pick is None or not pick.button:
                     raise _Fail(f"Nie znalazłem przycisku przywileju „{chosen.title}”.", "no privilege_button")
                 if not pick.enabled:
-                    tip = await run.tooltip_at(pick.point)
-                    raise _Fail(f"Gra nie pozwala nadać przywileju „{pick.title}”" + (f": {tip}" if tip else "."),
-                                "privilege_button disabled")
+                    raise _not_allowed(f"Gra nie pozwala nadać przywileju „{pick.title}”",
+                                       await run.tooltip_at(pick.point), facts, "privilege_button disabled")
                 facts.append(f"Przywilej: {pick.line(True)}")
+                run.picks(CONFIRM)
                 await self._click_row(run, pick.button, pick.index, shown, f"przywilej {pick.title}")
-                await run.wait(WAIT_OPEN)
-                if not await run.await_shown(CONFIRM):
-                    raise _Fail("Po wyborze przywileju nie pojawiło się okno potwierdzenia.", "DefaultConfirm not shown")
-                dialog = await run.tree(CONFIRM, depth=4, every=True)
-                desc = _any_text(_named(dialog, "description"))
+                title, desc = await self._question(run, CONFIRM, "Po wyborze przywileju nie pojawiło się okno potwierdzenia.")
+                self._check_grant(title, desc, chosen.title, [p.title for p in listed], estate.name)
+                cost = re.search(r"cost you\D{0,8}(\d+)", fold(desc))
+                if expect is not None and cost and int(cost.group(1)):
+                    raise _moved_on(f"za ten przywilej gra chce punktów administracyjnych: {cost.group(1)}", f"{desc!r}")
                 await run.confirm(CONFIRM, "Ok w oknie przywileju",
                                   "Okno potwierdzenia przywileju nie zamknęło się po kliknięciu Ok.", expect=desc)
                 if await self._drawn(run, PRIV_WINDOW):
@@ -1487,6 +1698,7 @@ class CountrySetup:
                     estates_after, crown_after, _ = await self._read_estates(run)
                     after_estate = next((e for e in estates_after if e.index == estate.index), estate)
                     if (after_estate.privileges, after_estate.loyalty) != (estate.privileges, estate.loyalty):
+                        run.took()
                         break
                     if attempt + 1 < POLL_TRIES:
                         await run.wait(WAIT_OPEN)
@@ -1505,54 +1717,76 @@ class CountrySetup:
             who = ESTATES_PL.get(_norm(estate.name), estate.name)
             return _outcome(lines, f"Nadałem przywilej „{pick.title}” stanowi: {who}")
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
 
-    async def crown_land(self, action: str, keep_open: bool = False) -> ToolOutcome:
+    @staticmethod
+    def _check_crown(title: str, desc: str, action: str) -> None:
+        """The dialog's title names this action. An unknown title or an empty text is cancelled."""
+        asked = _crown_action_of(title)
+        if asked != action or not fold(desc):
+            what = f"inną akcję ({CROWN_PL[asked]})" if asked and asked != action else "coś innego"
+            raise _Fail(f"Gra pyta o {what} niż {CROWN_PL[action]}.",
+                        f"DefaultConfirm {title!r}: {desc!r}")
+
+    async def _crown_moved(self, run: _Run, before: str | None) -> tuple[list[Estate], str | None]:
+        """The estates and the crown land share once it is not ``before`` any more. Raises _Fail."""
+        for attempt in range(POLL_TRIES):
+            estates, crown, _ = await self._read_estates(run)
+            if crown is not None and before is not None and crown != before:
+                run.took()
+                return estates, crown
+            if attempt + 1 < POLL_TRIES:
+                await run.wait(WAIT_OPEN)
+        raise _Fail("Potwierdziłem, ale nie widzę zmiany ziem korony.", f"crown land {before!r} -> {crown!r}")
+
+    async def crown_land(self, action: str, keep_open: bool = False,
+                         expect: Mapping[str, str] | None = None) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             facts: list[str] = []
             try:
                 gold_before = parse_number(await run.text("topbar/text_gold"))
                 events_before = {str(e.get("title") or e.get("id")) for e in await self._events(run)}
                 _, (estates, crown_before, actions) = await self.p._on_tab(run, "estates", lambda: self._read_estates(run))
+                share, shown_share = parse_number(crown_before), parse_number((expect or {}).get("crown"))
+                if shown_share is not None and (share is None or abs(share - shown_share) > 1):
+                    raise _moved_on(f"ziemie korony to teraz {crown_before or '?'}, a nie {fmt(shown_share)}%")
+                known = (expect or {}).get("rebels")
+                if known is not None and (new := [e for e in estates_at_risk(estates) if e not in known.split("; ")]):
+                    raise _moved_on(f"po zajęciu ziemi może się teraz zbuntować także: {', '.join(new)}")
                 act = next((a for a in actions if a.key == action), None)
                 if act is None:
                     raise _Fail(f"Nie widzę akcji ziem korony: {CROWN_PL[action]}.",
                                 f"actions: {[a.key for a in actions]}")
                 if not act.enabled:
-                    tip = await run.tooltip_at(act.point)
-                    raise _Fail(f"Gra nie pozwala teraz na: {CROWN_PL[action]}" + (f" ({tip})." if tip else "."),
-                                "interaction_button disabled")
+                    raise _not_allowed(f"Gra nie pozwala teraz na: {CROWN_PL[action]}",
+                                       await run.tooltip_at(act.point), facts, "interaction_button disabled")
                 shown = [a.index for a in actions if a.visible]
+                run.picks(CONFIRM)
                 await self._click_row(run, act.path, act.index, shown, CROWN_PL[action],
                                       segment="crown_land_interaction_item")
-                await run.wait(WAIT_OPEN)
-                if not await run.await_shown(CONFIRM):
-                    raise _Fail(f"Po kliknięciu „{CROWN_PL[action]}” nie pojawiło się okno potwierdzenia.",
-                                "DefaultConfirm not shown")
-                dialog = await run.tree(CONFIRM, depth=4, every=True)
-                title = _any_text(_named(dialog, "title"))
-                other = _other_crown_action(title, action)
-                if other:
-                    # the failure path cancels the dialog (DefaultConfirm DeclineButton = Cancel)
-                    raise _Fail(f"Gra pyta o inną akcję ({CROWN_PL[other]}) niż {CROWN_PL[action]}, więc ją anulowałem.",
-                                f"DefaultConfirm title {title!r}")
-                desc = str((_named(dialog, "description") or {}).get("text") or "")
+                title, desc = await self._question(
+                    run, CONFIRM, f"Po kliknięciu „{CROWN_PL[action]}” nie pojawiło się okno potwierdzenia.")
+                self._check_crown(title, desc, action)
                 facts.append(f"Okno gry „{title}”: {_one_line(desc, 600)}")
-                await run.confirm(CONFIRM, "Ok", "Okno potwierdzenia nie zamknęło się po kliknięciu Ok.",
-                                  expect=_any_text(_named(dialog, "description")))
+                await run.confirm(CONFIRM, "Ok", "Okno potwierdzenia nie zamknęło się po kliknięciu Ok.", expect=desc)
                 await run.wait(WAIT_OPEN)
                 events: list[dict[str, Any]] = []
                 for attempt in range(POLL_TRIES if action == "summon_diet" else 1):
-                    events = await self._events(run)
+                    events = await self.p._extra(self._events(run)) or []
                     if action != "summon_diet" or any(str(e.get("title") or e.get("id")) not in events_before for e in events):
                         break
                     await run.wait(WAIT_OPEN)
-                gold_after = parse_number(await run.text("topbar/text_gold"))
-                estates_after, crown_after, _ = await self._read_estates(run)
+                new_events = [e for e in events if str(e.get("title") or e.get("id")) not in events_before]
+                gold_after = await self.p._extra(self.p._gold(run))
+                if action == "summon_diet":
+                    if new_events:
+                        run.took()
+                    estates_after, crown_after = (await self.p._extra(self._read_estates(run)) or (estates, crown_before))[:2]
+                else:
+                    estates_after, crown_after = await self._crown_moved(run, crown_before)
             except _Fail as f:
                 await self._close(run)
                 return _failure(f.message_pl, f.detail, run, facts)
-            new_events = [e for e in events if str(e.get("title") or e.get("id")) not in events_before]
             if new_events:  # measured: an event window covers the estates view's close button; slow path
                 remaining = await self._close(run)
             else:
@@ -1564,22 +1798,25 @@ class CountrySetup:
                 lines.append(f"Skarbiec: {gold_before:g} → {gold_after:g} dukatów.")
             lines += facts
             if new_events:
-                lines.append("Otworzyły się wydarzenia (opcji NIE wybrałem; wybór należy do Ciebie, np. "
-                             "tongs_event_choose z event_title i option):")
+                lines.append("Otworzyły się wydarzenia (opcji NIE wybrałem; wybiera ją gracz):")
                 lines += [f"- {self._event_line(e)}" for e in new_events]
             elif action == "summon_diet":
-                lines.append("Nie widzę nowego wydarzenia sejmiku; sprawdź tongs_event_list.")
+                lines.append("Nie widzę nowego wydarzenia sejmiku; sprawdź otwarte wydarzenia.")
             lines.append(self._closed_or_kept(remaining, "Widok stanów", keep))
             summary = CROWN_DONE_PL[action]
+            if action == "summon_diet":
+                summary += ": wybierz teraz propozycję w oknie wydarzenia" if new_events else \
+                    ", ale nie widzę okna z propozycjami. Sprawdź w grze"
             if action == "sell_titles" and gold_before is not None and gold_after is not None and gold_after > gold_before:
-                summary += f" (+{round(gold_after - gold_before)} dukatów)"
+                summary += f" (+{ducats(round(gold_after - gold_before))})"
             return _outcome(lines, summary)
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
 
     # ================================================================ budget
 
-    async def budget_set(self, key: str, percent: int, keep_open: bool = False) -> ToolOutcome:
+    async def budget_set(self, key: str, percent: int, keep_open: bool = False,
+                         expect: Mapping[str, str] | None = None) -> ToolOutcome:
         name_pl = SLIDER_PL[key]
 
         async def body(run: _Run) -> ToolOutcome:
@@ -1591,12 +1828,15 @@ class CountrySetup:
                     have = ", ".join(s.label for s in sliders) or "brak"
                     raise _Fail(f"Nie widzę suwaka: {name_pl}.", f"sliders: {have}")
                 before = slider.percent
+                if expect is not None and abs(before - float(expect["before"])) > 1:
+                    raise _moved_on(f"{name_pl} stoi teraz na {before:.0f}%, a nie na {expect['before']}%")
                 after = before
                 aim = float(percent)
                 clicks = 0
+                turned = False  # the knob has moved: until then the start is not taken for the goal
                 # 0% and 100% exactly (the ends are reachable); elsewhere within the tolerance
                 close_enough = 1.0 if percent in (0, 100) else SLIDER_TOLERANCE
-                while abs(after - percent) > (1.0 if clicks == 0 else close_enough):
+                while abs(after - percent) > (close_enough if turned else 1.0):
                     if clicks >= SLIDER_CLICKS:
                         raise _Fail(f"Suwak „{name_pl}” stoi na {after:.0f}%, a miał na {percent}%.",
                                     f"knob {after:.1f}% after {clicks} clicks")
@@ -1608,6 +1848,7 @@ class CountrySetup:
                             raise _Fail(f"Coś zasłania suwak „{name_pl}”, więc nie kliknąłem.",
                                         f"cursor widget {widget or None!r} at ({x},{y})")
                         clicked = await run.call("tongs_click_point", {"x": x, "y": y, "button": "left"})
+                    run.sent(clicked)
                     if clicked.get("ok") is not True:
                         raise _Fail(f"Gra odmówiła kliknięcia w suwak „{name_pl}”.", str(clicked.get("error")))
                     clicks += 1
@@ -1616,10 +1857,13 @@ class CountrySetup:
                     if again is None:
                         raise _Fail(f"Suwak „{name_pl}” zniknął po kliknięciu.", "slider gone")
                     moved = abs(again.knob[0] - slider.knob[0]) >= 1
+                    turned = turned or moved
                     slider, after = again, again.percent
                     if moved and percent not in (0, 100):
                         aim = max(0.0, min(100.0, aim + (percent - after)))  # correct the aim
                     # a click that did not move the knob is simply repeated (measured: some do not take)
+                if clicks:
+                    run.took()
             except _Fail as f:
                 await self._close(run)
                 return _failure(f.message_pl, f.detail, run, facts)
@@ -1634,7 +1878,7 @@ class CountrySetup:
             lines.append(self._closed_or_kept(remaining, "Widok gospodarki", keep_open))
             return _outcome(lines, summary)
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
 
     # ================================================================ generals
 
@@ -1652,7 +1896,18 @@ class CountrySetup:
                 out.append(LeaderEntry(_index(row), name, str(button["path"]), _visible(row), _enabled(button)))
         return out
 
-    async def general_recruit(self, assign_to: str | None) -> ToolOutcome:
+    def _check_general(self, title: str, desc: str, shown: float) -> float:
+        """The dialog recruits a general, for a price the game names and the player saw. Returns the price."""
+        price = _mil_price(desc)
+        if fold(title) != LEADER_TITLE or price is None or says(desc, "conquistador"):
+            raise _Fail("Gra pyta o coś innego niż nowy generał.",
+                        f"ConfirmAndNameLeaderDialog {title!r}: {desc!r}")
+        if price > shown + PRICE_SLACK:
+            self.p.general_cost = price
+            raise _moved_on(f"generał kosztuje teraz {mil_points(price)}, a nie {fmt(shown)}", f"{desc!r}")
+        return price
+
+    async def general_recruit(self, assign_to: str | None, expect: Mapping[str, str] | None = None) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             facts: list[str] = []
             assigned = ""
@@ -1661,23 +1916,32 @@ class CountrySetup:
                 await self._open_tab(run, "military")
                 before = await self._leader_names(run)
                 label_before = await run.text(ARMY_LABEL) or ""
+                limit = parse_ratio(label_before)
+                if limit is None:
+                    raise _Fail("Nie widzę, ilu generałów możesz mieć, więc nie werbuję.", f"army_label {label_before!r}")
+                if expect is not None and str(limit[0]) != expect["generals"]:
+                    raise _moved_on(f"liczba Twoich generałów to teraz {limit[0]}, a nie {expect['generals']}")
+                if limit[0] >= limit[1]:
+                    raise _Fail(f"Limit generałów jest pełny ({limit[0]} z {limit[1]}), więc nie werbuję następnego.",
+                                f"army_label {label_before!r}")
                 buttons = await run.find_all(RECRUIT_GENERAL, limit=2)
                 if not buttons:
                     raise _Fail("Nie widzę przycisku rekrutacji generała.", "button_recruit_general missing")
                 if not _enabled(buttons[0]):
-                    if mil_before is not None and mil_before < 50:
-                        reason = f"masz {mil_before:g} punktów MIL, a generał kosztuje 50"
-                    else:
-                        reason = await run.tooltip_at(_point(buttons[0])) or "gra nie podała powodu"
-                    raise _Fail(f"Nie mogę zatrudnić generała: {reason}.", "button_recruit_general disabled")
+                    tip = await run.tooltip_at(_point(buttons[0]))
+                    price = _mil_price(tip) or self.p.general_cost
+                    if mil_before is None or mil_before >= price:
+                        raise _not_allowed("Gra nie pozwala teraz zwerbować generała", tip, facts,
+                                           "button_recruit_general disabled")
+                    raise _Fail(f"Nie mogę zwerbować generała: masz {mil_points(mil_before)}, a generał kosztuje "
+                                f"{fmt(price)}.", "button_recruit_general disabled")
+                run.picks(LEADER_DIALOG)
                 await run.click(RECRUIT_GENERAL, "rekrutacja generała")
-                await run.wait(WAIT_OPEN)
-                if not await run.await_shown(LEADER_DIALOG):
-                    raise _Fail("Po kliknięciu rekrutacji nie pojawiło się okno nowego generała.",
-                                "ConfirmAndNameLeaderDialog not shown")
-                dialog = await run.tree(LEADER_DIALOG, depth=4, every=True)
-                desc = _any_text(_named(dialog, "description"))
-                facts.append(f"Okno gry: {_any_text(_named(dialog, 'title'))}: {desc}")
+                title, desc = await self._question(run, LEADER_DIALOG,
+                                                   "Po kliknięciu rekrutacji nie pojawiło się okno nowego generała.")
+                shown = parse_number(expect["price"]) if expect is not None else None
+                self._check_general(title, desc, shown if shown is not None else float("inf"))
+                facts.append(f"Okno gry: {title}: {_one_line(desc)}")
                 await run.confirm(LEADER_DIALOG, "Ok w oknie nowego generała",
                                   "Okno nowego generała nie zamknęło się po kliknięciu Ok.", expect=desc)
                 new: list[str] = []
@@ -1685,14 +1949,16 @@ class CountrySetup:
                     after = await self._leader_names(run)
                     new = [n for n in after if n not in before]
                     if new:
+                        run.took()
                         break
                     if attempt + 1 < POLL_TRIES:
                         await run.wait(WAIT_OPEN)
-                mil_after = await self._mil(run)
-                label_after = await run.text(ARMY_LABEL) or ""
+                mil_after = await self.p._extra(self._mil(run))
+                label_after = await self.p._extra(run.text(ARMY_LABEL)) or ""
                 if not new and not (mil_before is not None and mil_after is not None and mil_after < mil_before):
-                    raise _Fail("Potwierdziłem rekrutację, ale nie widzę nowego generała ani wydanych punktów MIL.",
+                    raise _Fail("Potwierdziłem rekrutację, ale nie widzę nowego generała ani wydanych punktów wojskowych.",
                                 "no new leader")
+                run.took()
                 general = new[0] if new else ""
                 facts.append(f"Punkty MIL: {fmt(mil_before)} → {fmt(mil_after)}; generałowie: {label_before or '?'} → "
                              f"{label_after or '?'}.")
@@ -1713,7 +1979,7 @@ class CountrySetup:
             summary = f"Zatrudniłem generała: {who}" + (f", dowodzi: {assigned}" if assigned else "")
             return _outcome(lines, summary)
 
-        return await self.p._guarded(CAP_SETUP, body)
+        return await self.p._guarded(CAP_SETUP, body, acts=True)
 
     async def _assign(self, run: _Run, general: str, army: str, facts: list[str]) -> str:
         """Selects the army and gives it the general; checks tongs_units. Returns the army's name."""
@@ -1741,12 +2007,14 @@ class CountrySetup:
         if pick is None or not pick.button:
             raise _Fail(f"Na liście dowódców nie ma generała {general}.", "leader not in leader_selection_panel")
         await self._click_row(run, pick.button, pick.index, shown, f"generał {general}")
+        run.agreed = True
         await run.wait(WAIT_OPEN)
         for attempt in range(POLL_TRIES):
             now = next((u for u in await self.p._units(run) if str(u.get("id")) == str(unit.get("id"))), None)
             leader = now.get("leader") if now is not None else None
             # a new commander: an army that had one before must show another one now
             if leader not in (None, "", 0) and str(leader) != str(leader_before):
+                run.took()
                 facts.append(f"Armię {name} zaznaczyłem przez: {how}; tongs_units podaje dowódcę (id {leader}).")
                 return name
             if attempt + 1 < POLL_TRIES:
@@ -1765,7 +2033,5 @@ class CountrySetup:
             if await self._drawn(run, MULTI_UNIT):
                 await run.click(UNIT_DESELECT, "odznacz jednostki", soft=True, retry=False)
                 await run.wait(WAIT_SHORT)
-        except _RegistryBroken:
-            raise
         except _Fail as f:
             run.trace.append(f"leave units: {f.detail or f.message_pl}")

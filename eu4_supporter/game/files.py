@@ -10,6 +10,9 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -28,6 +31,12 @@ MAX_READ_LINES = 400
 DEFAULT_READ_LINES = 200
 MAX_QUERY_CHARS = 200
 EVENT_BLOCK_CHARS = 8000
+READ_THREADS = 16
+"""Files read at once. Windows checks every file on its first read (about 9 ms each, measured 2026-12-27):
+one by one the first search of the game's files took 70 s, sixteen at a time is ten times faster."""
+READ_BATCH = 256
+SEARCH_SECONDS = 15.0       # the player waits: stop there and say what was not searched
+HISTORY = "history/"
 
 SEARCH_TOOL = "game_files_search"
 READ_TOOL = "game_file_read"
@@ -45,7 +54,8 @@ SEARCH_SPEC = ToolSpec(
     description=(
         "Search the text files of the installed EU4 game (the game's own data, not the running "
         "campaign): common/ (buildings, ideas, governments, modifiers, static_modifiers, defines, "
-        "estates, policies, ...), events/, decisions/, missions/, history/ (countries, provinces), "
+        "estates, policies, ...), events/, decisions/, missions/, history/ (countries, provinces; only with "
+        "path_prefix \"history\"), "
         "localisation/ (English only unless path_prefix names another language file), map/ and "
         "interface/. Use it to find exact costs, modifiers, triggers, conditions and effects instead "
         "of guessing, and to map ids to names: English localisation lines look like "
@@ -265,21 +275,17 @@ class GameFiles:
         matches = _matcher(query, regex)
         lines: list[str] = []
         scanned = files_seen = 0
-        more = budget_hit = False
-        for rel in self.files():
-            if not self._wanted(rel, prefix):
-                continue
-            full = self.game_dir / rel
-            try:
-                size = full.stat().st_size
-                if size > MAX_FILE_BYTES:
-                    continue
-                if scanned + size > MAX_SCAN_BYTES:
-                    budget_hit = True
-                    break
-                text = decode(full.read_bytes())
-            except OSError:
-                continue
+        more = budget_hit = late = False
+        started = time.monotonic()
+        # 5000 province and country files: only noise unless someone asks for them
+        wanted = [rel for rel in self.files() if self._wanted(rel, prefix) and (prefix or not rel.startswith(HISTORY))]
+        for rel, text, size in self._texts(wanted):
+            if time.monotonic() - started > SEARCH_SECONDS:
+                late = True
+                break
+            if scanned + size > MAX_SCAN_BYTES:
+                budget_hit = True
+                break
             scanned += size
             files_seen += 1
             if not matches(text):
@@ -297,12 +303,31 @@ class GameFiles:
             note = f"No matches for {query!r} under {where} ({files_seen} files scanned)."
             if files_seen == 0:
                 note += " No text files match that path_prefix."
+            elif not prefix:
+                note += " history/ is not searched without path_prefix \"history\"."
             lines.append(note)
         if more:
             lines.append(f"[showing the first {limit} matches; narrow path_prefix or the query for the rest]")
         if budget_hit:
             lines.append(f"[stopped after {scanned // (1024 * 1024)} MB read; narrow path_prefix]")
+        if late:
+            lines.append(f"[stopped after {SEARCH_SECONDS:.0f} s; narrow path_prefix]")
         return "\n".join(lines)
+
+    def _texts(self, wanted: list[str]) -> Iterator[tuple[str, str, int]]:
+        """(path, text, bytes) of the files, in order, read several at a time; unreadable and too big ones
+        are left out."""
+        def load(rel: str) -> tuple[str, str, int] | None:
+            full = self.game_dir / rel
+            try:
+                size = full.stat().st_size
+                return None if size > MAX_FILE_BYTES else (rel, decode(full.read_bytes()), size)
+            except OSError:
+                return None
+
+        with ThreadPoolExecutor(READ_THREADS, thread_name_prefix="game-files") as pool:
+            for at in range(0, len(wanted), READ_BATCH):
+                yield from (found for found in pool.map(load, wanted[at:at + READ_BATCH]) if found is not None)
 
     def read(self, path: str, start_line: int = 1, max_lines: int = DEFAULT_READ_LINES) -> str:
         rel, full = self.resolve(path)
@@ -355,17 +380,16 @@ class GameFiles:
         if self._events is not None:
             return self._events
         index: dict[str, _EventLocation] = {}
-        for rel in self.files():
-            if not rel.lower().startswith("events/") or not rel.lower().endswith(".txt"):
-                continue
-            try:
-                text = decode((self.game_dir / rel).read_bytes())
-            except OSError:
-                continue
+        wanted = [rel for rel in self.files() if rel.lower().startswith("events/") and rel.lower().endswith(".txt")]
+        for rel, text, _size in self._texts(wanted):
             for event_id, location in index_event_blocks(rel, text).items():
                 index.setdefault(event_id, location)
         self._events = index
         return index
+
+    def warm_up(self) -> None:
+        """Index the events ahead of time, so the first question about one does not wait for it."""
+        self._event_index()
 
     def _extract(self, location: _EventLocation) -> str | None:
         try:

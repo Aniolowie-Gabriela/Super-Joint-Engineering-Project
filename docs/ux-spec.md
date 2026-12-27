@@ -3,20 +3,30 @@
 Źródła: `docs/ux-spec.raw.md` (wersja „Luna”), decyzje właściciela z 10.12.2026 i zasady prosty-ux
 (persona Pan Zbyszek). Gdy ten plik i `ux-spec.raw.md` się różnią, obowiązuje ten plik.
 
-**Jedno zdanie.** Gracz klika złoty „Zapytaj Supportera” (albo Ctrl+Shift+A), pisze pytanie albo klika
-szybką akcję, wraca do gry, a Supporter w tym czasie sam działa w jego kraju, pokazuje na żywo, co robi,
+> **Zmiana z 27.12.2026 (decyzja właściciela): mówienie jest głównym sposobem pytania, a pasek jest mały
+> i przesuwalny.** Opisują to p. 2a i stan 4a; gdzie reszta pliku mówi co innego (szerokość paska w spoczynku,
+> „Zapytaj Supportera”, klik w pieczęć), obowiązują one.
+
+> **Zmiana z 27.12.2026, wieczór (zgłoszenie z gry: „za dużo przebijania się przez ustawienia, pasek znikał pod
+> grą, okno było za duże i nie dało się go szybko zminimalizować”).** „Zwiń” zawsze pod ręką (p. 2a), odpowiedź
+> czytelna bez otwierania rozmowy (stan 8), krótkie Ustawienia (stan 14), pasek nad grą (p. 1) i karta zgody przed
+> każdą zmianą w grze (stan 8a). Te opisy są najnowsze.
+
+**Jedno zdanie.** Gracz klika złoty „Zapytaj” i mówi (albo pisze pytanie, albo klika
+szybką akcję), wraca do gry, a Supporter w tym czasie sam działa w jego kraju, pokazuje na żywo, co robi,
 i odpowiada krótko, ze źródłami. Gracz nigdy na niego nie czeka.
 
 **Gwiazda polarna.** Supporter ustawia cały kraj w ~60 s, a gracz w tym czasie gra (często w co-opie
 z kolegą) i dalej rozmawia. Z tego wynikają twarde reguły:
 1. Pole pytania nigdy nie jest zablokowane. Pytanie zadane w trakcie pracy trafia do kolejki (stan 6).
-2. Supporter nie zabiera fokusu grze (p. 6) i nie pyta o zgodę: w v1 działa bez potwierdzeń.
+2. Supporter nie zabiera fokusu grze (p. 6). Czyta grę i otwiera jej okna sam, ale każdą zmianę w grze najpierw
+   pokazuje i czeka na zgodę gracza (stan 8a).
 3. Główny przycisk ma jedno znaczenie: „Zapytaj Supportera”. Zatrzymanie to osobny przycisk
    **i skrót Ctrl+Shift+X** — zatrzymać musi się dać także wtedy, gdy mysz jest zablokowana albo zajęta grą.
 4. Każde miejsce do kliknięcia ma pole trafienia **co najmniej 28 px wysokości i 44 px szerokości**
    (linki 13–14 px dostają padding; tekst może być mniejszy niż pole trafienia). Gracz klika zmęczony,
    jedną ręką na mapie — mały link to chybiony klik w grę.
-5. Każde okno, które Supporter pokazuje sam, da się schować jednym kliknięciem albo Esc. Nic nie wisi nad
+5. Z każdego stanu jeden klik w „Zwiń” zostawia sam mały pasek (karta klucza ma „Później”). Nic nie wisi nad
    grą bez wyjścia.
 
 Nazwy robocze dla programistów (nie pojawiają się na ekranie): **Wstęga** = pasek główny + linia zmian;
@@ -39,8 +49,8 @@ prawego dolnego rogu pasa. (Raw miał 320 px; „Zapytaj Supportera” i „wybi
 | x wszystkich okien | R−344−S … R−344 | 1236–1576 | 1236–1576 |
 | Pasek główny, 52 px | B−148 … B−96 | y 932–984 | y 1052–1104 |
 | Linia zmian, 32 px | B−180 … B−148 | y 900–932 | y 1020–1052 |
-| Zwój, dół | B−188 (stały, także gdy linia zmian zwinięta) | y ≤ 892 | y ≤ 1012 |
-| Zwój, wysokość | treść, maks. min(560, B−188−(T+80)) | y 332–892 | y 452–1012 |
+| Zwój, dół | B−188, a z kartą zgody w pasku o jej wysokość wyżej | y ≤ 892 | y ≤ 1012 |
+| Zwój, wysokość | treść, maks. 360 (dłuższa się przewija); z kartą zgody mniej, ale min. 160 | y 532–892 | y 652–1012 |
 | Karta naprawy (zwój zamknięty) | S×72 nad linią zmian | y 820–892 | y 940–1012 |
 | Karta klucza | S×224, dół na B−96 | y 760–984 | y 880–1104 |
 
@@ -51,15 +61,23 @@ prawego dolnego rogu pasa. (Raw miał 320 px; „Zapytaj Supportera” i „wybi
   przejść na `…`). Okien gry węższych niż 1264 px nie obsługujemy.
 - Gry nie ma: wstęga stoi w prawym dolnym rogu obszaru roboczego głównego monitora, 16 px od krawędzi,
   jako zwykłe okno (nie zawsze na wierzchu).
+- Pasek przeciągnięty na górę ekranu: rozmowa stoi pod nim. Nad paskiem staje, gdy ma tam 440 px (rozmowa razem
+  z największą kartą zgody) albo więcej miejsca niż pod nim.
 
-**Okna.** Każda powierzchnia (pasek główny, linia zmian, zwój, karta naprawy, karta klucza) to osobne okno:
+**Okna.** Wstęga (pasek główny z linią i rzędami nad nią), zwój, karta naprawy i karta klucza to osobne okna:
 `Qt.Tool | FramelessWindowHint | WindowStaysOnTopHint | WindowDoesNotAcceptFocus`, `WA_TranslucentBackground`,
 `WA_ShowWithoutActivating`, natywnie `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` (brak przycisku na pasku zadań).
-Okno ma rozmiar treści, więc myszka poza oknami trafia do gry. Zwój zmienia wysokość skokowo z zakotwiczonym
-dołem; animujemy tylko krycie.
+Flagi są stałe: ich zmiana w Qt zakłada okno od nowa i gubi jego miejsce nad grą. Okno ma rozmiar treści, więc
+myszka poza oknami trafia do gry. Zwój zmienia wysokość skokowo z zakotwiczonym dołem; animujemy tylko krycie.
 
-**Widoczność.** Okna są widoczne tylko, gdy na pierwszym planie jest EU4 albo Supporter
-(`EVENT_SYSTEM_FOREGROUND`). Minimalizacja EU4 chowa wszystko. Ikona w zasobniku jest zawsze.
+**Nigdy pod grą.** Co 500 ms i przy każdym pokazaniu sprawdzamy kolejność okien. Gdy gra leży nad nami, podnosimy
+nasze okna bez zabierania fokusu i zapisujemy w logu „Pasek nie leżał nad grą, poprawiam kolejność okien”. Dobrej
+kolejności nie ruszamy. Gra zminimalizowana albo wczytywana nie ma wymiarów, więc zostają ostatnie znane.
+
+**Widoczność.** Okna chowa tylko program na monitorze gry albo zminimalizowanie gry. Klik w coś na drugim monitorze
+niczego nie chowa (skróty klawiszowe i tak są wtedy wolne dla tamtego programu). Moment, w którym Windows nie podaje
+żadnego okna na wierzchu, nic nie zmienia. Ikona w zasobniku jest zawsze, a „Pokaż Supportera” przywraca pasek
+razem z grą, gdy zasłania ją inny program.
 
 **Pełny ekran = Supporter niewidoczny.** Okna nakładki nie pokażą się nad grą w trybie pełnoekranowym
 (exclusive fullscreen). To najgorszy możliwy błąd dla Zbyszka: program „nie działa” i nic nie mówi. Przy starcie
@@ -67,6 +85,29 @@ UI czyta (tylko odczyt) `Dokumenty/Paradox Interactive/Europa Universalis IV/set
 i `borderless=no`, pokazuje raz na sesję powiadomienie z zasobnika (`QSystemTrayIcon.showMessage`, widać je
 nad grą): „Nie widzisz Supportera? W EU4 ustaw: Ustawienia → Grafika → Okno bez ramki.” Brak pliku albo
 inne klucze → nic. **Do sprawdzenia pierwszego dnia:** nazwy kluczy w `settings.txt` EU4 1.37.5.
+
+## 2a. Mały pasek (obowiązuje od 27.12.2026)
+
+- **W spoczynku** widać tylko pasek 184×52: pieczęć „S” i złoty „Zapytaj” (z kluczem OpenAI: mikrofon i podpis
+  „głosem · F8”; bez niego podpis „Ctrl+Shift+A”). Linia zmian pojawia się nad nim, gdy jest co powiedzieć,
+  i znika po 8 s (odpowiedź i błąd po 30 s, wtedy na pieczęci zostaje złota kropka). Gdy mysz stoi na pasku, linia
+  czeka. Rozwinięty pasek ma 340 px i rośnie w stronę środka ekranu, więc przycisk nie ucieka spod kursora. Pod
+  otwartą rozmową pasek ma jej szerokość.
+- **„Zwiń”** (60×40, obrys) stoi w rozwiniętym pasku zawsze, po stronie przeciwnej niż złoty przycisk, żeby drugi
+  klik w mikrofon nigdy go nie trafił. Jeden klik z każdego stanu zostawia sam pasek 184×52. Praca, głos, słuchanie
+  i czekająca zgoda trwają dalej. To samo robią: Esc w polu, Alt+F4 na rozmowie i karcie naprawy, link „Zwiń” na
+  karcie naprawy i Ctrl+Shift+A bez głosu przy otwartej rozmowie.
+- **Zwinięty pasek sam się nie rozwija**: odpowiedź i błąd dają złotą kropkę na pieczęci (głos i tak czyta), postęp
+  i stan gry nie dają nic. Rozwija go gracz (mikrofon, F8, pieczęć) i jeden wyjątek: nowa karta zgody, bo zadaje
+  pytanie i wstrzymuje kolejkę. Po uruchomieniu Supporter jest rozwinięty; zwinięcia nie zapisujemy.
+- **Przesuwanie:** pasek złapany w dowolnym miejscu (także za przycisk) albo rozmowa złapana za nagłówek idą za
+  myszą, na drugi monitor też. Wszystkie widoczne okna jadą sztywno razem, a strona, po której stoi rozmowa,
+  ustala się po puszczeniu. Trzy kropki przy pieczęci mówią, że da się złapać. Ruch poniżej 8 px to nadal klik.
+  Miejsce pamięta `ui.json` (`bar`: monitor i ułamek wolnego miejsca, więc działa przy każdej rozdzielczości).
+- **Pieczęć** otwiera rozmowę z polem do pisania, drugi klik zwija. Gdy zwinięta czeka karta zgody, pierwszy klik
+  pokazuje ją. Złota kropka = coś czeka: odpowiedź, błąd albo zgoda.
+- **Złoty „Zapytaj”** = mówienie (stan 4a). Z tekstem w otwartym polu wysyła ten tekst. Bez klucza OpenAI
+  otwiera pisanie.
 
 ## 2. Elementy stałe
 
@@ -85,13 +126,12 @@ inne klucze → nic. **Do sprawdzenia pierwszego dnia:** nazwy kluczy w `setting
 **Linia zmian (340×32):** jedna linijka 14 px, lewy margines 10 px, tekst ucinany „…” (znak „›” zostaje).
 Cała linia jest polem trafienia (32 px). W trakcie pracy z prawej przycisk **„Zatrzymaj”** 96×28
 (czerwony obrys, tekst #F6EBD9 14 px półgruby; podpowiedź „Ctrl+Shift+X”). 22 px z poprzedniej wersji to
-za mało na przycisk awaryjny. Klik w tekst linii → zwój: odpowiedź, jeśli linia mówi „Mam odpowiedź…”,
-w innym razie „Zmiany w grze”. Linki w linii („Cofnij”) mają pole trafienia na całą wysokość, min. 64 px.
+za mało na przycisk awaryjny. Klik w tekst linii → zwój: odpowiedź, jeśli linia mówi „Cała odpowiedź”,
+w innym razie rozmowa. Linki w linii („Ucisz”) mają pole trafienia na całą wysokość, min. 64 px.
 
 **Zwój (340 × treść), od góry:**
-1. Nagłówek 36 px. W rozmowie: z lewej link „Nowa rozmowa”, z prawej „Ustawienia · Schowaj ▾”.
-   W dzienniku i ustawieniach: z lewej „‹ Wróć do rozmowy”, pośrodku tytuł widoku (Georgia Bold 15 px),
-   z prawej „Schowaj ▾”.
+1. Nagłówek 36 px, za który też można przeciągnąć. W rozmowie: z lewej link „Nowa rozmowa”, z prawej „Ustawienia”.
+   W ustawieniach: z lewej „‹ Wróć do rozmowy”, z prawej tytuł widoku (Georgia Bold 15 px). Chowa „Zwiń” na pasku.
 2. Przewijana treść (tury rozmowy, p. 3, stan 8).
 3. **Pasek „Szybkie akcje”** (tylko w widoku rozmowy): przyciski z obrysem 32 px, 14 px, odstęp 6 px,
    zawijanie w tyle rzędów, ile trzeba (8 przycisków po 28 znaków nie mieści się w 2 rzędach, a ucinanie
@@ -110,25 +150,26 @@ Zasobnik to wyjście awaryjne dla zaawansowanych; **żadna czynność Zbyszka ni
 |---|---|---|---|---|
 | 1 | Pierwsze uruchomienie (brak klucza) | karta klucza (albo wstęga po „Później”) | „Otwórz stronę z kluczem” | tak |
 | 2 | Gra niegotowa (brak gry, menu, sterowanie wyłączone, Anvil blokuje, zła wersja) | wstęga + karta naprawy / linia | „Połącz ponownie” | nie |
-| 3 | Spoczynek | wstęga (linia zmian zwija się po 60 s) | „Zapytaj Supportera” | nie |
+| 3 | Spoczynek | wstęga (linia zmian zwija się po 8 s) | „Zapytaj Supportera” | nie |
 | 4 | Pisanie | wstęga + zwój | „Zapytaj Supportera” | tak (pole) |
 | 5 | Supporter działa | wstęga + zwój, jeśli otwarty | „Zapytaj Supportera” (+ mały „Zatrzymaj”) | nie |
 | 6 | Pytanie w kolejce | jak 5 | jak 5 | nie |
 | 7 | Zatrzymany | wstęga + zwój | „Zapytaj Supportera” | nie |
-| 8 | Odpowiedź (rada, zmiany, źródła, wyszukiwanie Google) | wstęga + zwój | „Zapytaj Supportera” | nie |
+| 8 | Odpowiedź (rada, zmiany, źródła, wyszukiwanie Google) | wstęga z odpowiedzią albo zwój | „Zapytaj Supportera” | nie |
+| 8a | Zgoda na zmiany w grze | wstęga z kartą zgody + zwój, jeśli otwarty | „Zrób to” | nie |
 | 9 | Wydarzenie rozstrzygnięte automatycznie | wstęga (linia + plakietka) | „Zapytaj Supportera” | nie |
 | 10 | Wydarzenie, gdy wybiera gracz | wstęga | „Zapytaj Supportera” | nie |
 | 11 | Przełączenie „Wydarzenia” | wstęga | „Zapytaj Supportera” | nie |
 | 12 | Zmiany w grze (dziennik) | wstęga + zwój | „Zapytaj Supportera” | nie |
 | 13 | Błąd pytania / połączenia / klucza | wstęga + karta naprawy albo karta w turze | jeden przycisk naprawy | nie |
-| 14 | Ustawienia (wydarzenia, mysz, klucze, szybkie akcje) | wstęga + zwój | brak (każda zmiana zapisuje się od razu) | tak (tylko pole klucza) |
-| 15 | Gra w tle (Alt+Tab) | nic (zasobnik) | — | — |
+| 14 | Ustawienia (głos, zapis rozmów, klucze, przyciski, pamięć kampanii) | wstęga + zwój | „Zapytaj Supportera” (każda zmiana zapisuje się od razu) | nie |
+| 15 | Gra zasłonięta albo zminimalizowana | nic (zasobnik) | — | — |
 
-Stan 6 z raw spec („Czeka na Twoją decyzję”) **nie istnieje**: w v1 Supporter działa bez pytania. Stan 16
-(chowanie przed dużymi oknami gry) przeniesiony do „Później”: kontrakt nie zgłasza okien gry.
+Stan 6 z raw spec („Czeka na Twoją decyzję”) to dziś karta zgody (stan 8a). Stan 16 (chowanie przed dużymi oknami
+gry) przeniesiony do „Później”: kontrakt nie zgłasza okien gry.
 
-Zasada wspólna: na ekranie zawsze jest jeden wyróżniony (złoty) przycisk. Gdy widać kartę naprawy albo kartę
-klucza, „Zapytaj Supportera” przechodzi w obrys, ale dalej działa.
+Zasada wspólna: na ekranie zawsze jest jeden wyróżniony (złoty) przycisk. Gdy widać kartę naprawy, kartę klucza albo
+kartę zgody, „Zapytaj” przechodzi w obrys, ale dalej działa.
 
 ### Stan 1. Pierwsze uruchomienie (brak klucza)
 - **Kiedy:** `StatusChanged(code="no_key")`. UI nie zgaduje sam (rdzeń uznaje też logowanie `ant auth login`).
@@ -188,23 +229,22 @@ przerabia. Pieczęć i miejsce zależą od kodu:
   sprawdza grę co 3 s, przycisk jest zapasowy.
 - Po powrocie do `ready`: linia zmian „Połączyłem się z grą.” (3 s), wstęga przeskakuje na miejsce w grze.
 - Karta `no_input` znika po pierwszym pytaniu albo po 15 s; linia zmian zostaje z tym samym tekstem.
-- Pytać można zawsze. Pod polem linijka: `no_game`/`menu` → „Gra nie działa — mogę tylko doradzać.”;
-  `no_input`/`suspended` → „Mogę tylko doradzać — gra nie pozwala mi klikać.”
-- **Każda karta naprawy ma z prawej górnej strony link „Schowaj”** (pole trafienia 64×28; Esc działa tak
-  samo, gdy Supporter ma fokus). Schowana karta zamienia się w linię zmian z tym samym tekstem i ` ›`
-  (klik → karta wraca); nie pojawia się sama ponownie dla tego samego kodu w tej sesji. Powód: co-op to gra
+- Pytać można zawsze. Pod polem linijka: `no_game`/`menu` → „Gra nie działa. Odpowiem ogólnie.”;
+  `no_input`/`suspended` → „Nie mogę sam otwierać okien. Otwórz to, o co pytasz.”
+- **Każda karta naprawy ma z prawej górnej strony link „Zwiń”** (pole trafienia 64×28; Esc działa tak samo, gdy
+  Supporter ma fokus). Zostaje sam mały pasek z kolorowym pierścieniem. Po następnym rozwinięciu tekst karty stoi
+  w linii zmian z ` ›` (klik → karta wraca); sama nie wraca dla tego samego kodu w tej sesji. Powód: co-op to gra
   wieloosobowa, więc `suspended` będzie u gracza z co-opu stanem *zwykłym*, a karta 340×72 na stałe nad mapą
   to kara za granie.
 - **UI nie zmienia ustawień Tongs ani Anvila** (decyzja właściciela) — tylko tekst instrukcji.
 
 ### Stan 3. Spoczynek
 - Wstęga: pasek główny + linia zmian.
-- Linia zmian: przy świeżej sesji „Gotowy. Napisz, co mam zrobić.”; później „Otworzyłem prowincję
-  Kraków · 2 min temu ›” (ostatni `JournalEntry.text_pl`, czas względny odświeżany co 30 s).
-- Zwija się (zanik 120 ms) po 60 s bez zmian. **Nie zwija się**, gdy pokazuje błąd, tryb doradcy,
-  niewidziane decyzje albo „Mam odpowiedź…”. Wraca przy każdej nowej zmianie i po najechaniu na pasek (+3 s).
-- Klik „Zapytaj Supportera” / Ctrl+Shift+A → stan 4. Klik w pieczęć / linię → stan 12. Przełącznik → stan 11.
-- Bez prawego kliku, dwukliku i przeciągania.
+- Linia zmian: „Gotowy. Zapytaj, co wybrać.”
+- Po 8 s bez zmian zostaje sam mały pasek (p. 2a), także przy tekście o stanie gry: pierścień pieczęci dalej mówi,
+  że coś jest nie tak. Linia zostaje, gdy Supporter słucha, zapisuje pytanie, pracuje, mówi albo czeka na zgodę.
+- Klik „Zapytaj” / Ctrl+Shift+A / F8 → stan 4a (bez głosu stan 4). Klik w pieczęć → stan 4.
+- Bez prawego kliku i dwukliku.
 
 ### Stan 4. Pisanie
 - Zwój otwiera się (krycie 0→1, 140 ms), fokus od razu w polu.
@@ -215,8 +255,25 @@ przerabia. Pieczęć i miejsce zależą od kodu:
 - Klik w szybką akcję wysyła ją od razu (2 kliknięcia od gry), dymek gracza pokazuje etykietę
   („Ustaw kraj”), a rdzeń dostaje pełne polecenie.
 - Po wysłaniu fokus natychmiast wraca do EU4; zwój zostaje otwarty bez fokusu.
-- Esc, „Schowaj ▾” albo Ctrl+Shift+A zwijają zwój i oddają fokus grze. Niewysłany tekst zostaje w polu.
+- „Zwiń”, Esc albo klik w pieczęć zostawiają sam mały pasek i oddają fokus grze. Niewysłany tekst zostaje w polu.
+- Rozmowa otwiera się na początku ostatniej odpowiedzi, a nie na jej końcu. Długa odpowiedź, która jeszcze płynie,
+  też stoi na początku; gdy gracz przewinie, zostaje tam, gdzie przewinął.
 - Shift+Enter = nowa linijka (pole rośnie do 3 linijek, potem przewija).
+
+### Stan 4a. Pytanie głosem i odpowiedź na głos
+- Klik w „Zapytaj”, stuknięcie F8 albo Ctrl+Shift+A: przycisk zmienia się w falę z kwadratem, linia mówi
+  „Słucham… Powiedz pytanie.” i ma „Anuluj”. Rozmowa się nie otwiera, fokus zostaje w grze.
+- Koniec wykrywa 1,5 s ciszy po ostatnim słowie. Drugi klik albo klawisz kończy od razu. Kto trzyma F8 dłużej
+  niż 0,5 s, kończy puszczeniem i może robić dowolnie długie pauzy. 7 s bez słowa: „Nie słyszę Cię…”.
+- Pytanie idzie od razu. Nad linią „Myślę… [Zatrzymaj]” stoi całe podyktowane pytanie, zawinięte w tyle linijek,
+  ile trzeba, aż do odpowiedzi (nie „przez 6 s, ucięte”: zgłoszone z gry 27.12.2026), i link „Popraw” (zatrzymuje pracę
+  i oddaje tekst do pola). Gdy w polu czeka zaczęty tekst, nowy się dopisuje i nic się nie wysyła.
+- **Odpowiedź:** model zaczyna ją od `<glos>…</glos>` i sam wybiera jedno albo dwa zdania do powiedzenia
+  (`agent/spoken.py`); gdy zapomni, Supporter czyta początek odpowiedzi. Po końcu tury to samo stoi nad linią, a linia
+  ma „Ucisz” (także wtedy, gdy Supporter mówi, a jeszcze pracuje). Ucisza też Ctrl+Shift+X i nowe pytanie.
+  Wyłącznik: Ustawienia → „Czytaj odpowiedzi na głos”.
+- Wyjście z gry do innego programu, także na drugim monitorze, przerywa słuchanie. Nagranie do 30 s, tylko w pamięci.
+- Bez klucza OpenAI nakładka w ogóle nie wspomina o głosie (bez wyszarzonego mikrofonu).
 
 ### Stan 5. Supporter działa
 - Pieczęć pulsuje niebiesko (1,2 s). Główny przycisk zostaje złotym „Zapytaj Supportera”.
@@ -252,10 +309,11 @@ Rdzeń przyjmuje jedno zadanie naraz (`BUSY_TEXT` przy drugim). Kolejkę trzyma 
 - Decyzje w wydarzeniach (stan 9) nie blokują pytań.
 
 ### Stan 7. Zatrzymany
-- Pieczęć złota. Linia zmian: „Zatrzymałem się. Zmiany w grze: 2 ›” (gdy 0: „Zatrzymałem się. Niczego nie
-  zmieniłem.”). Nie zwija się, dopóki gracz w nią nie kliknie albo nie zada pytania.
+- Pieczęć złota, linia „Zatrzymałem się.” (8 s). Gdy Supporter zdążył coś zmienić, rdzeń przysyła
+  `TurnStopped.message_pl` i nad linią stoi cała lista („Zrobione: … Tego nie zacząłem: …”), ta sama co w karcie tury.
 - Zwój: lista kroków zostaje, na końcu „Zatrzymałem się na Twoją prośbę.”
-- Pytanie zostaje w historii; ponowienie: „Wyślij jeszcze raz” (link 13 px pod dymkiem).
+- Pytanie zostaje w historii; ponowienie: „Wyślij jeszcze raz” (link 13 px pod dymkiem). Przerwane wykonywanie
+  zmian nie ma tego linku: tekst „Zrób to” wysłany drugi raz nie jest zgodą na nic konkretnego.
 
 ### Stan 8. Odpowiedź
 Karta odpowiedzi w turze, od góry:
@@ -278,12 +336,54 @@ Karta odpowiedzi w turze, od góry:
    usunięcie. **Pełna lista (8):** `QuickActions.add` po cichu wyrzuca najstarszy przycisk (np. „Ustaw kraj”)
    — UI do tego nie dopuszcza: przy 8 przyciskach klik w link pokazuje „Mam 8 przycisków. Usuń któryś
    w Ustawieniach ›” (klik → ustawienia, sekcja szybkich akcji) i niczego nie zapisuje.
-- Zwój zamknięty: linia zmian „Mam odpowiedź: <werdykt ≤ 60 znaków> ›”; klik otwiera zwój na tej odpowiedzi
-  (bez fokusu). Zwój sam się nie otwiera i sam się nie chowa.
+- **Zwój zamknięty: odpowiedź stoi od razu nad paskiem**, cała, zawinięta w tyle linijek, ile trzeba. To zdania wybrane
+  do powiedzenia (`Spoken`), a bez nich początek odpowiedzi do 400 znaków. Pod nią linia „Cała odpowiedź ›”: klik
+  otwiera zwój na początku tej odpowiedzi (bez fokusu). Po 30 s zostaje mały pasek ze złotą kropką.
+- **Zapamiętałem** (`MemoryNote`): zdanie rdzenia bez zmian pod odpowiedzią na pasku i w karcie tury, z linkiem „Cofnij”.
+  W rozmowie „Cofnij” ma tylko ostatnia tura; wcześniejsze ustalenia usuwa się w Ustawieniach. Tekst zmienia się
+  dopiero, gdy rdzeń odpowie.
+- Między akapitami i punktami odpowiedzi jest 8 px.
 - Kolejne pytania trafiają do tej samej rozmowy; starsze tury wyżej. Maks. 50 tur w widoku (starsze usuwane).
 - **„Nowa rozmowa”** → `AgentControl.new_conversation()`, kolejka zdjęta jak przy „Zatrzymaj”. Stare tury
-  zostają na ekranie przygaszone, pod nimi separator i linijka: „Zacząłem nową rozmowę. Nie pamiętam już
-  wcześniejszych pytań.” Bez potwierdzenia: na ekranie nic nie ginie, a zmiany w grze zostają w dzienniku.
+  zostają na ekranie przygaszone, pod nimi separator i linijka: „Zacząłem nową rozmowę. Z poprzedniej zostaje to,
+  co zapamiętałem.” Bez potwierdzenia: na ekranie nic nie ginie.
+- **Inna kampania** (`ConversationReset`): to samo z tekstem rdzenia. Zdarzenie bywa spóźnione, więc pytanie, nad którym
+  Supporter już pracuje, i te z kolejki należą do nowej rozmowy: nie szarzeją, a separator stoi przed nimi.
+
+### Stan 8a. Zgoda na zmiany w grze
+Supporter niczego nie zmienia, dopóki gracz się nie zgodzi. `ProposalShown` przychodzi tuż przed końcem tury, a karta
+staje w pasku nad linią, gdy tura się skończy (nigdy w zwoju, bo mógłby ją przewinąć).
+- **Karta:** „Mam to zrobić?”, każda zmiana w całości (numery od dwóch zmian), bursztynowa uwaga, gdy rdzeń ją da,
+  złoty „Zrób to” i „Nie” (obrys, 100×36). „Zapytaj” w obrysie, szybkie akcje schowane. Linia: „Powiedz: zrób to,
+  albo: nie.” (bez głosu „Czekam na Twoją decyzję.”) i „Dlaczego?” (otwiera wyjaśnienie, karta zostaje).
+- **Przyciski działają po 0,7 s** od każdego pojawienia się karty i od zmiany jej treści: karta wyskakuje tam, gdzie
+  gracz mógł właśnie w coś celować.
+- **Głosem i na piśmie** rozstrzyga kod (`consent.py`), nie model, i tylko cała wypowiedź:
+
+  | Gracz mówi | Skutek |
+  |---|---|
+  | „zrób to”, „dawaj”, „potwierdzam” | zgoda |
+  | samo „tak” | zgoda, chyba że w odpowiedzi było inne pytanie (`plain_yes=False`): wtedy uwaga na karcie |
+  | „nie”, „zostaw”, „anuluj” | odmowa |
+  | „ok”, „dobra”, „rozumiem” | uwaga na karcie „Powiedz: zrób to, albo: nie.” |
+  | cokolwiek innego | zwykłe pytanie; rdzeń sam zamyka propozycję |
+
+  Zgoda liczy się tylko do karty, którą było widać, gdy gracz zaczął mówić. Zwinięta, młodsza niż nagranie albo
+  podmieniona karta daje uwagę, nie zgodę. „Wyślij jeszcze raz”, szybka akcja i tekst dopisany do szkicu nigdy nie są
+  zgodą.
+- **Po zgodzie** tura „Zrób to” działa jak każda inna, a na końcu nad linią stoi pełna lista, co zmienił.
+- **Najpierw trzeba zatrzymać grę:** wraca ta sama karta z uwagą rdzenia. To wskazówka, nie błąd: bez czerwieni i bez
+  „Wyślij jeszcze raz”.
+- **Odmowa** („Nie”, „Zatrzymaj” albo Ctrl+Shift+X, gdy nic nie pracuje): „Dobrze, niczego nie zmieniam.” (8 s). Gdy
+  Supporter akurat mówi, pierwsze Ctrl+Shift+X tylko go ucisza. „Zwiń” to nie „Nie”: propozycja czeka, na pieczęci jest
+  złota kropka.
+- **Kolejka czeka** na decyzję, bo następne pytanie skasowałoby propozycję.
+- Rdzeń zamknął propozycję z powodem (inna kampania, inny stan gry): „Niczego nie zmieniłem.” i cały powód nad linią
+  przez 15 s.
+
+> Stany 9, 11 i 12 (automatyczne wydarzenia, przełącznik, dziennik „Zmiany w grze”) zostały usunięte z nakładki
+> 26.12.2026; opis niżej jest historyczny. Klik w pieczęć albo linię otwiera rozmowę. Domyślne przyciski: „Co wybrać?”,
+> „Którego doradcę?”, „Co teraz?”.
 
 ### Stan 9. Wydarzenie rozstrzygnięte automatycznie („Wydarzenia: wybiera Supporter”)
 - Decyduje rdzeń (Haiku); UI dostaje `EventDecided`. Nic nie wyskakuje, nic nie zabiera fokusu.
@@ -323,53 +423,50 @@ Karta odpowiedzi w turze, od góry:
 ### Stan 13. Błąd pytania / połączenia / klucza
 - **Błąd tury (`TurnFailed`):** w karcie tury czerwony pasek 3 px z lewej, `message_pl` (jedna linijka, kolor
   tekstu głównego) i przycisk z obrysem „Wyślij jeszcze raz” (wysyła to samo pytanie; zajęty → kolejka).
-  Pieczęć czerwona do następnego pytania. Zwój zamknięty → linia zmian pokazuje `message_pl ›`.
+  Pieczęć czerwona do następnego pytania. Zwój zamknięty → linia zmian pokazuje `message_pl ›` przez 30 s, potem
+  zostaje mały pasek z czerwonym pierścieniem i kropką.
 - Gdy `message_pl` dotyczy klucza (zawiera „klucz”, np. „Klucz Claude nie działa. Wklej nowy klucz.”) —
-  zamiast „Wyślij jeszcze raz” przycisk „Wklej nowy klucz” → ustawienia, sekcja kluczy, fokus w polu.
+  zamiast „Wyślij jeszcze raz” przycisk „Wklej nowy klucz” → od razu bierze klucz ze schowka i pokazuje wynik
+  w Ustawieniach, w rozwiniętym wierszu kluczy.
   Po zapisaniu nowego klucza linia: „Klucz zapisany ✓ · Wyślij jeszcze raz” (pytanie nie ginie).
 - **Błąd stanu (`StatusChanged` `offline` / `api_error`):** karta naprawy (S×72, czerwony pasek, jedna
-  linijka `message_pl`, złoty przycisk „Spróbuj ponownie” → `retry_connection()`, link „Schowaj” jak
+  linijka `message_pl`, złoty przycisk „Spróbuj ponownie” → `retry_connection()`, link „Zwiń” jak
   w stanie 2); główny przycisk w obrysie.
 - **Bez automatycznych ponowień.** Pytanie nigdy nie ginie: zostaje w turze z „Wyślij jeszcze raz”.
 - Szczegóły (`detail`, wyjątki) tylko do logu `data_dir()/logi`; na ekran nigdy.
 
 ### Stan 14. Ustawienia
-Widok zwoju „Ustawienia” (jedna przewijana kolumna, bez zakładek, bez „Zapisz” — każda zmiana działa od razu
-i pokazuje wynik obok). Wejścia: „Ustawienia” w nagłówku zwoju, zasobnik → „Ustawienia”.
-1. **Wydarzenia** — przełącznik jak na wstędze („Wydarzenia: wybierasz Ty / wybiera Supporter”).
-2. **Mysz** — pole wyboru „Blokuj mysz, gdy Supporter klika” (domyślnie włączone, zapis w
-   `data_dir()/ui.json`, klucz `"mouse_lock"` — ten sam, który czyta `game/input_guard.py` przy każdym
-   przejęciu myszy). Pod spodem przygaszone, jedna linijka: „Zatrzymasz mnie wtedy klawiszami Ctrl+Shift+X.”
-   (Rdzeń spełnia wymóg z p. 10: blokada nie łapie klawiatury, Esc oddaje mysz.)
-3. **Klucze** — **jedno** pole i **jeden** przycisk dla wszystkich kluczy, program sam rozpoznaje, czyj to
-   klucz. Trzy wiersze „pole + Wklej ze schowka” (Claude, OpenAI, Gemini) to trzy decyzje, których Zbyszek
-   nie umie podjąć („który to mój?”).
-   - Stan, po jednej linijce 14 px:
-     „Główny klucz: zapisany ✓” / „Główny klucz: brak — bez niego nie działam” (czerwony pasek z lewej);
-     „Rady graczy (nieobowiązkowe):”, pod nim po wierszu na klucz: „OpenAI: zapisany ✓” / „Gemini: brak”,
-     z linkiem „Usuń” 13 px przy każdym zapisanym (pole trafienia 44×28).
-   - Pole maskowane 200×32 z podpowiedzią „Wklej klucz (Ctrl+V)” + przycisk z obrysem
-     „Wklej ze schowka” 116×32. Pod spodem link „Skąd wziąć główny klucz? (otworzy stronę)” →
-     `https://console.anthropic.com/settings/keys`.
+Widok zwoju „Ustawienia”: jedna kolumna, bez zakładek i bez „Zapisz”, każda zmiana działa od razu i pokazuje wynik
+obok. Przewija się dopiero, gdy pamięć kampanii jest długa albo wiersz rozwinięty. Wejścia: „Ustawienia” w nagłówku rozmowy (2 kliknięcia od gry), zasobnik.
+1. **„Czytaj odpowiedzi na głos”** (tylko z kluczem OpenAI).
+2. **„Zapisuj rozmowy na tym komputerze”**; link „Otwórz folder z rozmowami” dopiero po zaznaczeniu.
+3. **„Klucze: zapisane ✓ ›”** i z prawej **„Wklej nowy klucz”**: od razu bierze klucz ze schowka, program sam rozpoznaje,
+   czyj to klucz, a wynik stoi zaraz pod wierszem. Klik w wiersz rozwija stan każdego klucza, link „Skąd wziąć główny
+   klucz? (otworzy stronę)” i „Usuń” przy kluczach rad graczy. Bez głównego klucza wiersz mówi „Brak głównego klucza”,
+   ma czerwony pasek i jest rozwinięty od razu.
    - Rozpoznawanie po `clean_key()`: `sk-ant-…` → główny (`credentials.looks_like_api_key`,
      `AgentControl.save_api_key`); inne `sk-…` → OpenAI; pozostałe, które przechodzą
      `community.credentials.looks_like_key("gemini", …)` i mają ≥ 30 znaków → Gemini (zapis
      `community.credentials.save_key`, obecność przez `load_key(...) is not None` — wartość od razu
-     zapominana; usunięcie `delete_key`). Nazwy „OpenAI” i „Gemini” są na ekranie tylko w linijce stanu.
+     zapominana; usunięcie `delete_key`).
    - Wyniki: „Główny klucz zapisany ✓.” / „Klucz OpenAI zapisany ✓. Rady graczy zadziałają po ponownym
-     uruchomieniu Supportera.”
+     uruchomieniu Supportera.” Błędy: „W schowku nie ma klucza…”, „Nie rozpoznaję tego klucza…”, ucięty główny jak
+     w stanie 1 (z liczbą znaków).
    - „Usuń” klucza jest nieodwracalne (cofnięcie wymagałoby trzymania klucza w pamięci UI — nie wolno), więc
-     to jedyne potwierdzenie w UI, w miejscu i nazwane skutkiem: po kliknięciu link zamienia się na
-     „Usuń klucz na zawsze” (czerwony, 5 s, potem wraca), drugi klik usuwa. Wynik: „Usunąłem klucz OpenAI.”
-   - Błędy przy polu: „Nie rozpoznaję tego klucza. Skopiuj go jeszcze raz w całości.”; ucięty główny: jak
-     w stanie 1 (z liczbą znaków). Przy błędzie pole się czyści (to sekret; wyjątek od zasady „nie kasuj
-     wpisanego”).
-   - Ta sama ścieżka wklejania co w stanie 1 (`clean_key`, bez wyświetlania, bez kopiowania, bez menu
-     kontekstowego); schowek nasłuchiwany tylko, gdy pole ma fokus.
-4. **Szybkie akcje** — lista: etykieta 14 px + link „Usuń” z prawej. Po usunięciu w miejscu wiersza:
-   „Usunąłem: Ustaw kraj · Cofnij” (8 s, `QuickActions.restore(action, index)`). Pod listą link „Przywróć
-   domyślne przyciski” (dodaje brakujące domyślne; wynik „Przywróciłem 2 przyciski.” albo „Wszystkie
-   domyślne już są.”) i linijka „Nowy przycisk: zadaj pytanie i kliknij pod nim Zapisz jako przycisk.”
+     potwierdza się w miejscu i nazwą skutku: po kliknięciu link zamienia się na „Usuń klucz na zawsze” (czerwony,
+     5 s, potem wraca), drugi klik usuwa. Wynik: „Usunąłem klucz OpenAI.”
+   - Klucza nigdy nie widać na ekranie, a schowek czytamy tu tylko po kliknięciu „Wklej nowy klucz”.
+4. **„Przyciski w rozmowie: 3 ›”** — klik rozwija listę: etykieta i „Usuń”. Po usunięciu w miejscu wiersza „Usunąłem:
+   Co teraz? · Cofnij” (8 s, `QuickActions.restore(action, index)`). Pod listą „Przywróć domyślne przyciski” (wynik
+   „Przywróciłem 2 przyciski.” albo „Wszystkie domyślne już są.”). Nowy przycisk dodaje się w rozmowie („Zapisz jako
+   przycisk”).
+5. **„Co pamiętam o tej kampanii”** — ustalenia z graczem (`MemoryChanged`), najnowsze na górze, z datą z gry i „Usuń”.
+   Usunięte zostaje w tym samym miejscu przygaszone: „Usunąłem: „…”” z „Cofnij”. Pusto: „Jeszcze nic. Powiedz mi na
+   przykład: zapamiętaj, że chcę unii z Litwą.” Bez kampanii: „Pokażę to, gdy zobaczę Twoją kampanię w EU4.”
+
+Blokady myszy w Ustawieniach już nie ma: gracz nie umiał ocenić, co wybrać, a bez niej ruch myszą może zepsuć
+kliknięcie Supportera. Klucz `mouse_lock` w `ui.json` zostaje, domyślnie włączony, a UI przepisuje go bez zmian (kto
+wcześniej wyłączył blokadę, dalej ma ją wyłączoną).
 
 **Domyślne szybkie akcje** (UI dosiewa je raz, gdy pliku `szybkie-akcje.json` jeszcze nie ma; kolejność):
 - „Ustaw kraj” — „Ustaw mój kraj na start gry: alerty, rywale, doradcy, Sejm, stany, budżet i generałowie.
@@ -379,8 +476,9 @@ i pokazuje wynik obok). Wejścia: „Ustawienia” w nagłówku zwoju, zasobnik 
   i dlaczego. Nie wybieraj jej sam.”
 
 ### Stan 15. Gra w tle
-Gdy na pierwszym planie nie jest EU4 ani Supporter: wszystkie okna ukryte, skróty wyrejestrowane. Praca,
-kolejka i wydarzenia trwają. Po powrocie wszystko wraca w tym samym stanie (+ „Gdy Cię nie było…”).
+Gra zminimalizowana albo zasłonięta programem na jej monitorze: wszystkie okna ukryte. Klik w program na drugim
+monitorze ich nie chowa. W obu przypadkach skróty są wyrejestrowane, a słuchanie przerwane. Praca i kolejka trwają.
+Po powrocie wszystko wraca w tym samym stanie.
 
 ## 4. Teksty linii zmian według `StatusChanged`
 
@@ -393,13 +491,13 @@ kolejka i wydarzenia trwają. Po powrocie wszystko wraca w tym samym stanie (+ �
 | `offline`, `api_error` | `message_pl` rdzenia, stan 13 | czerwona |
 | nieznany | `message_pl` rdzenia | bez zmiany |
 
-Priorytet linii zmian (wyższy wygrywa): błąd → „Zatrzymuję się…” → postęp pracy → „Mam odpowiedź” →
-decyzje w wydarzeniach → potwierdzenia (Cofnij, 8 s) → stan gry → ostatnia zmiana („Otworzyłem … · 2 min temu ›”).
+Priorytet linii zmian (wyższy wygrywa): pytanie głosem → błąd → „Zatrzymuję się…” → mówienie („Ucisz”) → postęp pracy →
+odpowiedź albo zgoda → potwierdzenia (8 s) → stan gry → „Gotowy”.
 
 ## 5. Integracja z rdzeniem (kontrakt)
 
-- UI tworzy `SupporterRuntime(sink)` i woła wyłącznie metody `AgentControl`: `ask`, `stop`,
-  `new_conversation`, `set_auto_events`, `save_api_key`, `retry_connection`, `shutdown`.
+- UI tworzy `SupporterRuntime(sink)` i woła wyłącznie metody `AgentControl`: `ask`, `stop`, `new_conversation`,
+  `save_api_key`, `retry_connection`, `approve`, `decline`, `undo_memory`, `forget`, `remember`, `shutdown`.
 - `sink` jest wołany z wątku rdzenia. Implementacja: `QObject` z sygnałem `event_received = Signal(object)`
   połączonym `Qt.QueuedConnection`; `sink(e)` robi tylko `emit`. Żaden widżet nie jest dotykany poza wątkiem GUI.
 - Wiązanie tury: `TurnStarted(turn_id, question)` łączy `turn_id` z najstarszym wysłanym dymkiem o tym samym
@@ -411,6 +509,8 @@ decyzje w wydarzeniach → potwierdzenia (Cofnij, 8 s) → stan gry → ostatnia
   nawigacja przechwycona (`acceptNavigationRequest`) i otwierana w domyślnej przeglądarce; gdy QtWebEngine
   niedostępny — `QTextBrowser`, linki przez `anchorClicked` → przeglądarka (tylko http/https). Treści i stylu
   nie przerabiamy.
+- Zapis rozmów (Ustawienia → „Zapisuj rozmowy na tym komputerze”, domyślnie wyłączony, klucz `save_talks`): `data_dir()/rozmowy/RRRR-MM-DD.md`,
+  pytanie, wersja polecenia, to, co powiedział, odpowiedź i wszystkie odczyty. Tylko na tym komputerze (`talk_log.py`).
 - Ustawienia UI: `data_dir()/ui.json` (`{"mouse_lock": true}`; ten plik czyta też `game/input_guard.py`),
   zapis atomowy (tmp + replace) z zachowaniem innych kluczy, zepsuty plik → wartości domyślne. Stary klucz
   `"lock_mouse"` (pierwsza wersja UI) jest czytany i przy zapisie zamieniany.
@@ -425,24 +525,29 @@ jest EU4 albo Supporter, wyrejestrowany w pozostałych przypadkach. Nieudana rej
 podpisu na przycisku i jednorazowa linia zmian „Skrót Ctrl+Shift+A zajął inny program. Klikaj Zapytaj
 Supportera.” Program działa dalej. Inne systemy niż Windows: brak skrótu, bez błędu.
 
-Działanie: zwój zamknięty (także gdy Supporter pracuje) → otwiera zwój z kursorem w polu; zwój otwarty →
-zwija go i oddaje fokus grze. Skrót nigdy nie zatrzymuje pracy.
+Działanie: z głosem to samo co złoty przycisk (stan 4a). Bez głosu: zwój zamknięty (także gdy Supporter pracuje) →
+otwiera zwój z kursorem w polu; zwój otwarty → zwija wszystko do małego paska i oddaje fokus grze. Skrót nigdy nie
+zatrzymuje pracy.
 
-**Skrót globalny Ctrl+Shift+X = Zatrzymaj** — ta sama mechanika `RegisterHotKey`, ale zarejestrowany tylko
-w stanach 5–6 (Supporter pracuje) i tylko przy EU4/Supporterze na pierwszym planie; poza pracą wyrejestrowany,
-więc niczego w grze nie zabiera. Działa bez myszy i bez fokusu — to wyjście awaryjne, gdy bot klika źle albo
-trzyma mysz. Zajęty: przycisk w karcie tury traci dopisek „(Ctrl+Shift+X)”, linijka pod przełącznikiem myszy
-w ustawieniach: „Skrót Ctrl+Shift+X zajął inny program — zatrzymasz mnie tylko przyciskiem.”
+**Skrót globalny Ctrl+Shift+X = Zatrzymaj** — ta sama mechanika `RegisterHotKey`, ale zarejestrowany tylko, gdy jest co
+przerwać: Supporter pracuje, mówi albo czeka na zgodę (wtedy znaczy „nie”), i tylko przy EU4/Supporterze na pierwszym
+planie. Działa bez myszy i bez fokusu — to wyjście awaryjne, gdy Supporter klika źle albo trzyma mysz. Zajęty: przycisk
+w karcie tury traci dopisek „(Ctrl+Shift+X)”.
 
-**Lokalne (gdy Supporter ma fokus):** Enter = wyślij; Shift+Enter = nowa linijka; Esc = zwiń i oddaj fokus
+**F8 = pytanie głosem** (stuknięcie albo trzymanie, stan 4a) — `RegisterHotKey` mówi tylko o wciśnięciu, więc puszczenie sprawdzamy
+co 30 ms przez `GetAsyncKeyState`. Zarejestrowany tylko z kluczem OpenAI i tylko wtedy, gdy na pierwszym planie
+jest EU4 albo Supporter (także gdy gra nie działa: F8 bywa zajęty w innych programach). W oknach EU4 1.37.5
+F8 nie jest używany (`interface/*.gui` ma F1 i F3–F6).
+
+**Lokalne (gdy Supporter ma fokus):** Enter = wyślij; Shift+Enter = nowa linijka; Esc = „Zwiń” i oddaj fokus
 (Esc nigdy nie przechodzi do EU4); Ctrl+V w polu klucza = wklej z czyszczeniem.
-**Nie używamy:** F1–F12, pojedynczych liter, Spacji, `, Ctrl+cyfr, Ctrl+Alt+litera (AltGr — polskie znaki),
+**Nie używamy:** pozostałych F1–F12, pojedynczych liter, Spacji, `, Ctrl+cyfr, Ctrl+Alt+litera (AltGr — polskie znaki),
 Ctrl+Spacja. **Do sprawdzenia pierwszego dnia:** czy Ctrl+Shift+A i Ctrl+Shift+X są wolne w EU4 1.37.5
 i czy nie przełączają układu PL/EN.
 
 **Fokus.** Domyślnie Supporter nigdy nie trzyma fokusu. Okna przyjmują kliknięcia bez zabierania klawiatury
 (`WS_EX_NOACTIVATE`; zwój obsługuje `WM_MOUSEACTIVATE` → `MA_NOACTIVATE` wszędzie poza polami tekstowymi).
-Fokus bierzemy tylko: klik w „Zapytaj Supportera”, klik w pole (pytania albo klucza), Ctrl+Shift+A, karta
+Fokus bierzemy tylko: klik w „Zapytaj Supportera”, klik w pole (pytania albo klucza), Ctrl+Shift+A, F8, karta
 klucza. Wtedy `SetForegroundWindow` z `AttachThreadInput`. Oddajemy EU4 (zapamiętany HWND) natychmiast po
 wysłaniu, po Esc, po zwinięciu i po kliknięciu w grę. Nigdy nie bierzemy fokusu sami (wydarzenie, odpowiedź,
 błąd). **Test dnia pierwszego:** po Enter Spacja musi trafić do EU4 i przełączyć pauzę.
@@ -464,7 +569,17 @@ Teksty rdzenia (`message_pl`) pokazujemy bez zmian. Własne teksty UI:
 | Nie da się zapisać klucza (keyring) | Nie mogę zapisać klucza w Windows. Uruchom Supportera ponownie i spróbuj jeszcze raz. | — |
 | Kolejka pełna | Mam już 5 pytań w kolejce. Poczekaj chwilę. | — |
 | Skrót zajęty | Skrót Ctrl+Shift+A zajął inny program. Klikaj Zapytaj Supportera. | — |
+| F8 zajęty | Klawisz F8 zajął inny program. Klikaj Zapytaj. | — |
+| Głos: za krótko | Za krótko. Kliknij Zapytaj i powiedz pytanie. | — |
+| Głos: cisza albo brak mikrofonu | Nie słyszę Cię. Sprawdź, czy mikrofon jest włączony. | — |
+| Głos: nic nie zrozumiałem | Nie usłyszałem pytania. Powiedz je jeszcze raz. | — |
+| Głos: zły klucz OpenAI | Klucz OpenAI nie działa. Wklej nowy › | klik otwiera klucze w Ustawieniach |
+| Głos: brak środków | Na koncie OpenAI skończyły się środki. Napisz pytanie. | — |
+| Czytanie na głos zawiodło | Nie mogę mówić na głos. Odpowiedź jest w rozmowie › | klik otwiera rozmowę |
 | Link otwarty | Otworzyłem link w przeglądarce. Wróć do gry: Alt+Tab. | — |
+| „Ok” zamiast zgody | Powiedz: zrób to, albo: nie. | „Zrób to”, „Nie” |
+| Odmowa | Dobrze, niczego nie zmieniam. | — |
+| Propozycja przepadła | Niczego nie zmieniłem. (nad linią powód z rdzenia) | — |
 | Nie da się zapisać ustawień UI | Nie mogę zapisać ustawień. Zmiana działa do zamknięcia Supportera. | — |
 
 Nazwy ponawiania są tylko trzy, każda dla innej rzeczy: „Wyślij jeszcze raz” (pytanie), „Spróbuj ponownie”
@@ -518,20 +633,22 @@ gracza „Ty/Twój” wielką literą, bez odmiany rodzaju gracza.
 | 1 Klucz | wpisać klucz | złoty „Otwórz stronę z kluczem” — jedyny złoty, zdanie nad nim mówi „skopiuj, wkleję sam” | 1 u nas (strona → Copy → wraca, wklejenie samo); 0, gdy klucz już jest w schowku | „klucz” → zostaje, tytuł karty mówi, po co; „Claude”/„Anthropic” usunięte z karty | „To nie wygląda na cały klucz (ma 37 znaków)…” → kopiuje ponownie | NIEZALICZONY* |
 | 1 Później | grać dalej bez klucza (co-op) | link „Później” pod przyciskami | 1 | brak | linia „Bez klucza nie pomogę. Kliknij Zapytaj Supportera…” | ZALICZONY |
 | 2 Gra niegotowa | połączyć grę | „Połącz ponownie” — tekst karty go wymienia | 1 (zwykle 0, rdzeń sprawdza co 3 s) | „Anvil”, „Tongs” w tekstach rdzenia → zostawić tylko „panel Anvil (Ctrl+Shift+F12)” | ta sama karta → woła kolegę | ZALICZONY z uwagą** |
-| 2 / 13 Co-op | schować kartę, która wisi nad mapą | „Schowaj” w rogu karty (to samo słowo co w zwoju) | 1 | brak | tekst zostaje w linii zmian | ZALICZONY |
+| 2 / 13 Co-op | schować kartę, która wisi nad mapą | „Zwiń” w rogu karty (to samo słowo co na pasku) | 1 | brak | pasek z kolorowym pierścieniem, klik w S przywraca tekst | ZALICZONY |
 | 3–4 Pytanie | zapytać / zlecić | złoty „Zapytaj Supportera” — jedyny złoty, mówi, co zrobi | 2 + pisanie; bez pisania 2 (przycisk → szybka akcja) | brak | karta błędu z „Wyślij jeszcze raz”, pytanie zostaje | ZALICZONY |
 | 5 Praca | zatrzymać | „Zatrzymaj” w linii zmian (96×28) — jedyny czerwony, przy opisie pracy; bez myszy Ctrl+Shift+X | 1 | brak | „Zatrzymuję się…” → czeka 1 s | ZALICZONY |
 | 6 Kolejka | dopytać w trakcie | pole / „Zapytaj Supportera” — pole nigdy nie jest szare | 2 + pisanie | brak („Czeka w kolejce” mówi wprost) | „Mam już 5 pytań w kolejce.” → czeka | ZALICZONY |
-| 7 Zatrzymany | zobaczyć, co zmienił | linia „Zatrzymałem się. Zmiany w grze: 2 ›” | 1 | brak | — | ZALICZONY |
-| 8 Odpowiedź | przeczytać / otworzyć źródło | linia „Mam odpowiedź: … ›” | 1; źródło +1 | „Sugestie Google” → „Szukaj dalej w Google:” (nasz podpis nad widżetem) | „Otworzyłem link… Alt+Tab.” | ZALICZONY |
+| 0 Za dużo na ekranie | odsłonić mapę | „Zwiń” na pasku, w każdym stanie w tym samym miejscu | 1 | brak | klik w S przywraca | ZALICZONY |
+| 7 Zatrzymany | zobaczyć, co zmienił | lista stoi nad linią „Zatrzymałem się.” | 0 | brak | — | ZALICZONY |
+| 8a Zgoda | zgodzić się albo nie | jedyny złoty przycisk „Zrób to”, obok „Nie”, nad nimi pytanie „Mam to zrobić?” | 1 albo głos | brak | „Powiedz: zrób to, albo: nie.” | ZALICZONY |
+| 8 Odpowiedź | przeczytać / otworzyć źródło | stoi nad paskiem; całość: „Cała odpowiedź ›” | 0; całość 1; źródło +1 | „Sugestie Google” → „Szukaj dalej w Google:” (nasz podpis nad widżetem) | „Otworzyłem link… Alt+Tab.” | ZALICZONY |
 | 8 Przycisk | zapisać pytanie jako przycisk | „Zapisz jako przycisk” pod ostatnim pytaniem | 2 (link → Enter) | brak | „Mam 8 przycisków. Usuń któryś w Ustawieniach ›” → klika link | ZALICZONY |
 | 9 Wydarzenia auto | sprawdzić wybór | 0 — linia „Sejm walny: wybrałem „…” ›” | 0; powód 1 | brak | „Nie udało się wybrać opcji. Zdecyduj sam w grze.” → wybiera sam | ZALICZONY*** |
 | 10 Wydarzenia ręczne | poprosić o radę | „Co byś wybrał?” po otwarciu zwoju | 2 | brak | — | ZALICZONY |
 | 11 Przełącznik | oddać wybory | „Wydarzenia: wybierasz Ty” z suwakiem — wygląda jak przełącznik, napis mówi, kto wybiera | 1 (+ Cofnij) | brak | — | ZALICZONY |
 | 12 Dziennik | co zmienił w grze | pieczęć albo linia zmian | 1 | brak | — | ZALICZONY |
 | 13 Błąd | naprawić | jedyny przycisk w karcie | 1 | teksty rdzenia: patrz p. 10 | ta sama karta → woła kolegę | ZALICZONY |
-| 14 Ustawienia | dodać klucz rad graczy | „Ustawienia” w nagłówku → jedyny „Wklej ze schowka” (nie musi wiedzieć, czyj to klucz) | 3 (Zapytaj → Ustawienia → Wklej) | „OpenAI”, „Gemini” tylko w linijce stanu, do niczego niepotrzebne do działania | „Nie rozpoznaję tego klucza…” → kopiuje ponownie | ZALICZONY |
-| 14 Mysz | wyłączyć blokadę myszy | „Ustawienia” → pole wyboru | 3 | brak | — | ZALICZONY**** |
+| 14 Ustawienia | dodać klucz rad graczy | „Ustawienia” w nagłówku → jedyny „Wklej nowy klucz” (nie musi wiedzieć, czyj to klucz) | 3 (S → Ustawienia → Wklej nowy klucz) | „OpenAI”, „Gemini” tylko po rozwinięciu wiersza kluczy | „Nie rozpoznaję tego klucza…” → kopiuje ponownie | ZALICZONY |
+| 14 Pamięć | sprawdzić i usunąć, co zapamiętał | „Ustawienia” → „Co pamiętam o tej kampanii” | 3 (S → Ustawienia → Usuń) | brak | „Cofnij” w tym samym miejscu | ZALICZONY |
 | 0 Pełny ekran | zobaczyć Supportera | — (nic nie widać) | powiadomienie z zasobnika mówi, co przestawić w EU4 | „Okno bez ramki” → nazwa z menu EU4 | — | ZALICZONY z uwagą (wymaga sprawdzenia `settings.txt`) |
 
 \* Konto Anthropic, doładowanie i utworzenie klucza dzieją się poza programem; tam Zbyszek zawoła pomoc.
@@ -540,19 +657,14 @@ bez klikania i odporne na złamane linijki, wyjście „Później”. Naprawić 
 (klucz od właściciela).
 \*\* `MSG_NO_INPUT` ma dwie linijki i angielską nazwę opcji; do skrócenia po stronie `game/bridge.py`.
 \*\*\* Zły wybór jest nieodwracalny; dziennik tylko go wyjaśnia.
-\*\*\*\* Rdzeń (`game/input_guard.py`) czyta `mouse_lock` z `ui.json` przy każdym przejęciu myszy, blokuje
-tylko na czas kliknięć procedury (najdłużej 5 s naraz), nie łapie klawiatury, Esc oddaje mysz. Linijka
-„Zacznie działać w następnej wersji.” usunięta (przegląd techniczny 10.12.2026: UI zapisywało wcześniej
-`lock_mouse`, którego rdzeń nie czytał — pole wyboru nic nie zmieniało).
-
 Pełny zapis dla głównej czynności:
 ```
-Test Zbyszka — wstęga nad minimapą, czynność: zlecić Supporterowi ustawienie kraju i grać dalej
-1. Pierwsze kliknięcie: złoty „Zapytaj Supportera” — skąd wie: jedyny złoty przycisk, zawsze w tym samym miejscu
-2. Kroki: brak → 2 (Zapytaj Supportera → „Ustaw kraj”), fokus od razu wraca do gry
-3. Napisy, których mógłby nie zrozumieć: brak; „Ctrl+Shift+A” to dodatek
-4. Gdy coś pójdzie źle widzi: „Brak połączenia z internetem. Spróbuj za chwilę.” — i wtedy: „Spróbuj ponownie”
-5. Wynik: ZALICZONY (jeden przycisk, 2 kliknięcia, postęp w linii zmian w 500 ms, dopytać można w trakcie)
+Test Zbyszka — pasek nad minimapą, czynność: zapytać głosem, przeczytać odpowiedź i wrócić do mapy
+1. Pierwsze kliknięcie: złoty „Zapytaj głosem” — skąd wie: jedyny złoty przycisk, z mikrofonem, zawsze w tym samym miejscu
+2. Kroki: 2 (otworzyć rozmowę, przewinąć) → 0 po odpowiedzi (stoi nad paskiem); „Zwiń” 1, z każdego stanu
+3. Napisy, których mógłby nie zrozumieć: brak; „F8” to dodatek
+4. Gdy coś pójdzie źle widzi: „Nie słyszę Cię. Sprawdź, czy mikrofon jest włączony.” — i wtedy: klika jeszcze raz
+5. Wynik: ZALICZONY
 ```
 
 ## 10. Uwagi dla właścicieli rdzenia (nie blokują UI)
@@ -577,13 +689,13 @@ Test Zbyszka — wstęga nad minimapą, czynność: zlecić Supporterowi ustawie
 
 ## 11. Czego NIE ma w v1 (później)
 
-- Głos (push-to-talk) — bez miejsca i bez wyszarzonego mikrofonu; widok reguł/hooków agenta.
-- Potwierdzeń przed krokami nieodwracalnymi, „Cofnij” zmian w grze, edycji ustawień Tongs/Anvila z UI.
+- Widoku reguł/hooków agenta.
+- „Cofnij” zmian w grze (jest pytanie przed zmianą, stan 8a), edycji ustawień Tongs/Anvila z paska.
 - Automatycznych ponowień (pytań i wydarzeń); pokazywania kosztów i liczników (`community_usage()`).
 - Chowania zwoju przed dużymi oknami gry, przełączania trybu okna EU4 za gracza (v1 tylko mówi, co
   przestawić), podpowiedzi przy pierwszym wydarzeniu.
-- Historii rozmów między uruchomieniami, czyszczenia dziennika, zmiany skrótu, motywu jasnego, innych języków;
-  przeciągania, dwukliku, prawego kliku, ręcznego położenia okien.
+- Historii rozmów między uruchomieniami, zmiany skrótu, motywu jasnego, innych języków, dwukliku, prawego kliku,
+  zmiany rozmiaru okien.
 - Wykonywania czegokolwiek, co „poleca” tekst z sieci — źródła to tylko materiał do rady.
 
 ## 12. Stan implementacji v1 (eu4_supporter/ui, 10.12.2026)
@@ -628,5 +740,5 @@ rdzenia), zrzuty `python -m eu4_supporter.ui.shots <folder>`. Odstępstwa od tek
   nie da się odczytać (karta przeglądarki z wiki nie jest już „grą”).
 - Skalowanie Windows 125–150 %: marginesy paneli gry (zmierzone w pikselach ekranu) dzielone przez
   devicePixelRatio monitora z grą; rozmiary okien Supportera bez zmian.
-- Alt+F4 na zwoju / karcie klucza / karcie naprawy = „Schowaj” / „Później” / „Schowaj” (wcześniej okno znikało,
+- Alt+F4 na zwoju / karcie klucza / karcie naprawy = „Zwiń” / „Później” / „Zwiń” (wcześniej okno znikało,
   a koordynator myślał, że zwój jest otwarty).

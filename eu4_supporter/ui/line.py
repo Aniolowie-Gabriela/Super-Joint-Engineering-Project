@@ -1,7 +1,7 @@
 """Model linii zmian: kilka źródeł komunikatów, wygrywa najwyższy priorytet (docs/ux-spec.md, p. 4).
 
-Priorytet: błąd → „Zatrzymuję się…” → postęp pracy → „Mam odpowiedź” → wydarzenia → potwierdzenia
-(Cofnij, 8 s) → stan gry → „Ostatnio: …”.
+Priorytet: pytanie głosem (gracz właśnie mówi) → błąd → „Zatrzymuję się…” → Supporter mówi („Ucisz”) →
+postęp pracy → odpowiedź → potwierdzenia (Cofnij, 8 s) → stan gry → „Gotowy…”.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-SLOTS = ("error", "stopping", "progress", "answer", "events", "confirm", "game", "recent")
+SLOTS = ("voice", "error", "stopping", "speech", "progress", "answer", "confirm", "game", "recent")
 
 
 @dataclass
@@ -24,6 +24,7 @@ class LineMessage:
     tooltip: str = ""
     pinned: bool = False                      # linia się nie zwija, dopóki to widać
     flash: bool = False                       # błysk 600 ms przy pokazaniu
+    full: str = ""                            # cały tekst do pokazania w rzędzie nad linią
 
 
 class ChangeLine(QObject):

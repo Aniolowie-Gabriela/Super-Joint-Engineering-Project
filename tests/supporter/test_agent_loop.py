@@ -10,7 +10,7 @@ import pytest
 
 from eu4_supporter.agent.loop import Agent, pending_tool_uses
 from eu4_supporter.contracts import (
-    ActionDone, GameStatus, ModelError, ModelTurn, Progress, ToolOutcome, ToolSpec, ToolUse,
+    ActionDone, AnswerDelta, GameStatus, ModelError, ModelTurn, Progress, Spoken, ToolOutcome, ToolSpec, ToolUse,
     TurnFailed, TurnFinished, TurnStarted, TurnStopped,
 )
 
@@ -90,6 +90,20 @@ def make(turns):
     model = FakeModel(turns)
     agent = Agent(bridge, model, events.append, clock=lambda: NOW)
     return agent, bridge, model, events
+
+
+async def test_chosen_words_go_to_the_speaker_and_not_to_the_screen():
+    agent, _, model, events = make([text_turn("<glos>Bierz commandanta.</glos>\n\n**commandant**, bo wojna."),
+                                    text_turn("Weź drugą opcję. Bo tak.")])
+    await agent.ask(1, "Kogo?")
+    kinds = [type(e).__name__ for e in events]
+    assert [e.text for e in events if isinstance(e, Spoken)] == ["Bierz commandanta."]
+    assert kinds.index("Spoken") < kinds.index("AnswerDelta")
+    assert events[-1].answer_markdown == "**commandant**, bo wojna."
+    assert all("glos" not in e.text for e in events if isinstance(e, AnswerDelta))
+    await agent.ask(2, "A teraz?")                   # model zapomniał o znaczniku: mówimy początek odpowiedzi
+    assert model.seen[1][1]["content"][0]["text"].startswith("<glos>")   # historia dla modelu bez zmian
+    assert [e.text for e in events if isinstance(e, Spoken) and e.turn_id == 2] == ["Weź drugą opcję. Bo tak."]
 
 
 async def test_answer_without_tools():
@@ -206,6 +220,41 @@ async def test_stop_mid_tool_releases_input_and_keeps_history_valid():
     assert pending_tool_uses(agent.messages) == []
     roles = [m["role"] for m in agent.messages]
     assert roles[-1] == "assistant" and not agent.busy
+
+
+async def test_game_and_files_are_read_at_the_same_time_but_windows_in_order():
+    uses = [ToolUse("t1", "tongs_player", {}), ToolUse("t2", "tongs_ui_click", {"selector": "a"}),
+            ToolUse("t3", "game_files_search", {})]
+    agent, bridge, model, _events = make([tool_turn(*uses), text_turn("ok")])
+    specs, running = await bridge.tool_specs(), []
+    bridge.tool_specs = lambda: _value([*specs, ToolSpec("game_files_search", "f", {"type": "object"}, "read")])
+    files_started = asyncio.Event()
+
+    async def call(name, args):
+        running.append(name)
+        if name == "game_files_search":
+            files_started.set()
+        elif name == "tongs_player":
+            await asyncio.wait_for(files_started.wait(), 2)  # pliki ruszają, zanim gra odpowie
+            assert "tongs_ui_click" not in running
+        return ToolOutcome([{"type": "text", "text": name}])
+
+    bridge.call = call
+    await agent.ask(1, "x")
+    assert [r["tool_use_id"] for r in model.seen[1][-1]["content"]] == ["t1", "t2", "t3"]
+    assert [r["content"][0]["text"] for r in model.seen[1][-1]["content"]] == [u.name for u in uses]
+
+
+async def test_model_knows_the_game_is_not_there():
+    agent, bridge, model, _events = make([text_turn("ok")])
+    bridge.status = lambda: _value(GameStatus("no_game", "Uruchom EU4 przez Anvil."))
+    await agent.ask(1, "Jakie idee dla Polski?")
+    asked = model.seen[0][-1]["content"][0]["text"]
+    assert "niedostępna" in asked and "Uruchom EU4 przez Anvil." in asked and "Jakie idee dla Polski?" in asked
+
+
+async def _value(value):
+    return value
 
 
 async def test_progress_forwarded():

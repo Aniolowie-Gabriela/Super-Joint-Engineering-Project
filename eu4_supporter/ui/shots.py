@@ -41,8 +41,8 @@ class Recorder:
         self.calls: list[tuple] = []
 
     def __getattr__(self, name):
-        if name in ("ask", "stop", "new_conversation", "set_auto_events", "save_api_key", "retry_connection",
-                    "shutdown"):
+        if name in ("ask", "stop", "new_conversation", "save_api_key", "retry_connection", "approve", "decline",
+                    "undo_memory", "forget", "remember", "shutdown"):
             return lambda *a: self.calls.append((name, *a))
         raise AttributeError(name)
 
@@ -68,17 +68,22 @@ def main(argv: list[str] | None = None) -> int:
     from eu4_supporter.community import credentials as community_credentials
     community_credentials.keyring = MemoryKeyring()   # nigdy prawdziwy Menedżer poświadczeń
 
+    from dataclasses import replace
+
     from eu4_supporter.contracts import (
-        ActionDone, AnswerDelta, EventDecided, EventDecisionFailed, GameStatus, Progress, StatusChanged,
-        TurnFailed, TurnFinished, TurnStarted, TurnStopped,
+        AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress, ProposalClosed, ProposalShown,
+        Spoken, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
     )
     from eu4_supporter.quick_actions import QuickActions
     from eu4_supporter.ui import texts
+    from eu4_supporter.ui.voice import VoiceInput
+    from eu4_supporter.voice import BAD_KEY
     from eu4_supporter.ui.app import create_app
-    from eu4_supporter.ui.demo import GENERIC_ANSWER, SETUP_ANSWER, SOURCES, entry
+    from eu4_supporter.ui.demo import (
+        CHOICE_ANSWER, GENERIC_ANSWER, MEMORY, MEMORY_NOTE, PROPOSAL_ANSWER, PROPOSAL_LINES, SOURCES,
+    )
     from eu4_supporter.ui.main_window import UI_DEFAULT_ACTIONS, MainWindow, load_quick_actions
     from eu4_supporter.ui.scroll import CONVERSATION
-    from eu4_supporter.ui.views import JournalItem
 
     app = create_app()
     out.mkdir(parents=True, exist_ok=True)
@@ -128,10 +133,12 @@ def main(argv: list[str] | None = None) -> int:
     counter = [0]
 
     def fresh(status: StatusChanged | None = StatusChanged("ready", "Gotowy.", game_ok),
-              quick: QuickActions | None = None) -> MainWindow:
-        counter[0] += 1   # każda scena ma własne szybkie akcje (bez przecieków między zrzutami)
+              quick: QuickActions | None = None, voice: VoiceInput | None = None) -> MainWindow:
+        counter[0] += 1   # każda scena ma własne pliki i klucze (bez przecieków między zrzutami)
+        community_credentials.keyring = MemoryKeyring()
         quick = quick or load_quick_actions(data / f"szybkie-akcje-{counter[0]}.json")
-        w = MainWindow(Recorder(), tray=False, track_game=False, quick_actions=quick)
+        w = MainWindow(Recorder(), tray=False, track_game=False, quick_actions=quick, voice=voice,
+                       ui_settings_path=data / f"ui-{counter[0]}.json")
         w.animations = False   # zrzut bez błysku w połowie animacji
         w.game_client = GAME
         w.start()
@@ -144,12 +151,10 @@ def main(argv: list[str] | None = None) -> int:
         a = UI_DEFAULT_ACTIONS[0]
         w.submit(a.prompt, a.label, quick=True)
         w.handle_event(TurnStarted(5, a.prompt))
-        w.handle_event(Progress(5, "Sprawdzam skarbiec…"))
-        w.handle_event(ActionDone(5, entry("Ustawiłem alerty: bunty, długi, wojna")))
-        w.handle_event(ActionDone(5, entry("Wybrałem rywali: Zakon Krzyżacki, Moskwa, Węgry")))
-        w.handle_event(Progress(5, "Przeglądam doradców…"))
+        w.handle_event(Progress(5, "Czytam wydarzenie…"))
+        w.handle_event(Progress(5, "Sprawdzam sytuację kraju…"))
         if deltas:
-            w.handle_event(AnswerDelta(5, SETUP_ANSWER[:70]))
+            w.handle_event(AnswerDelta(5, CHOICE_ANSWER[:70]))
             w.scroll.cards[-1]._render_answer()   # w aplikacji robi to zegar co 100 ms
         if open_scroll:
             w.open_scroll(CONVERSATION)
@@ -159,9 +164,13 @@ def main(argv: list[str] | None = None) -> int:
         q = "Jak najszybciej zrobić unię z Litwą?"
         w.submit(q)
         w.handle_event(TurnStarted(7, q))
-        w.handle_event(ActionDone(7, entry("Otworzyłem okno dyplomacji Litwy")))
         w.handle_event(AnswerDelta(7, GENERIC_ANSWER))
-        w.handle_event(TurnFinished(7, GENERIC_ANSWER, SOURCES, (entry("Otworzyłem okno dyplomacji Litwy"),)))
+        w.handle_event(TurnFinished(7, GENERIC_ANSWER, SOURCES))
+
+    def scroll_down(w: MainWindow) -> None:
+        settle(w)
+        bar = w.scroll.conversation.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     scenes: list[tuple[str, Callable[[], MainWindow]]] = []
 
@@ -215,10 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     def _():
         return fresh(StatusChanged("suspended", msg_suspended))
 
-    @scene("10-karta-schowana")
+    @scene("10-karta-zwinieta")
     def _():
         w = fresh(StatusChanged("suspended", msg_suspended))
-        w._hide_fix_card("suspended")
+        w.fold()
         return w
 
     @scene("11-tryb-doradcy-zwoj")
@@ -230,15 +239,6 @@ def main(argv: list[str] | None = None) -> int:
     @scene("12-spoczynek")
     def _():
         return fresh()
-
-    @scene("13-spoczynek-ostatnio")
-    def _():
-        w = fresh()
-        w._journal(JournalItem(entry("Otworzyłem prowincję Kraków")))
-        import time as _t
-        w.last_entry_at = _t.monotonic() - 125
-        w._refresh_recent()
-        return w
 
     @scene("14-linia-zwinieta")
     def _():
@@ -299,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         w = fresh()
         working(w, open_scroll=False)
         w.stop()
-        w.handle_event(TurnStopped(5, (entry("Ustawiłem alerty"), entry("Wybrałem rywali"))))
+        w.handle_event(TurnStopped(5))
         w.handle_event(StatusChanged("ready", "Gotowy.", game_ok))
         return w
 
@@ -309,8 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         working(w, open_scroll=True)
         w.submit("Co z Litwą?")
         w.stop()
-        w.handle_event(TurnStopped(5, (entry("Ustawiłem alerty: bunty, długi, wojna"),
-                                       entry("Wybrałem rywali: Zakon Krzyżacki, Moskwa, Węgry"))))
+        w.handle_event(TurnStopped(5))
         return w
 
     @scene("24-odpowiedz-zwoj")
@@ -326,17 +325,14 @@ def main(argv: list[str] | None = None) -> int:
         answered(w)
         return w
 
-    @scene("26-ustaw-kraj-odpowiedz")
+    @scene("26-co-wybrac-odpowiedz")
     def _():
         w = fresh()
         w.open_scroll(CONVERSATION)
         a = UI_DEFAULT_ACTIONS[0]
         w.submit(a.prompt, a.label, quick=True)
         w.handle_event(TurnStarted(9, a.prompt))
-        acts = tuple(entry(t) for t in ("Ustawiłem alerty", "Wybrałem rywali", "Zatrudniłem doradcę",
-                                        "Otworzyłem Sejm", "Dałem przywilej szlachcie"))
-        w.handle_event(TurnFinished(9, SETUP_ANSWER, (), acts))
-        w.scroll.cards[-1]._toggle_changes()
+        w.handle_event(TurnFinished(9, CHOICE_ANSWER, SOURCES))
         return w
 
     @scene("27-zapisz-jako-przycisk")
@@ -345,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
         w.open_scroll(CONVERSATION)
         answered(w)
         w._on_save_link(w.scroll.cards[-1])
+        scroll_down(w)
         return w
 
     @scene("28-przycisk-dodany")
@@ -353,20 +350,20 @@ def main(argv: list[str] | None = None) -> int:
         w.open_scroll(CONVERSATION)
         answered(w)
         w._save_as_button(w.scroll.cards[-1], "Unia z Litwą")
+        scroll_down(w)
         return w
 
     @scene("29-pelna-lista-przyciskow")
     def _():
         store = QuickActions(data / "pelna-lista.json")
-        for label in ("Ustaw kraj", "Co teraz?", "Co byś wybrał?", "Przygotuj wojnę z Zakonem",
-                      "Sprawdź skarbiec i długi", "Wybierz ideę", "Rozwiń prowincje", "Unia z Litwą"):
+        for label in ("Co wybrać?", "Którego doradcę?", "Co teraz?", "Przygotuj wojnę z Zakonem",
+                      "Sprawdź skarbiec i długi", "Wybierz ideę", "Rozwiń prowincje"):
             store.add(label, label)
         w = fresh(quick=store)
         w.open_scroll(CONVERSATION)
         answered(w)
-        settle(w)
         w._on_save_link(w.scroll.cards[-1])
-        w.scroll.conversation.scroll_to_top()   # gracz kliknął link, więc widzi górę tury
+        scroll_down(w)   # gracz kliknął link na końcu tury
         return w
 
     @scene("30-nowa-rozmowa")
@@ -375,58 +372,6 @@ def main(argv: list[str] | None = None) -> int:
         w.open_scroll(CONVERSATION)
         answered(w)
         w.new_conversation()
-        return w
-
-    @scene("31-wydarzenie-auto")
-    def _():
-        w = fresh()
-        w.set_auto_events_initial(True)
-        w.handle_event(EventDecided(entry("Sejm walny: wybrałem Wzmocnij szlachtę", who="auto"), "Sejm walny",
-                                    "Wzmocnij szlachtę", "bo daje stabilność, a masz jej mało"))
-        return w
-
-    @scene("32-wydarzenia-wiele")
-    def _():
-        w = fresh()
-        w.set_auto_events_initial(True)
-        for title in ("Sejm walny", "Bunt chłopski", "Nowy kupiec"):
-            w.handle_event(EventDecided(entry(f"{title}: wybrałem opcję 1", who="auto"), title, "Opcja 1", "bo tak"))
-        return w
-
-    @scene("33-wydarzenia-przelaczone")
-    def _():
-        w = fresh()
-        w.set_auto_events(True)
-        return w
-
-    @scene("34-wydarzenie-nieudane")
-    def _():
-        w = fresh()
-        w.set_auto_events_initial(True)
-        w.handle_event(EventDecisionFailed("Sejm walny", "Nie udało się wybrać opcji. Zdecyduj sam w grze."))
-        return w
-
-    @scene("35-dziennik")
-    def _():
-        w = fresh()
-        w.handle_event(ActionDone(1, entry("Otworzyłem prowincję Kraków", "1444.11.11")))
-        w.handle_event(ActionDone(1, entry("Wybrałem rywali: Zakon, Moskwa, Węgry", "1444.11.12")))
-        w.handle_event(EventDecided(entry("Sejm walny: wybrałem Wzmocnij szlachtę", "1445.2.3", who="auto"),
-                                    "Sejm walny", "Wzmocnij szlachtę", "bo daje stabilność, a masz jej mało"))
-        w.open_journal()
-        settle(w)
-        from eu4_supporter.ui.views import JournalRow
-        rows = [w.scroll.journal_view.rows.itemAt(i).widget() for i in range(w.scroll.journal_view.rows.count())]
-        for row in rows:
-            if isinstance(row, JournalRow) and row.details is not None:
-                row.details.show()
-        w.scroll.request_fit()
-        return w
-
-    @scene("36-dziennik-pusty")
-    def _():
-        w = fresh()
-        w.open_journal()
         return w
 
     @scene("37-blad-tury")
@@ -461,8 +406,15 @@ def main(argv: list[str] | None = None) -> int:
 
     @scene("41-ustawienia")
     def _():
-        w = fresh()
+        w = with_voice()
         w.open_settings()
+        return w
+
+    @scene("56-ustawienia-zapis-rozmow")
+    def _():
+        w = with_voice()
+        w.open_settings()
+        w.scroll.settings_view.save_talks.setChecked(True)
         return w
 
     @scene("42-ustawienia-klucze")
@@ -477,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
     def _():
         w = fresh()
         w.open_settings(section="quick")
-        w._remove_quick("Co byś wybrał?")
+        w._remove_quick("Którego doradcę?")
         return w
 
     @scene("44-klucz-nowy-po-bledzie")
@@ -486,10 +438,214 @@ def main(argv: list[str] | None = None) -> int:
         w.submit("Jak zarobić więcej dukatów?")
         w.handle_event(TurnStarted(3, "Jak zarobić więcej dukatów?"))
         w.handle_event(TurnFailed(3, "Klucz Claude nie działa. Wklej nowy klucz.", "401"))
-        w.open_settings(section="keys")
+        w._paste_new_key(w.scroll.cards[-1])   # schowek jest pusty
         w._handle_key("sk-ant-api03-" + "A1b2" * 20, "clipboard", "settings")
         w.close_scroll()
         return w
+
+    def with_voice() -> MainWindow:
+        w = fresh(voice=VoiceInput(key=lambda: "sk-atrapa"))
+        w.voice.start = lambda: None   # bez prawdziwego mikrofonu
+        w.voice.stop = lambda: None
+        return w
+
+    def listening(w: MainWindow) -> MainWindow:
+        w.talk()
+        for i in range(17):
+            w.ribbon.ask.push_level((0.1, 0.35, 0.8, 0.55, 0.95, 0.3, 0.6)[i % 7])
+        return w
+
+    @scene("45-glos-spoczynek")
+    def _():
+        w = with_voice()
+        w._collapse_line()
+        return w
+
+    @scene("46-glos-slucham")
+    def _():
+        return listening(with_voice())
+
+    @scene("47-glos-zapisuje")
+    def _():
+        w = listening(with_voice())
+        w.talk()
+        return w
+
+    @scene("48-glos-pytanie-wyslane")
+    def _():
+        w = listening(with_voice())
+        w._on_voice_heard("Kogo wybrać: commandant czy army reformer?")
+        return w
+
+    @scene("55-glos-dlugie-pytanie")
+    def _():
+        w = listening(with_voice())
+        w._on_voice_heard("Mam trzech doradców do wyboru, jeden daje dyscyplinę, drugi morale, a trzeci tańszych "
+                          "najemników, i za chwilę zaczynam wojnę z sąsiadem, który ma trochę większą armię, więc "
+                          "którego z nich powinienem wziąć?")
+        w.handle_event(TurnStarted(5, w.scroll.cards[-1].prompt))
+        w.handle_event(Progress(5, "Myślę…"))
+        return w
+
+    @scene("49-glos-odpowiedz")
+    def _():
+        w = with_voice()
+        working(w, open_scroll=False)
+        w.handle_event(TurnFinished(5, "**commandant**\n\n- da dyscyplinę", ()))
+        w._show_speech()
+        return w
+
+    @scene("50-glos-zly-klucz")
+    def _():
+        w = listening(with_voice())
+        w._on_voice_failed(BAD_KEY)
+        return w
+
+    @scene("51-odpowiedz-czeka")
+    def _():
+        w = with_voice()
+        working(w, open_scroll=False)
+        w.handle_event(TurnFinished(5, "**commandant**\n\n- da dyscyplinę", ()))
+        w._collapse_line()
+        return w
+
+    @scene("52-glos-rozmowa")
+    def _():
+        w = with_voice()
+        answered(w)
+        w.on_seal_clicked()
+        return w
+
+    @scene("53-ustawienia-pamiec-pusta")
+    def _():
+        w = with_voice()
+        w.handle_event(MemoryChanged(True))
+        w.open_settings()
+        return w
+
+    @scene("54-pasek-przesuniety")
+    def _():
+        w = with_voice()
+        w.ui_settings.bar_position = (0.68, 0.32)
+        w.on_seal_clicked()
+        return w
+
+    question = "Co jeszcze mam zrobić?"
+    spoken = ("Nadaj gildiom kupieckim przywilej Land of Commerce. Co miesiąc dostaniesz za to dodatkowy punkt "
+              "dyplomatyczny, a za te punkty kupujesz technologie i idee, więc szybciej się rozwiniesz. Płacisz ziemią: "
+              "prowincje będą z czasem oddawać Ci trochę mniej.")
+    long_answer = PROPOSAL_ANSWER.replace("Nadam", "Nadaj") + (
+        "\n\n- **Małżeństwo z Ashikagą:** masz dwóch wolnych dyplomatów, a to Twój senior.\n"
+        "- **Przed pierwszą wojną:** podnieś suwak utrzymania armii, bo stoi na 0%.\n\n"
+        "Jeśli pilniej potrzebujesz złota, sprzedaj zamiast tego tytuły (**Sale of Titles**). Liczby są z gry, wybór to "
+        "moja ocena.")
+
+    def told(w: MainWindow, answer: str = long_answer, *, memory: bool = False,
+             lines: tuple[str, ...] = ()) -> MainWindow:
+        w.submit(question)
+        w.handle_event(TurnStarted(11, question))
+        w.handle_event(Spoken(11, spoken))
+        if memory:
+            w.handle_event(MemoryNote(11, MEMORY_NOTE))
+        if lines:
+            w.handle_event(ProposalShown(11, lines))
+        w.handle_event(TurnFinished(11, answer, ()))
+        return w
+
+    @scene("57-zwiniety-w-pracy")
+    def _():
+        w = with_voice()
+        working(w, open_scroll=False)
+        w.ribbon.fold.click()
+        return w
+
+    @scene("58-zwiniety-odpowiedz-czeka")
+    def _():
+        w = with_voice()
+        w.fold()
+        return told(w)
+
+    @scene("59-odpowiedz-z-pamiecia")
+    def _():
+        return told(with_voice(), memory=True)
+
+    @scene("60-odpowiedz-na-glos")
+    def _():
+        w = told(with_voice())
+        w._show_speech()
+        return w
+
+    @scene("61-zgoda-jedna-zmiana")
+    def _():
+        return told(with_voice(), PROPOSAL_ANSWER, lines=PROPOSAL_LINES[:1])
+
+    @scene("62-zgoda-piec-zmian")
+    def _():
+        w = told(with_voice(), PROPOSAL_ANSWER, lines=PROPOSAL_LINES)
+        w._approve(11)
+        w.handle_event(TurnStarted(12, texts.DO_IT))
+        w.handle_event(ProposalShown(11, PROPOSAL_LINES, note="Zatrzymaj grę spacją i powiedz jeszcze raz: zrób to."))
+        w.handle_event(TurnFailed(12, "Zatrzymaj grę spacją i powiedz jeszcze raz: zrób to."))
+        return w
+
+    @scene("63-zgoda-przy-rozmowie")
+    def _():
+        w = told(with_voice(), PROPOSAL_ANSWER, lines=PROPOSAL_LINES[:1])
+        w.ribbon.line.link.click()
+        return w
+
+    @scene("64-zatrzymany-w-trakcie-zmian")
+    def _():
+        w = told(with_voice(), PROPOSAL_ANSWER, lines=PROPOSAL_LINES[:3])
+        w._approve(11)
+        w.handle_event(TurnStarted(12, texts.DO_IT))
+        w.handle_event(ProposalClosed(11))
+        w.stop()
+        w.handle_event(TurnStopped(12, (), "Zrobione:\n\n- Nadałem gildiom kupieckim przywilej Land of Commerce\n\n"
+                                           "Tego nie zacząłem:\n\n- " + "\n- ".join(PROPOSAL_LINES[1:3])))
+        return w
+
+    @scene("65-dluga-odpowiedz-od-poczatku")
+    def _():
+        w = with_voice()
+        answered(w)
+        w.open_scroll(CONVERSATION)
+        return told(w)
+
+    @scene("66-pamiec-w-rozmowie")
+    def _():
+        w = told(with_voice(), PROPOSAL_ANSWER, memory=True)
+        w.open_scroll(CONVERSATION)
+        scroll_down(w)
+        return w
+
+    @scene("67-ustawienia-pamiec")
+    def _():
+        w = with_voice()
+        w.handle_event(MemoryChanged(True, (MEMORY[0], replace(MEMORY[1], removed=True), MEMORY[2])))
+        w.open_settings()
+        return w
+
+    @scene("68-ustawienia-klucze-rozwiniete")
+    def _():
+        w = with_voice()
+        community_credentials.save_key("openai", "sk-proj-" + "a1B2c3D4" * 6)
+        w.handle_event(MemoryChanged(True, MEMORY))
+        w.open_settings("keys")
+        return w
+
+    @scene("69-inna-kampania")
+    def _():
+        w = told(with_voice())
+        w.open_scroll(CONVERSATION)
+        w.handle_event(ConversationReset("To inna kampania, więc zaczynam nową rozmowę."))
+        return w
+
+    @scene("70-pasek-po-lewej")
+    def _():
+        w = with_voice()
+        w.ui_settings.bar_position = (0.36, 0.8)
+        return told(w)
 
     written = []
     for name, build in scenes:

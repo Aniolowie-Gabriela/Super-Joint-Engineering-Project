@@ -4,7 +4,7 @@ sys.path.insert(0, r"D:\Studia\2026-2027_Zimowy\AI-Python\Projekty\EU4\atlas-eu4
 from eu4_supporter.game.bridge import TongsGameBridge
 LIMIT = int(os.environ.get("LIVE_LIMIT", "1800"))
 async def main(specs):
-    b = TongsGameBridge()
+    b = TongsGameBridge(read_only=False)  # also the procedures the model does not get
     await b.call("tongs_state", {})
     for spec in specs:
         name, _, raw = spec.partition(" ")

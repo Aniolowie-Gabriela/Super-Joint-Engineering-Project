@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import anthropic
 import httpx2
+import pytest
 
 from eu4_supporter.agent.claude import ClaudeClient, first_line, player_message, to_model_turn
 
@@ -61,3 +62,42 @@ def test_player_messages_are_plain():
     assert player_message(conn) == "Brak połączenia z internetem. Spróbuj za chwilę."
     auth = anthropic.AuthenticationError("bad", response=httpx2.Response(401, request=request), body=None)
     assert "klucz" in player_message(auth).lower()
+
+
+@pytest.mark.parametrize("make", [
+    lambda r: anthropic.PaymentRequiredError("x", response=httpx2.Response(402, request=r), body=None),
+    lambda r: anthropic.BadRequestError("Your credit balance is too low to access the Anthropic API.",
+                                        response=httpx2.Response(400, request=r), body=None),
+])
+def test_no_credit_does_not_send_the_player_to_a_new_conversation(make):
+    message = player_message(make(httpx2.Request("POST", "https://api.anthropic.com/v1/messages")))
+    assert "środki" in message and "rozmow" not in message
+
+
+async def test_tools_and_conversation_stay_cached_between_questions():
+    seen = {}
+
+    class Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def get_final_message(self):
+            return NS(stop_reason="end_turn", model="m", content=[NS(type="text", text="ok", citations=None)])
+
+    def stream(**kwargs):
+        seen.update(kwargs)
+        return Stream()
+
+    client = ClaudeClient(client=NS(beta=NS(messages=NS(stream=stream))))
+    await client.stream_turn(system="s", messages=[], tools=[], on_progress=print, on_text=print)
+    # gracz pyta co kilkanaście minut: domyślne 5 minut wygasałoby przed każdym pytaniem
+    assert seen["cache_control"]["ttl"] == seen["system"][0]["cache_control"]["ttl"] == "1h"

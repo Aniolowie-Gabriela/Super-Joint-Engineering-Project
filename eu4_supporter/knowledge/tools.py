@@ -30,8 +30,8 @@ KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
         description=(
             "Searches your own knowledge notes (Polish) before you decide or click: strategy advice with "
             "sources, measured recipes for the game's interface, facts from the game files. Query in Polish "
-            "or English keywords, e.g. \"doradca Polska\" or \"rywale\". Optional filters: kind, tag (a country "
-            "tag like POL or a topic like doradcy, rywale, sejm, idee, handel, wojna). Answers with the best "
+            "or English keywords: the topic of the player's question. Optional filters: kind, tag (a country "
+            "tag or a topic; knowledge_list_tags lists them). Answers with the best "
             "notes, their confidence, sources and date. Every note starts with a label: its shelf and status, "
             "e.g. \"[fakt z plików gry]\" (read from the game files: certain), \"[rada graczy · sprawdzone w "
             "plikach]\", \"[rada graczy · poprawione — patrz Poprawka]\" (the body has a correction from the game "
@@ -148,6 +148,9 @@ class KnowledgeTools:
         return ToolOutcome(_text({"notes": notes}))
 
     def _save(self, args: dict[str, Any]) -> ToolOutcome:
+        if any(str(args[name]).lstrip().startswith("Gracz ") for name in ("title", "body")):
+            # notatki obowiązują we wszystkich kampaniach, a to są słowa z jednej
+            return ToolOutcome(_text("Nie zapisano: to ustalenie z graczem, a nie wiedza o grze."), is_error=True)
         result = self.kb.save(
             title=str(args["title"]), kind=str(args["kind"]), body=str(args["body"]),
             tags=args.get("tags") or [], sources=args.get("sources") or [],

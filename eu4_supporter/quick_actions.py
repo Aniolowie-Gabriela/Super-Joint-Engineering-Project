@@ -28,8 +28,7 @@ class QuickAction:
 DEFAULT_ACTIONS = (
     QuickAction(
         "Co teraz?",
-        "Sprawdź moją sytuację w grze i podaj 3 najważniejsze rzeczy, które warto teraz zrobić, "
-        "każdą z krótkim uzasadnieniem. Niczego nie zmieniaj w grze.",
+        "Co teraz powinienem zrobić i dlaczego?",
     ),
 )
 

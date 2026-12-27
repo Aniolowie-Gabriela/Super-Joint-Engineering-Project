@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen,
     QTextBlockFormat, QTextCharFormat, QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QCheckBox, QLabel, QLayout, QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy,
-    QStyle, QStyleOptionButton, QStylePainter, QTextBrowser, QTextEdit, QWidget, QWidgetItem,
+    QAbstractButton, QApplication, QCheckBox, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit, QPushButton,
+    QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QTextBrowser, QTextEdit, QWidget, QWidgetItem,
 )
 
 from eu4_supporter.ui import theme, win32
@@ -32,29 +33,16 @@ class OverlayWindow(QWidget):
 
     def __init__(self, accept_focus: bool = False) -> None:
         self._accept_focus = accept_focus
-        self._on_top = True
-        super().__init__(None, self._flags())
+        # Flagi zostają stałe: ``setWindowFlags`` chowa okno, zabiera fokus polu i oddaje miejsce nad grą.
+        # Kolejności pilnuje ``MainWindow._keep_on_top``.
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        if not accept_focus:
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.radius = 4
         self.stripe: str | None = None   # kolor paska 3 px z lewej (karta naprawy)
-
-    def _flags(self) -> Qt.WindowType:
-        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
-        if self._on_top:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
-        if not self._accept_focus:
-            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
-        return flags
-
-    def set_on_top(self, on_top: bool) -> None:
-        if on_top == self._on_top:
-            return
-        self._on_top = on_top
-        visible = self.isVisible()
-        self.setWindowFlags(self._flags())
-        if visible:
-            self.show()
 
     close_requested = Signal()
 
@@ -160,7 +148,9 @@ def set_prop(widget: QWidget, name: str, value: object) -> None:
 
 
 class AskButton(QPushButton):
-    """Złoty „Zapytaj Supportera” z podpisem skrótu w drugiej linijce."""
+    """Złoty „Zapytaj” z podpisem w drugiej linijce. Z głosem: mikrofon, a w czasie słuchania fala i kwadrat."""
+
+    BARS = 17
 
     def __init__(self, text: str, hint: str, parent: QWidget | None = None) -> None:
         super().__init__("", parent)
@@ -169,13 +159,65 @@ class AskButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._main = text
         self._hint = hint
+        self._microphone = False
+        self._levels: deque[float] | None = None   # None: nie słucham
         self.setAccessibleName(text)
 
     def set_hint(self, hint: str) -> None:
         self._hint = hint
         self.update()
 
+    def set_microphone(self, on: bool) -> None:
+        self._microphone = on
+        self.update()
+
+    def set_listening(self, on: bool) -> None:
+        self._levels = deque([0.0] * self.BARS, maxlen=self.BARS) if on else None
+        self.update()
+
+    @property
+    def listening(self) -> bool:
+        return self._levels is not None
+
+    def push_level(self, level: float) -> None:
+        if self._levels is not None:
+            self._levels.append(level)
+            self.update()
+
+    def _paint_listening(self) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setBrush(QColor(theme.BUBBLE))
+        p.setPen(QPen(QColor(theme.WORKING), 1))
+        p.drawRoundedRect(r, 3, 3)
+        square = QRectF(r.right() - 32, r.center().y() - 12, 24, 24)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.GOLD))
+        p.drawRoundedRect(square, 6, 6)
+        p.setBrush(QColor(theme.ON_GOLD))
+        p.drawRoundedRect(square.adjusted(7, 7, -7, -7), 2, 2)
+        p.setBrush(QColor(theme.TEXT))
+        left, step = r.left() + 10, (square.left() - 8 - r.left() - 10) / self.BARS
+        for i, level in enumerate(self._levels or ()):
+            height = 3 + level * (r.height() - 15)
+            p.drawRoundedRect(QRectF(left + i * step, r.center().y() - height / 2, 3, height), 1.5, 1.5)
+
+    def _paint_microphone(self, p: QPainter, color: QColor, x: float) -> None:
+        y = self.height() / 2 - 9
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(x + 4, y, 6, 11), 3, 3)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawArc(QRectF(x + 1, y + 2, 12, 12), 180 * 16, 180 * 16)
+        p.drawLine(QPointF(x + 7, y + 14), QPointF(x + 7, y + 17))
+
     def paintEvent(self, event) -> None:  # noqa: N802
+        if self._levels is not None:
+            self._paint_listening()
+            return
         p = QStylePainter(self)
         opt = QStyleOptionButton()
         self.initStyleOption(opt)
@@ -185,70 +227,29 @@ class AskButton(QPushButton):
         p.setPen(QColor(theme.GOLD if outlined else theme.ON_GOLD))
         main = theme.font(14, QFont.Weight.DemiBold)
         r = self.rect()
+        if self._microphone:
+            # mikrofon tuż przed napisem, razem na środku przycisku
+            words = max(QFontMetrics(main).horizontalAdvance(self._main),
+                        QFontMetrics(theme.font(12)).horizontalAdvance(self._hint)) + 4
+            left = max(8, (r.width() - words - 24) // 2)
+            self._paint_microphone(p, QColor(theme.GOLD if outlined else theme.ON_GOLD), left)
+            p.setPen(QColor(theme.GOLD if outlined else theme.ON_GOLD))
+            r = QRect(left + 24, 0, words, r.height())
         if self._hint:
             p.setFont(main)
-            p.drawText(QRect(0, 3, r.width(), 20), Qt.AlignmentFlag.AlignCenter, self._main)
+            p.drawText(QRect(r.x(), 3, r.width(), 20), Qt.AlignmentFlag.AlignCenter, self._main)
             p.setFont(theme.font(12))
             c = QColor(theme.GOLD if outlined else theme.ON_GOLD)
             c.setAlphaF(0.72)
             p.setPen(c)
-            p.drawText(QRect(0, 21, r.width(), 16), Qt.AlignmentFlag.AlignCenter, self._hint)
+            p.drawText(QRect(r.x(), 21, r.width(), 16), Qt.AlignmentFlag.AlignCenter, self._hint)
         else:
             p.setFont(main)
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._main)
 
 
-class EventsToggle(QAbstractButton):
-    """Przełącznik „Wydarzenia: wybierasz Ty / wybiera Supporter” — wygląda jak przełącznik."""
-
-    def __init__(self, label: str, off_text: str, on_text: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._label, self._off, self._on = label, off_text, on_text
-        self.setMinimumHeight(40)
-        self.toggled.connect(lambda _v: self._sync_name())
-        self._sync_name()
-
-    def _sync_name(self) -> None:
-        self.setAccessibleName(f"{self._label} {self.value_text()}")
-
-    def value_text(self) -> str:
-        return self._on if self.isChecked() else self._off
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(120, 40)
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        on = self.isChecked()
-        hover = self.underMouse()
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor(theme.GOLD if (on or hover) else theme.FRAME), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, 3, 3)
-        # suwak 22×12 w pierwszej linijce
-        track = QRectF(8, 7, 22, 12)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.GOLD_PRESS if on else theme.DIVIDER))
-        p.drawRoundedRect(track, 6, 6)
-        knob_x = track.right() - 11 if on else track.left() + 1
-        p.setBrush(QColor(theme.GOLD_HOVER if on else theme.TEXT2))
-        p.drawEllipse(QRectF(knob_x, track.top() + 1, 10, 10))
-        f = theme.font(13)
-        p.setFont(f)
-        fm = QFontMetrics(f)
-        p.setPen(QColor(theme.TEXT2))
-        p.drawText(QRect(36, 3, self.width() - 40, 18), Qt.AlignmentFlag.AlignVCenter, self._label)
-        p.setPen(QColor(theme.GOLD if on else theme.TEXT))
-        value = fm.elidedText(self.value_text(), Qt.TextElideMode.ElideRight, self.width() - 14)
-        p.drawText(QRect(8, 20, self.width() - 12, 18), Qt.AlignmentFlag.AlignVCenter, value)
-
-
 class Seal(QAbstractButton):
-    """Pieczęć 36×36 z pierścieniem stanu i plakietką niewidzianych decyzji."""
+    """Pieczęć 36×36 z pierścieniem stanu i pulsem w czasie pracy. Trzy kropki obok: tu można złapać i przesunąć."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -256,8 +257,8 @@ class Seal(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.ring = theme.GOLD
-        self.badge = 0
         self.pulse = False
+        self.unread = False   # odpowiedź czeka w rozmowie
         self._phase = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(60)
@@ -273,8 +274,8 @@ class Seal(QAbstractButton):
             self._phase = 0.0
         self.update()
 
-    def set_badge(self, count: int) -> None:
-        self.badge = max(0, count)
+    def set_unread(self, unread: bool) -> None:
+        self.unread = unread
         self.update()
 
     def _tick(self) -> None:
@@ -295,14 +296,14 @@ class Seal(QAbstractButton):
         p.setPen(QColor(theme.GOLD))
         p.setFont(theme.font(18, QFont.Weight.Bold, theme.SERIF))
         p.drawText(circle, Qt.AlignmentFlag.AlignCenter, "S")
-        if self.badge:
-            badge = QRectF(23, 0, 18, 18)
-            p.setPen(Qt.PenStyle.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.FRAME))
+        for y in (15, 21, 27):
+            p.drawEllipse(QPointF(40, y), 1.5, 1.5)
+        if self.unread:
+            p.setPen(QPen(QColor(theme.BG), 2))
             p.setBrush(QColor(theme.FLASH))
-            p.drawEllipse(badge)
-            p.setPen(QColor(theme.ON_GOLD))
-            p.setFont(theme.font(11, QFont.Weight.Bold))
-            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(min(self.badge, 9)) + ("+" if self.badge > 9 else ""))
+            p.drawEllipse(QRectF(26, 2, 12, 12))
 
 
 # --------------------------------------------------------------------------- etykiety i tekst
@@ -366,6 +367,7 @@ class AutoHeightBrowser(QTextBrowser):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.document().setDocumentMargin(0)
+        self.document().setIndentWidth(16)
         pal = self.palette()
         pal.setColor(pal.ColorRole.Link, QColor(theme.LINK))
         pal.setColor(pal.ColorRole.Text, QColor(theme.TEXT))
@@ -401,6 +403,12 @@ class AutoHeightBrowser(QTextBrowser):
             fmt = QTextBlockFormat()
             fmt.setLineHeight(self._line_height, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
             cursor.mergeBlockFormat(fmt)
+        gap = QTextBlockFormat()
+        gap.setBottomMargin(8)   # bez odstępów akapity i punkty zlewały się w jedną ścianę tekstu
+        block = self.document().begin()
+        while block.next().isValid():
+            QTextCursor(block).mergeBlockFormat(gap)
+            block = block.next()
         self._fit()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -600,4 +608,24 @@ def label(text: str = "", name: str = "", wrap: bool = False, parent: QWidget | 
     lab.setWordWrap(wrap)
     lab.setTextFormat(Qt.TextFormat.PlainText)
     return lab
+
+
+class NoteRow(QWidget):
+    """Zawinięty tekst i link z prawej: „Zapamiętałem: …” i „Cofnij”, wpis pamięci i „Usuń”."""
+
+    link_clicked = Signal()
+
+    def __init__(self, text: str = "", link: str = "", *, muted: bool = True, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.label = label(text, "muted" if muted else "", wrap=True, parent=self)
+        self.label.setContentsMargins(0, 5, 0, 5)
+        lay.addWidget(self.label, 1, Qt.AlignmentFlag.AlignTop)
+        self.link = link_button(link, parent=self)
+        self.link.setFixedHeight(28)
+        self.link.clicked.connect(self.link_clicked)
+        self.link.setVisible(bool(link))
+        lay.addWidget(self.link, 0, Qt.AlignmentFlag.AlignTop)
 

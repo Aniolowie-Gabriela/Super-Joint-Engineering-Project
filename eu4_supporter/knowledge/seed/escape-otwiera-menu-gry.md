@@ -9,4 +9,4 @@ sources: []
 created: "2026-12-10"
 updated: "2026-12-10"
 ---
-Pierwszy Escape zamyka otwarte okno, drugi otwiera menu gry (okno "menu"). Nie naciskaj Escape dwa razy z rzędu. Okna zamykaj ich własnym przyciskiem zamknięcia (close_button) albo procedurą game_close_windows. Jeśli menu gry jednak się otworzyło, zamknij je jednym Escape i sprawdź odczytem okien, że zniknęło.
+Pierwszy Escape zamyka otwarte okno, drugi otwiera menu gry (okno "menu"). Gdy widzisz otwarte okno "menu", gracz wraca do gry jednym Escape. Okna, które sam otworzyłeś, zamykaj przez game_close_windows.

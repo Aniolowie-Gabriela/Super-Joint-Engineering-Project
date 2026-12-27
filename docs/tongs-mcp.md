@@ -25,12 +25,18 @@ Zainstalowany Tongs MCP 0.37.0 zgłosił 39 narzędzi przez `tools/list`. Poniż
 | Z ilu wątków roboczych korzysta EU4? | `tongs_threads` | Pule wątków, maski CPU i priorytet głównego wątku. |
 | Czy Tongs rejestruje zapytania? | `tongs_journal` | Stan dziennika, ścieżka i liczba wpisów. |
 
+`tongs_state` podaje też `process_start_ms` (start procesu gry) i `session` (1 dla pierwszej gry w procesie, +1 przy każdym wczytaniu). EU4 Supporter składa z nich `GameStatus.run`, np. `1796923561841-3`: po każdym wczytaniu i starcie gry jest inny, więc odczyty i propozycje z poprzedniej rozgrywki przestają obowiązywać. Sama data nie wystarcza, bo dwie nowe kampanie stoją na tym samym dniu.
+
 ## Wskazówki dla klienta z bezpośrednim dostępem do Tongs
 
 1. Wybierz narzędzie spośród tych, które aplikacja udostępniła w tej rozmowie. Opis i schemat parametrów mówią, kiedy go użyć. Jeśli potrzebnego odczytu brakuje, powiedz graczowi, jakich danych nie masz.
 2. O bieżącą wartość zapytaj w chwili zadania pytania. Do odczytu daty użyj `tongs_state` z argumentami `{}`. Pole `date` oznacza dzień kampanii, gdy `in_game` ma wartość `true`.
 3. Gdy brakuje identyfikatora, użyj kontekstu dostępnego w grze. Na pytanie „Kto okupuje tę prowincję?” klient z odpowiednimi odczytami może najpierw pobrać otwartą prowincję przez `tongs_selection`, a potem porównać `owner` i `controller` z `tongs_province`. Nazwa prowincji może zależeć od kultury właściciela.
 4. Odpowiadaj po polsku, podając wartość, o którą zapytał gracz. Brak połączenia oznacza niedostępny odczyt, `in_game: false` oznacza brak otwartej kampanii, a `null` może oznaczać brak danej. Przy odpowiedzi częściowej sprawdź pole `missing`, jeśli narzędzie je zwraca.
+
+## EU4 Supporter: zmiany w grze tylko za zgodą gracza
+
+Supporter nie daje modelowi żadnego narzędzia, które klika w grze bez pytania. Narzędzia z listy `CONSENT_TOOLS` (`eu4_supporter/game/bridge.py`) mają rodzaj `propose`: wywołane przez model niczego nie wysyłają do Tongs, tylko zapisują propozycję. Zmianę wykonuje osobna droga, `perform`, po zgodzie gracza. Zasady i listę okien opisuje [mapa interfejsu](ui-map-1.37.md).
 
 ## Jak klient podłącza odczyt
 

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
-from datetime import datetime
 
 import pytest
 
@@ -19,18 +17,18 @@ os.environ["SUPPORTER_NO_WEBENGINE"] = "1"
 if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
-from eu4_supporter.contracts import EventDecisionFailed, JournalEntry, StatusChanged  # noqa: E402
+from eu4_supporter.contracts import StatusChanged  # noqa: E402
 from eu4_supporter.ui import geometry, texts, theme  # noqa: E402
+from eu4_supporter.ui.line import LineMessage  # noqa: E402
 from eu4_supporter.ui.main_window import MainWindow  # noqa: E402
 from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
 from eu4_supporter.ui.suggestions import SuggestionsView  # noqa: E402
-from eu4_supporter.ui.views import JournalItem  # noqa: E402
 
 
 class Control:
     def __getattr__(self, name):
-        if name in ("ask", "stop", "new_conversation", "set_auto_events", "save_api_key", "retry_connection",
-                    "shutdown"):
+        if name in ("ask", "stop", "new_conversation", "save_api_key", "retry_connection", "approve", "decline",
+                    "undo_memory", "forget", "remember", "shutdown"):
             return lambda *a: None
         raise AttributeError(name)
 
@@ -65,25 +63,6 @@ def settle(w: MainWindow) -> None:
         w._place()
 
 
-def test_recent_line_has_no_prefix_and_keeps_time(win):
-    win._journal(JournalItem(JournalEntry(at=datetime.now(), who="supporter",
-                                          text_pl="Otworzyłem prowincję Kraków", game_date="1444.11.11")))
-    win.last_entry_at = time.monotonic() - 125
-    win._refresh_recent()
-    msg = win.line.get("recent")
-    assert msg.text == "Otworzyłem prowincję Kraków"
-    assert msg.suffix == " · 2 min temu ›"
-
-
-def test_failed_event_keeps_the_instruction_visible(win):
-    win.handle_event(EventDecisionFailed("Sejm walny", "Nie udało się wybrać opcji. Zdecyduj sam w grze."))
-    msg = win.line.get("events")
-    assert msg.text == "Nie udało się wybrać opcji. Zdecyduj sam w grze."   # tytuł zjadał „Zdecyduj sam”
-    assert "Sejm walny" in msg.tooltip
-    win.handle_event(EventDecisionFailed("Bunt", "Zdecyduj sam."))
-    assert win.line.get("events").text == "Bunt: Zdecyduj sam."            # krótki: z tytułem
-
-
 def test_fix_card_sits_on_the_ribbon_when_line_is_hidden(win):
     win.handle_event(StatusChanged("no_game", "Uruchom EU4 przez Anvil, a potem kliknij Połącz ponownie."))
     settle(win)
@@ -104,13 +83,13 @@ def test_scrollbar_only_when_content_overflows(win):
 
 
 def test_line_link_sits_right_after_text(win):
-    win.set_auto_events(True)
+    win.line.set("confirm", LineMessage("Klucz zapisany ·", link=texts.UNDO))
     settle(win)
     label, link = win.ribbon.line.label, win.ribbon.line.link
     assert link.isVisible()
     assert link.text() == texts.UNDO
     assert label.maximumWidth() < win.layout.width // 2 + 120   # nie rozpycha się na całą linię
-    win.set_auto_events(False, undo=False)
+    win.line.set("confirm", LineMessage("Klucz zapisany"))
     settle(win)
     assert not link.isVisible()
     assert label.maximumWidth() > 10_000

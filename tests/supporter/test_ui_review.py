@@ -45,8 +45,8 @@ class Recorder:
         self.calls: list[tuple] = []
 
     def __getattr__(self, name):
-        if name in ("ask", "stop", "new_conversation", "set_auto_events", "save_api_key", "retry_connection",
-                    "shutdown"):
+        if name in ("ask", "stop", "new_conversation", "save_api_key", "retry_connection", "approve", "decline",
+                    "undo_memory", "forget", "remember", "shutdown"):
             return lambda *args: self.calls.append((name, *args))
         raise AttributeError(name)
 
@@ -99,12 +99,16 @@ def test_ui_settings_reads_legacy_key_and_keeps_other_keys(tmp_path):
     settings = UiSettings.load(path)
     assert settings.lock_mouse is False                       # stary zapis pierwszej wersji UI
     assert settings.save(path)
-    assert json.loads(path.read_text(encoding="utf-8")) == {"inne": 7, "mouse_lock": False}
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "inne": 7, "mouse_lock": False, "read_aloud": True, "save_talks": False}
 
 
-def test_lock_mouse_checkbox_reaches_core_setting(win):
-    win.scroll.settings_view.lock_mouse.setChecked(False)
+def test_turning_reading_off_does_not_switch_the_mouse_lock_back_on(qapp, control):
+    UiSettings(lock_mouse=False).save()
+    w = make_window(control)
+    w.scroll.settings_view.read_aloud.setChecked(False)
     assert input_guard.mouse_lock_setting() is False
+    dispose(w)
 
 
 # --------------------------------------------------------------------------- okno gry
@@ -186,13 +190,11 @@ def test_plain_question_still_sent(win, control):
 def test_actions_during_loading_reach_core_on_attach(qapp):
     w = make_window(None)
     try:
-        w.set_auto_events(True)                                # przełącznik ruszony przed rdzeniem
         w._handle_key(ANTHROPIC, "paste", "settings")          # klucz wklejony przed rdzeniem
         assert w.submit("Pytanie")
         runtime = Recorder()
-        w.attach_control(runtime, auto_events=False)           # zapamiętane w rdzeniu: False
-        assert runtime.calls == [("save_api_key", ANTHROPIC), ("set_auto_events", True), ("ask", "Pytanie")]
-        assert w.ribbon.toggle.isChecked()                     # wybór gracza nie został nadpisany
+        w.attach_control(runtime)
+        assert runtime.calls == [("save_api_key", ANTHROPIC), ("ask", "Pytanie")]
         assert w._pending_key is None
     finally:
         dispose(w)

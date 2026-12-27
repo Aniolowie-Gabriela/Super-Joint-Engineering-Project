@@ -13,16 +13,19 @@ from mcp_types import CallToolResult, ImageContent, TextContent, Tool, ToolAnnot
 
 from eu4_supporter.contracts import GameBridge
 from eu4_supporter.game.bridge import (
+    ADVISOR_TOOLS,
+    CONSENT_TOOLS,
     EXCLUDED_TOOLS,
     MAX_TEXT_CHARS,
     MSG_MENU,
     MSG_NO_GAME,
     MSG_NO_INPUT,
+    PROPOSAL_ONLY,
     TongsGameBridge,
     act_summary,
     to_outcome,
 )
-from eu4_supporter.game.procedures import PROCEDURE_NAMES
+from eu4_supporter.game.procedures import PROCEDURE_NAMES, PROCEDURE_SPECS
 
 # Command types as tongs-mcp 0.37 declares them (tool_commands()).
 TYPES = {
@@ -104,6 +107,12 @@ def game(tmp_path: Path) -> Path:
 
 
 def make(server: FakeServer, game: Path | None) -> TongsGameBridge:
+    """With every tool, also those that change the game (the model never gets those: ``make_advisor``)."""
+    return TongsGameBridge(lambda: server, game, command_types=lambda: TYPES, find_dir=lambda: None, read_only=False)
+
+
+def make_advisor(server: FakeServer, game: Path | None) -> TongsGameBridge:
+    """As the app makes it."""
     return TongsGameBridge(lambda: server, game, command_types=lambda: TYPES, find_dir=lambda: None)
 
 
@@ -120,7 +129,7 @@ async def test_specs_exclude_dangerous_tools_and_sort(game: Path) -> None:
     assert {"game_screenshot", "game_files_search", "game_file_read"} <= set(names)
     assert {"game_ui_read", "game_ui_windows", "game_tooltip"} <= set(names)
     assert "tongs_ui_tree" not in names and "tongs_ui_find" in names
-    assert len(names) == len(TYPES) - len(EXCLUDED_TOOLS) + 6 + len(PROCEDURE_NAMES)
+    assert len(names) == len(TYPES) - len(EXCLUDED_TOOLS) + 7 + len(PROCEDURE_NAMES)
     assert PROCEDURE_NAMES <= set(names)
     kinds = {s.name: s.kind for s in specs}
     assert kinds["tongs_state"] == kinds["tongs_ui_find"] == kinds["game_screenshot"] == "read"
@@ -132,8 +141,93 @@ async def test_specs_exclude_dangerous_tools_and_sort(game: Path) -> None:
     assert server.listed == 1
 
 
+# Everything that changes the player's country and nobody asked for, by its real name. The model must not even
+# see these.
+CHANGES_THE_GAME = {
+    "tongs_ui_click", "tongs_click_point", "tongs_key", "tongs_text", "tongs_move", "tongs_event_choose",
+    "tongs_unit_drill", "tongs_unit_split", "tongs_unit_merge", "tongs_pause", "tongs_resume", "tongs_speed",
+    "game_advisors_fill", "game_diplomatic_action", "game_army_move", "game_armies_move", "game_alert_dismiss",
+    "game_sejm_debate",
+}
+# What it may propose: the player agrees first (test_consent_execution.py).
+PROPOSED = {
+    "game_advisor_hire", "game_rivals_set", "game_estate_privilege_grant", "game_crown_land", "game_budget_set",
+    "game_general_recruit", "game_edict_set",
+}
+
+
+async def test_the_model_gets_tools_that_look_and_proposals(game: Path) -> None:
+    specs = await make_advisor(FakeServer(), game).tool_specs()
+    names = {s.name for s in specs}
+    assert CONSENT_TOOLS == PROPOSED and not ADVISOR_TOOLS & CONSENT_TOOLS
+    assert names == ADVISOR_TOOLS | CONSENT_TOOLS  # every name on the lists exists, nothing else gets in
+    assert not names & (CHANGES_THE_GAME | EXCLUDED_TOOLS)
+    # "read" tools run at once, without a pause or a "changed in the game" entry; never one that changes the game
+    assert {s.name: s.kind for s in specs} == {n: "propose" if n in PROPOSED else "read" for n in names}
+    # a new procedure has to be put on one side or the other
+    assert {s.name for s in PROCEDURE_SPECS} <= names | CHANGES_THE_GAME
+
+
+async def test_proposals_say_so_and_take_only_what_the_player_agrees_to(game: Path) -> None:
+    specs = {s.name: s for s in await make_advisor(FakeServer(), game).tool_specs() if s.kind == "propose"}
+    assert PROPOSAL_ONLY.startswith("PROPOSAL ONLY: nothing happens in the game when you call this.")
+    for spec in specs.values():
+        assert spec.description.startswith(PROPOSAL_ONLY), spec.name
+        assert not {"keep_open", "candidate", "assign_to", "replace"} & set(spec.input_schema["properties"]), spec.name
+        assert spec.input_schema["additionalProperties"] is False
+    assert specs["game_advisor_hire"].input_schema["required"] == ["slot", "name"]
+    # the procedures themselves keep their arguments
+    assert "keep_open" in next(s for s in PROCEDURE_SPECS if s.name == "game_budget_set").input_schema["properties"]
+
+
+async def test_the_tool_list_is_the_same_to_the_byte_every_time(game: Path) -> None:
+    """It is paid for in every prompt: another byte and the whole prompt cache is written again."""
+    def packed(specs: list[Any]) -> str:
+        return json.dumps([[s.name, s.description, s.input_schema, s.kind] for s in specs])
+
+    bridge = make_advisor(FakeServer(), game)
+    first = packed(await bridge.tool_specs())
+    await bridge.plan("game_budget_set", {"slider": "colonial", "percent": 0})
+    assert packed(await bridge.tool_specs()) == first == packed(await make_advisor(FakeServer(), game).tool_specs())
+
+
+async def test_the_app_makes_the_bridge_that_only_looks_and_proposes() -> None:
+    from eu4_supporter import runtime
+    assert {s.name for s in await runtime._default_bridge().tool_specs()} <= ADVISOR_TOOLS | CONSENT_TOOLS
+
+
+@pytest.mark.parametrize("name", sorted(PROPOSED))
+async def test_a_proposal_called_as_a_tool_sends_nothing_to_the_game(game: Path, name: str) -> None:
+    for bridge_of in (make, make_advisor):
+        server = FakeServer()
+        for args in ({}, {"slot": "adm", "name": "Jan Judycki"}, {"slider": "colonial", "percent": 0}):
+            outcome = await bridge_of(server, game).call(name, args)
+            assert outcome.is_error and "after the player agrees" in outcome.content[0]["text"]
+        assert server.calls == []
+
+
+@pytest.mark.parametrize("name", sorted(CHANGES_THE_GAME))
+async def test_a_tool_that_changes_the_game_is_refused_even_when_asked_for_by_name(game: Path, name: str) -> None:
+    server = FakeServer()
+    outcome = await make_advisor(server, game).call(name, {})
+    assert outcome.is_error and "Unknown tool" in outcome.content[0]["text"]
+    assert server.calls == []
+
+
+async def test_prompt_and_tool_descriptions_name_only_tools_the_model_has(game: Path) -> None:
+    import re
+
+    from eu4_supporter.agent.prompts import SYSTEM_PROMPT
+    known = {s.name for s in await make(FakeServer(), game).tool_specs()}
+    specs = await make_advisor(FakeServer(), game).tool_specs()
+    for where, text in [("prompt", SYSTEM_PROMPT), *((s.name, f"{s.description} {s.input_schema}") for s in specs)]:
+        missing = set(re.findall(r"\b(?:game|tongs)_[a-z_]+", text)) & known - ADVISOR_TOOLS - CONSENT_TOOLS
+        assert not missing, (where, missing)
+
+
 async def test_kind_falls_back_to_annotations(game: Path) -> None:
-    bridge = TongsGameBridge(lambda: FakeServer(), game, command_types=lambda: {}, find_dir=lambda: None)
+    bridge = TongsGameBridge(lambda: FakeServer(), game, command_types=lambda: {}, find_dir=lambda: None,
+                             read_only=False)
     kinds = {s.name: s.kind for s in await bridge.tool_specs()}
     assert kinds["tongs_country"] == "read"
     assert kinds["tongs_key"] == "act"
@@ -143,9 +237,9 @@ async def test_without_tongs_only_own_tools(game: Path) -> None:
     def broken() -> Any:
         raise ImportError("No module named 'tongs_mcp'")
 
-    bridge = TongsGameBridge(broken, game, command_types=lambda: TYPES, find_dir=lambda: None)
+    bridge = TongsGameBridge(broken, game, command_types=lambda: TYPES, find_dir=lambda: None, read_only=False)
     assert [s.name for s in await bridge.tool_specs()] == sorted([
-        "game_file_read", "game_files_search", "game_screenshot", "game_tooltip", "game_ui_read",
+        "game_events", "game_file_read", "game_files_search", "game_screenshot", "game_tooltip", "game_ui_read",
         "game_ui_windows", *PROCEDURE_NAMES,
     ])
     assert (await bridge.call("game_close_windows", {})).is_error
@@ -313,6 +407,27 @@ async def test_status_ok_with_player_cached_per_date(game: Path) -> None:
     assert server.names().count("tongs_player") == 2
 
 
+async def test_status_names_the_run_of_the_game(game: Path) -> None:
+    state = {**STATE_PAUSED, "session": 3, "process_start_ms": 1796923561841}
+    server = FakeServer({"tongs_state": lambda args: state, "tongs_player": {"ok": True, "tag": "POL"}})
+    bridge = make(server, game)
+    assert (await bridge.status()).run == "1796923561841-3"
+    del state["session"]
+    assert (await bridge.status()).run is None
+    state.update(in_game=False, session=3)
+    assert (await bridge.status()).run is None
+
+
+async def test_another_campaign_on_the_same_day_is_another_country(game: Path) -> None:
+    """Every campaign starts on 1444.11.11: cached by the date alone, the second one kept the first one's tag."""
+    state = {**STATE_PAUSED, "session": 1, "process_start_ms": 1000}
+    player = {"ok": True, "tag": "POL"}
+    bridge = make(FakeServer({"tongs_state": lambda args: state, "tongs_player": lambda args: player}), game)
+    assert (await bridge.status()).player_tag == "POL"
+    state["session"], player["tag"] = 2, "JAP"
+    assert (await bridge.status()).player_tag == "JAP"
+
+
 async def test_status_without_game_dir_skips_settings() -> None:
     server = FakeServer({"tongs_state": STATE_RUNNING, "tongs_player": {"ok": True, "tag": "POL"}})
     status = await make(server, None).status()
@@ -387,11 +502,29 @@ async def test_open_events(game: Path) -> None:
     assert await make(failing, game).open_events() == []
 
 
-async def test_choose_event(game: Path) -> None:
-    server = FakeServer({"tongs_event_choose": {"ok": True, "closed": True}})
-    outcome = await make(server, game).choose_event(1, 2)
-    assert server.calls == [("tongs_event_choose", {"event": 1, "option": 2})]
-    assert not outcome.is_error and outcome.summary == "Wybrałem opcję 2 w wydarzeniu"
+async def test_events_tool_joins_the_options_with_their_effects_from_the_files(game: Path) -> None:
+    write(game / "events" / "flavorPOL.txt",
+          "namespace = flavor_pol\ncountry_event = {\n\tid = flavor_pol.5\n"
+          "\toption = {\n\t\tname = \"EVTOPTA5\"\n\t\tadd_dip_power = 100\n\t}\n}\n")
+    events = [{"number": 1, "id": "flavor_pol.5", "title": "Jan Brozek", "description": "A scholar.",
+               "options": [{"number": 1, "text": "Hire him", "enabled": True, "option_key": "EVTOPTA5"},
+                           {"number": 2, "text": "Ignore him", "enabled": False, "option_key": "EVTOPTB5"}]},
+              {"number": 2, "id": "unknown.1", "title": "Odd", "options": []}]
+    server = FakeServer({"tongs_event_list": {"ok": True, "events": events}})
+    outcome = await make_advisor(server, game).call("game_events", {})
+    body = outcome.content[0]["text"]
+    assert not outcome.is_error
+    assert "1. Hire him [EVTOPTA5]" in body and "2. Ignore him [EVTOPTB5] (disabled)" in body
+    assert "about: event:flavor_pol.5)" in body  # gotowe wskazanie dla pamięci rad
+    assert "add_dip_power = 100" in body and "Event 2: Odd" in body and "not found" in body
+    assert server.names() == ["tongs_event_list"]
+
+
+async def test_events_tool_without_events_or_game(game: Path) -> None:
+    empty = await make_advisor(FakeServer({"tongs_event_list": {"ok": True, "events": []}}), game).call("game_events", {})
+    assert not empty.is_error and empty.content[0]["text"] == "No event is open."
+    gone = await make_advisor(FakeServer({"tongs_event_list": ToolError("pipe gone")}), game).call("game_events", {})
+    assert gone.is_error  # „no event” and „I could not look” are two different answers
 
 
 async def test_event_definition(game: Path) -> None:
@@ -487,7 +620,8 @@ async def test_with_real_tongs_server(game: Path) -> None:
     from tongs_mcp.server import build_server
 
     lines: list[str] = []
-    bridge = TongsGameBridge(lambda: build_server(lambda: FakePipe(lines)), game, find_dir=lambda: None)
+    bridge = TongsGameBridge(lambda: build_server(lambda: FakePipe(lines)), game, find_dir=lambda: None,
+                             read_only=False)
     specs = {s.name: s for s in await bridge.tool_specs()}
     assert not EXCLUDED_TOOLS & specs.keys()
     assert specs["tongs_province_open"].kind == "act" and specs["tongs_country"].kind == "read"
@@ -516,7 +650,7 @@ async def test_registry_error_becomes_one_polish_message(game: Path) -> None:
                        ("game_country_overview", {})):
         outcome = await bridge.call(name, args)
         assert outcome.is_error and outcome.content == [{"type": "text", "text": MSG_REGISTRY}], name
-    assert MSG_REGISTRY.startswith("Gra przestała udostępniać Supporterowi odczyt okien (błąd Tongs).")
+    assert MSG_REGISTRY.startswith("Gra przestała udostępniać Supporterowi odczyt okien. Zapisz grę")
 
 
 async def test_registry_error_while_reading_all_windows(game: Path) -> None:
