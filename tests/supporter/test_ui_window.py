@@ -230,6 +230,8 @@ def test_settings_single_key_field_routes_by_prefix(win, control, fake_keyring):
     assert sv.community_labels["gemini"].text() == "Gemini: zapisany ✓"
     assert sv.community_labels["openai"].text() == "OpenAI: brak"
     win._handle_key(ANTHROPIC, "clipboard", "settings")
+    assert ("save_api_key", ANTHROPIC) not in control.calls   # stary klucz: najpierw pytanie
+    sv.replace_key.click()
     assert ("save_api_key", ANTHROPIC) in control.calls
     assert sv.key_result.text() == texts.MAIN_KEY_SAVED_MSG
     win._handle_key("cokolwiek", "paste", "settings")
@@ -676,3 +678,39 @@ def test_busy_text_does_not_import_core(monkeypatch):
     monkeypatch.delitem(sys.modules, "eu4_supporter.runtime", raising=False)
     assert busy_text() == "Supporter jeszcze pracuje. Poczekaj albo go zatrzymaj."
     assert "eu4_supporter.runtime" not in sys.modules
+
+
+def test_openai_key_can_be_pasted_in_its_own_row_or_field(win, fake_keyring):
+    from PySide6.QtWidgets import QApplication
+
+    first, second = "sk-proj-" + "a" * 60, "sk-proj-" + "b" * 60
+    saved = lambda: fake_keyring.store.get(("EU4 Supporter", "openai"))   # noqa: E731
+    win.open_settings(section="keys")
+    sv = win.scroll.settings_view
+    assert sv.keys.name.text().startswith(texts.KEYS_NO_OPENAI)
+    assert not sv.community_paste["openai"].isHidden() and not sv.key_field.isHidden()
+    QApplication.clipboard().setText(ANTHROPIC)
+    sv.community_paste["openai"].click()
+    assert saved() is None and sv.key_result.text() == texts.WRONG_KEY.format(found="Claude", wanted="OpenAI")
+    QApplication.clipboard().setText(f"OPENAI_API_KEY={first}\n")
+    sv.community_paste["openai"].click()
+    assert saved() == first and sv.key_result.text() == texts.OPENAI_KEY_SAVED
+    assert ("EU4 Supporter", "gemini") not in fake_keyring.store
+    sv.key_field.key_entered.emit(second, "paste")
+    assert saved() == first and not sv.key_question.isHidden()
+    sv.keep_key.click()
+    assert saved() == first and sv.key_question.isHidden() and sv.key_result.text() == texts.KEY_KEPT
+    sv.key_field.key_entered.emit(second, "paste")
+    sv.replace_key.click()
+    assert saved() == second
+    sv.key_field.key_entered.emit(first, "paste")
+    win.fold()   # wyjście z Ustawień: stary zostaje
+    assert sv._replace is None and saved() == second
+
+
+def test_a_named_key_is_never_taken_for_another_service():
+    from eu4_supporter.ui.keys import classify_key, clean_key
+
+    assert classify_key(clean_key("OPENAI_API_KEY=sk-proj-" + "a" * 40)) == "openai"
+    assert classify_key(clean_key('export ANTHROPIC_API_KEY="sk-ant-' + "a" * 60 + '"')) == "anthropic"
+    assert classify_key("cokolwiek-sk-" + "a" * 40) == "unknown"

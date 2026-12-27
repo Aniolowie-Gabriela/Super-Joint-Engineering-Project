@@ -14,6 +14,7 @@ from eu4_supporter import credentials
 from eu4_supporter.community import credentials as community_credentials
 
 _INVISIBLE = re.compile(r"[\s​-‏ -  -⁤﻿ ­]+")
+_NAME = re.compile(r"^(?:export|set)?[A-Za-z_]*API_?KEY[=:]", re.IGNORECASE)   # „OPENAI_API_KEY=sk-…” z pliku .env
 _EDGE_QUOTES = "\"'`“”„‘’«»"
 
 KeyKind = Literal["anthropic", "anthropic_truncated", "openai", "gemini", "unknown", "empty"]
@@ -23,7 +24,7 @@ def clean_key(text: str | None) -> str:
     """Usuwa białe znaki (także w środku: złamane linijki), znaki niewidoczne i cudzysłowy na brzegach."""
     if not text:
         return ""
-    key = _INVISIBLE.sub("", text)
+    key = _NAME.sub("", _INVISIBLE.sub("", text))
     while key and key[0] in _EDGE_QUOTES:
         key = key[1:]
     while key and key[-1] in _EDGE_QUOTES:
@@ -39,7 +40,7 @@ def classify_key(key: str) -> KeyKind:
         return "anthropic" if credentials.looks_like_api_key(key) else "anthropic_truncated"
     if key.startswith("sk-"):
         return "openai" if community_credentials.looks_like_key("openai", key) else "unknown"
-    if len(key) >= 30 and community_credentials.looks_like_key("gemini", key):
+    if len(key) >= 30 and "sk-" not in key and "=" not in key and community_credentials.looks_like_key("gemini", key):
         return "gemini"
     return "unknown"
 

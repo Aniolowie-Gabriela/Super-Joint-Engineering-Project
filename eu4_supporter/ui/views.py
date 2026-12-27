@@ -8,8 +8,11 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QW
 from eu4_supporter.contracts import MemoryEntry
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
-from eu4_supporter.ui.keys import clean_key
-from eu4_supporter.ui.widgets import CheckBox, NoteRow, discard, label, link_button, set_prop
+from eu4_supporter.ui.keys import classify_key, clean_key
+from eu4_supporter.ui.widgets import CheckBox, KeyField, NoteRow, discard, label, link_button, outline_button, set_prop
+
+
+KEY_NAMES = {"anthropic": "Claude", "openai": "OpenAI", "gemini": "Gemini"}
 
 
 class Fold(QWidget):
@@ -51,6 +54,7 @@ class SettingsView(QWidget):
     talks_export_requested = Signal()
     key_entered = Signal(str, str)          # (klucz po clean_key, źródło)
     key_page_requested = Signal()
+    openai_page_requested = Signal()
     delete_key_requested = Signal(str)      # "openai" | "gemini"
     quick_remove_requested = Signal(str)
     quick_undo_requested = Signal()
@@ -87,12 +91,30 @@ class SettingsView(QWidget):
         # klucze
         self.keys = Fold(self)
         self.paste_key = link_button(texts.PASTE_NEW_KEY, parent=self.keys)
-        self.paste_key.clicked.connect(self.paste)
+        self.paste_key.clicked.connect(lambda: self.paste())
         self.keys.row.addWidget(self.paste_key)
         lay.addWidget(self.keys)
         self.key_result = label("", "hint", wrap=True, parent=self)
         self.key_result.hide()
         lay.addWidget(self.key_result)
+        self._replace = None   # co zrobić po „Podmień klucz”; klucza nie trzymamy nigdzie indziej
+        self.key_question = QWidget(self)
+        asked = QVBoxLayout(self.key_question)
+        asked.setContentsMargins(0, 0, 0, 4)
+        asked.setSpacing(6)
+        self.key_question_text = label("", wrap=True, parent=self.key_question)
+        asked.addWidget(self.key_question_text)
+        answers = QHBoxLayout()
+        self.replace_key = outline_button(texts.REPLACE_KEY, self.key_question)
+        self.replace_key.clicked.connect(lambda: self._answer_replace(True))
+        self.keep_key = outline_button(texts.KEEP_KEY, self.key_question)
+        self.keep_key.clicked.connect(lambda: self._answer_replace(False))
+        answers.addWidget(self.replace_key)
+        answers.addWidget(self.keep_key)
+        answers.addStretch(1)
+        asked.addLayout(answers)
+        self.key_question.hide()
+        lay.addWidget(self.key_question)
         lay.addWidget(self.keys.body)
         self.main_key = label("", wrap=True, parent=self.keys.body)
         self.keys.inside.addWidget(self.main_key)
@@ -105,6 +127,7 @@ class SettingsView(QWidget):
         # Jeden wiersz „OpenAI — · Gemini —” był szyfrem, a „Usuń klucz na zawsze” rozpychał go poza zwój.
         self.community_labels: dict[str, QLabel] = {}
         self.community_remove: dict[str, object] = {}
+        self.community_paste: dict[str, object] = {}
         for provider in ("openai", "gemini"):
             row = QWidget(self.keys.body)
             cl = QHBoxLayout(row)
@@ -113,6 +136,10 @@ class SettingsView(QWidget):
             lab = label("", parent=row)
             self.community_labels[provider] = lab
             cl.addWidget(lab)
+            paste = link_button(texts.PASTE_KEY, texts.PASTE_KEY_TIP.format(name=KEY_NAMES[provider]), parent=row)
+            paste.clicked.connect(lambda _=False, p=provider: self.paste(p))
+            self.community_paste[provider] = paste
+            cl.addWidget(paste)
             rm = link_button(texts.REMOVE, parent=row)
             rm.clicked.connect(lambda _=False, p=provider: self._remove_clicked(p))
             self.community_remove[provider] = rm
@@ -120,6 +147,15 @@ class SettingsView(QWidget):
             cl.addStretch(1)
             row.setFixedHeight(28)
             self.keys.inside.addWidget(row)
+        where_openai = link_button(texts.OPENAI_KEY_WHERE, parent=self.keys.body)
+        where_openai.setStyleSheet("padding-left: 0;")
+        where_openai.clicked.connect(self.openai_page_requested)
+        self.keys.inside.addWidget(where_openai, 0, Qt.AlignmentFlag.AlignLeft)
+        self.key_field = KeyField(self.keys.body)
+        self.key_field.setPlaceholderText(texts.KEY_PLACEHOLDER)
+        self.key_field.setAccessibleName("Klucz")
+        self.key_field.key_entered.connect(self.key_entered)
+        self.keys.inside.addWidget(self.key_field)
         self._armed: str | None = None
         self._arm_timer = QTimer(self)
         self._arm_timer.setSingleShot(True)
@@ -176,7 +212,8 @@ class SettingsView(QWidget):
     # ------------------------------------------------------------------ klucze
 
     def set_key_status(self, main_saved: bool, community: dict[str, bool]) -> None:
-        self.keys.set_text(texts.KEYS_SAVED if main_saved else texts.KEYS_MISSING)
+        self.keys.set_text(texts.KEYS_MISSING if not main_saved else texts.KEYS_SAVED if community.get("openai")
+                           else texts.KEYS_NO_OPENAI)
         self.keys.name.setStyleSheet("" if main_saved else f"border-left: 3px solid {theme.ERROR}; padding-left: 6px;")
         if not main_saved:
             self.keys.open()
@@ -208,10 +245,44 @@ class SettingsView(QWidget):
             set_prop(button, "danger", False)
         self._armed = None
 
-    def paste(self) -> None:
-        self.key_entered.emit(clean_key(QApplication.clipboard().text()), "clipboard")
+    def paste(self, wanted: str = "") -> None:
+        """Ze schowka; ``wanted``: z wiersza jednej usługi, więc klucza innej tam nie bierzemy."""
+        key = clean_key(QApplication.clipboard().text())
+        found = classify_key(key)
+        if isinstance(wanted, str) and wanted and found in KEY_NAMES and found != wanted:
+            self.show_key_result(texts.WRONG_KEY.format(found=KEY_NAMES[found], wanted=KEY_NAMES[wanted]), True)
+            return
+        self.key_entered.emit(key, "clipboard")
+
+    def ask_replace_key(self, name: str, replace) -> None:
+        """Podmiana jest nieodwracalna, więc najpierw pytamy. Wyjście z Ustawień znaczy „zostaw stary”."""
+        self._hide_key_result()
+        self._replace = replace
+        self.key_question_text.setText(texts.REPLACE_KEY_ASK.format(name=name))
+        self.key_question.show()
+        self.resized.emit()
+
+    def _answer_replace(self, yes: bool) -> None:
+        replace = self._forget_question()
+        if yes and replace is not None:
+            replace()
+        elif not yes:
+            self.show_key_result(texts.KEY_KEPT)
+
+    def _forget_question(self):
+        replace, self._replace = self._replace, None
+        self.key_question.hide()
+        self.resized.emit()
+        return replace
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self._replace is not None:
+            self._forget_question()
 
     def show_key_result(self, text: str, error: bool = False) -> None:
+        if self._replace is not None:   # nowe wklejenie z błędem: poprzednie pytanie już nie obowiązuje
+            self._forget_question()
         self.key_result.setText(text)
         set_prop(self.key_result, "warn", error)
         self.key_result.show()

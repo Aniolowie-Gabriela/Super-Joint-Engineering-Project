@@ -163,6 +163,7 @@ def test_normal_questions_pass(text):
 
 def test_key_pasted_into_question_is_saved_not_sent(win, control):
     win.open_scroll(CONVERSATION)
+    win.status_code = "no_key"
     win._on_field_submitted(ANTHROPIC[:30] + "\n" + ANTHROPIC[30:])
     assert ("save_api_key", ANTHROPIC) in control.calls
     assert "ask" not in control.names()

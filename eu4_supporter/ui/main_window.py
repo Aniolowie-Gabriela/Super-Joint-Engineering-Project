@@ -86,6 +86,7 @@ UI_DEFAULT_ACTIONS = (
 )
 
 GAME_CODES = ("no_game", "menu", "no_input", "suspended", "unsupported")
+OPENAI_PAGE = "https://platform.openai.com/api-keys"
 ERROR_CODES = ("offline", "api_error")
 FIX_CARDS = {   # kod → (przycisk, kolor paska)
     "no_game": (texts.RECONNECT, theme.NOGAME),
@@ -317,6 +318,7 @@ class MainWindow(QObject):
         sv.save_talks_changed.connect(self._on_save_talks)
         sv.talks_folder_requested.connect(self._open_talks)
         sv.talks_export_requested.connect(self._export_talks)
+        sv.openai_page_requested.connect(lambda: open_external(OPENAI_PAGE))
         sv.key_entered.connect(lambda key, source: self._handle_key(key, source, "settings"))
         sv.key_page_requested.connect(lambda: self._open_link(texts.KEY_PAGE_URL))
         sv.delete_key_requested.connect(self._delete_community_key)
@@ -1198,7 +1200,15 @@ class MainWindow(QObject):
         self.key.show_status(texts.KEY_PAGE_OPENED)
         self._place()
 
-    def _handle_key(self, key: str, source: str, where: str) -> None:
+    def _key_exists(self, kind: str) -> bool:
+        if kind == "anthropic":   # klucza odrzuconego przed chwilą nie ma czego żałować
+            return self.status_code not in (None, "no_key") and self.failed_for_key is None
+        try:
+            return community_credentials.load_key(kind) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _handle_key(self, key: str, source: str, where: str, sure: bool = False) -> None:
         """Rozpoznaje klucz i zapisuje go. Klucza nigdy nie pokazujemy ani nie logujemy."""
         kind = classify_key(key)
         if where == "card":
@@ -1208,6 +1218,14 @@ class MainWindow(QObject):
                 self.scroll.show_hint(text, ms=8000, flash=error)
         else:
             show = self.scroll.settings_view.show_key_result
+        if where != "card" and not sure and kind in ("anthropic", "openai", "gemini") and self._key_exists(kind):
+            if where == "field":
+                self.open_settings("keys")
+            name = "Claude" if kind == "anthropic" else community_credentials.LABELS[kind]
+            self.scroll.settings_view.ask_replace_key(
+                name, lambda: self._handle_key(key, source, "settings", sure=True))
+            self._place()
+            return
         if kind in ("empty", "unknown"):
             if where == "card" and source == "auto":
                 return
@@ -1256,7 +1274,7 @@ class MainWindow(QObject):
             if where == "card":
                 show(texts.KEY_COMMUNITY_ON_START, False)
             else:
-                show(texts.COMMUNITY_KEY_SAVED.format(name=name), False)
+                show(texts.OPENAI_KEY_SAVED if kind == "openai" else texts.COMMUNITY_KEY_SAVED.format(name=name), False)
                 self._refresh_key_status()
         self._place()
 

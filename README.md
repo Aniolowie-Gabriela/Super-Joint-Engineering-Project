@@ -8,7 +8,7 @@ Pamięta to, co sam postanowisz w danej kampanii („nie chcę kolonii”), osob
 
 ## Instalacja (Windows 10 i 11)
 
-1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.2/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
+1. **[Pobierz EU4-Supporter-Setup-x64.exe](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/supporter-3.0.0-preview.3/EU4-Supporter-Setup-x64.exe)** i uruchom. Bez praw administratora, bez Pythona. Instalator nie ma płatnego podpisu, więc Windows może ostrzec: „Więcej informacji”, potem „Uruchom mimo to”.
 2. Supporter włączy się sam i pokaże, czego mu brakuje: gra EU4 1.37.5, dodatek [Anvil](https://anvil.happydwarf.dev/docs/install/) z wtyczką Tongs, klucz Claude, klucz OpenAI (głos i rady graczy, można pominąć). Klucz wystarczy skopiować ze strony, Supporter wklei go sam.
 3. Włącz EU4, wczytaj kampanię, kliknij **Zapytaj** (albo stuknij **F8**) i mów. Supporter sam pozna, że skończyłeś, i odpowie na głos. Pisanie: klik w **S**.
 
@@ -62,7 +62,7 @@ Próby lokalne korzystają z danych testowych. `dotnet run --project tests/atlas
 
 Pierwsze opublikowane demo głosowego doradcy dla Windows x64 dotyczyło kampanii Polską. Przytrzymaj **F8**, powiedz **„Co teraz?”** i puść klawisz. Luna ogląda okno EU4. Gdy rozpozna skarbiec, Atlas otacza go ramką i czyta krótką wskazówkę po polsku.
 
-1. [Pobierz Atlas-Polska.exe dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.2/Atlas-Polska.exe). Uruchom aplikację, wpisz swój klucz API OpenAI i kliknij **Włącz doradcę**. Aplikacja może też pobrać klucz ze zmiennej `OPENAI_API_KEY`.
+1. [Pobierz Atlas-Polska.exe dla Windows x64](https://github.com/Aniolowie-Gabriela/Super-Joint-Engineering-Project/releases/download/atlas-2.0.0-preview.3/Atlas-Polska.exe). Uruchom aplikację, wpisz swój klucz API OpenAI i kliknij **Włącz doradcę**. Aplikacja może też pobrać klucz ze zmiennej `OPENAI_API_KEY`.
 2. Uruchom EU4 w trybie okienkowym bez ramek, wybierz Polskę i wejdź na mapę kampanii. Pozostaw Atlas w tle.
 3. Przytrzymaj **F8** na czas pytania. Po odpowiedzi Luny usłyszysz wskazówkę. Jeśli wskazane miejsce jest nadal widoczne, Atlas pokaże też ramkę. Ostatnie pytanie i odpowiedź odczytasz w oknie Atlasu.
 

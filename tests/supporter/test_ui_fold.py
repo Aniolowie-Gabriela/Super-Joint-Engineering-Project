@@ -401,7 +401,7 @@ def test_rows_unfold_and_missing_key_is_unfolded_from_the_start(make):
     w = make()
     w.open_settings()
     sv = w.scroll.settings_view
-    assert sv.keys.name.text() == "Klucze: zapisane ✓ ›" and sv.keys.body.isHidden()
+    assert sv.keys.name.text() == "Klucze: brakuje OpenAI ›" and sv.keys.body.isHidden()
     assert sv.quick.name.text() == "Przyciski w rozmowie: 3 ›" and sv.quick.body.isHidden()
     sv.quick.name.click()
     assert sv.quick.name.text() == "Przyciski w rozmowie: 3 ▾" and not sv.quick.body.isHidden()
