@@ -8,7 +8,8 @@ import anthropic
 import httpx2
 import pytest
 
-from eu4_supporter.agent.claude import ClaudeClient, first_line, player_message, to_model_turn
+from eu4_supporter.agent.claude import ClaudeClient, first_line, player_message, request_tools, to_model_turn
+from eu4_supporter.agent.loop import waiting_for_search
 
 
 def test_turn_collects_tool_uses_text_and_cited_sources():
@@ -46,6 +47,8 @@ def test_progress_forwarding():
     client._forward(NS(type="content_block_delta", delta=NS(type="text_delta", text="ab")), progress.append, text.append)
     client._forward(NS(type="content_block_start", content_block=NS(type="server_tool_use", name="web_search")),
                     progress.append, text.append)
+    client._forward(NS(type="content_block_start", content_block=NS(type="server_tool_use", name="tool_search_tool_regex")),
+                    progress.append, text.append)   # wczytanie opisu narzędzia to nie szukanie na wiki
     client._forward(NS(type="content_block_stop", content_block=NS(type="thinking", thinking="Otwieram widok\nszczegóły")),
                     progress.append, text.append)
     assert text == ["ab"]
@@ -72,6 +75,34 @@ def test_player_messages_are_plain():
 def test_no_credit_does_not_send_the_player_to_a_new_conversation(make):
     message = player_message(make(httpx2.Request("POST", "https://api.anthropic.com/v1/messages")))
     assert "środki" in message and "rozmow" not in message
+
+
+def test_tools_on_demand_come_with_a_search_that_is_always_there():
+    tools = request_tools([{"name": "a"}, {"name": "b", "defer_loading": True}])
+    assert tools[0]["type"].startswith("tool_search_tool_") and "defer_loading" not in tools[0]
+    assert [t["name"] for t in tools[1:3]] == ["a", "b"]
+    for web in tools[3:]:
+        assert web["defer_loading"] is True and web["allowed_callers"] == ["direct"] and "cache_control" not in web
+    assert [t["name"] for t in tools[3:]] == ["web_search", "web_fetch"]
+
+
+def test_a_found_tool_goes_back_to_the_model_with_its_search():
+    found = [NS(type="server_tool_use", id="s1", name="tool_search_tool_regex", input={"pattern": "tongs_units"}),
+             NS(type="tool_search_tool_result", tool_use_id="s1", content=NS(tool_references=[NS(tool_name="tongs_units")]))]
+    call = NS(type="tool_use", id="t1", name="tongs_units", input={})
+    whole = to_model_turn(NS(stop_reason="tool_use", content=[*found, call]))
+    assert whole.content == [*found, call] and [u.name for u in whole.tool_uses] == ["tongs_units"] and not whole.sources
+    # odmowa po wyszukaniu: para zostaje, wywołanie odrzuconego modelu i szukanie bez wyniku znikają
+    fallback, text = NS(type="fallback"), NS(type="text", text="Ok", citations=None)
+    unanswered = NS(type="server_tool_use", id="s2", name="tool_search_tool_regex", input={})
+    rest = to_model_turn(NS(stop_reason="end_turn", content=[*found, call, unanswered, fallback, text]))
+    assert rest.content == [*found, fallback, text]
+
+
+def test_a_search_for_a_tool_cut_in_the_middle_is_seen():
+    asked = {"role": "assistant", "content": [NS(type="server_tool_use", id="s1", name="tool_search_tool_regex", input={})]}
+    answer = {"role": "assistant", "content": [NS(type="tool_search_tool_result", tool_use_id="s1", content=None)]}
+    assert waiting_for_search([asked]) and not waiting_for_search([asked, answer])
 
 
 async def test_tools_and_conversation_stay_cached_between_questions():

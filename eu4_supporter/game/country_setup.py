@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from eu4_supporter.contracts import ToolOutcome
+from eu4_supporter.game.estates import clear_effects, estate_pl, estate_short, meant_estates, unclear_estate
 from eu4_supporter.game.setup_specs import MAX_RIVALS
 from eu4_supporter.game.procedures import (
     ALERT_ICONS,
@@ -133,7 +134,7 @@ LEGITIMACY_FIELDS = (
     ("text_meritocracy", "merytokracja"), ("text_unity", "jedność plemienna"),
 )
 POWER_FIELDS = (("text_ADM", "ADM"), ("text_DIP", "DIP"), ("text_MIL", "MIL"))
-ENVOY_FIELDS = (("text_diplomats", "dyplomaci"), ("text_merchants", "kupcy"))
+ENVOY_FIELDS = (("text_diplomats", "wolni dyplomaci"), ("text_merchants", "wolni kupcy"))   # gra pokazuje „wolni/wszyscy”
 
 # titles of the confirmations (localisation 1.37.5, English interface), compared folded
 RIVAL_TITLE = "confirm rival"
@@ -162,15 +163,6 @@ CROWN_DONE_PL = {"sell_titles": "Sprzedałem tytuły", "summon_diet": "Zwołałe
 CROWNLAND_SPRITE = "gfx_crownland"
 # words of each action's DefaultConfirm title (measured "Confirm Seize Land", "Confirm Sale of Titles")
 CROWN_TITLE_WORDS = {"sell_titles": ("titles",), "summon_diet": ("diet",), "seize_land": ("seize",)}
-
-ESTATE_ALIASES: dict[str, tuple[str, ...]] = {
-    "duchowieństwo": ("clergy",), "duchowienstwo": ("clergy",), "kler": ("clergy",),
-    "mieszczanie": ("burghers",), "mieszczaństwo": ("burghers",), "mieszczanstwo": ("burghers",),
-    "szlachta": ("szlachta", "nobility"), "nobility": ("nobility", "szlachta"), "nobles": ("nobility", "szlachta"),
-    "kozacy": ("cossacks",),
-}
-ESTATES_PL = {"clergy": "duchowieństwo", "burghers": "mieszczanie", "szlachta": "szlachta", "nobility": "szlachta",
-              "cossacks": "kozacy"}
 
 T = TypeVar("T")
 
@@ -265,11 +257,6 @@ def _mil_price(text: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def _estate_pl(name: str) -> str:
-    pl = ESTATES_PL.get(_norm(name))
-    return f"{name} ({pl})" if pl and _norm(pl) != _norm(name) else name
-
-
 # --------------------------------------------------------------------------- read models
 
 @dataclass
@@ -283,7 +270,7 @@ class Estate:
     visible: bool = True
 
     def line(self) -> str:
-        return (f"{_estate_pl(self.name)}: lojalność {self.loyalty or '?'}, wpływ {self.influence or '?'}, "
+        return (f"{estate_pl(self.name)}: lojalność {self.loyalty or '?'}, wpływ {self.influence or '?'}, "
                 f"przywileje {self.privileges or '?'}")
 
 
@@ -291,7 +278,7 @@ def estates_at_risk(estates: Iterable[Estate]) -> list[str]:
     """Estates that may rise up when their land is seized. One with a privilege against it loses no loyalty: the
     view does not say which, so "may"."""
     risky = REBEL_LOYALTY + SEIZE_LOYALTY
-    return [_estate_pl(e.name) for e in estates if (loyalty := parse_number(e.loyalty)) is None or loyalty < risky]
+    return [estate_pl(e.name) for e in estates if (loyalty := parse_number(e.loyalty)) is None or loyalty < risky]
 
 
 @dataclass
@@ -381,15 +368,20 @@ class Privilege:
     visible: bool
     enabled: bool
 
+    @staticmethod
+    def _or_none(text: str) -> str:
+        """The game writes "Has no effects upon being granted." in half of the rows."""
+        return "brak" if re.fullmatch(r"Has no (effects upon being granted|further modifiers)\.?", text) else text
+
     def line(self, known: bool) -> str:
         can = ("tak" if self.enabled else "nie") if known else "nie sprawdziłem (poza widokiem listy)"
         parts = [f"{self.index}. {self.title}",
                  f"lojalność {self.loyalty or '?'}, wpływ {self.influence or '?'}, ziemia korony {self.landshare or '?'}, "
                  f"maks. absolutyzm {self.max_absolutism or '?'}"]
         if self.modifiers:
-            parts.append(f"modyfikatory: {self.modifiers}")
+            parts.append(f"modyfikatory: {clear_effects(self._or_none(self.modifiers))}")
         if self.effects:
-            parts.append(f"efekty: {self.effects}")
+            parts.append(f"efekty: {self._or_none(self.effects)}")
         if self.cooldown:
             parts.append(self.cooldown)
         parts.append(f"można nadać: {can}")
@@ -516,7 +508,7 @@ class CountrySetup:
     @staticmethod
     def _closed_or_kept(remaining: list[str], what_pl: str, keep_open: bool) -> str:
         if keep_open:
-            return "Widok kraju zostawiłem otwarty (zamknij go na koniec przez game_close_windows)."
+            return "Widok kraju zostawiłem otwarty (zamknij przez game_close_windows, chyba że gracz ma w nim kliknąć)."
         return CountrySetup._closed_line(remaining, what_pl)
 
     async def _read_tab(self, run: _Run, tab: str, read: Callable[[], Awaitable[T]]) -> T:
@@ -744,7 +736,7 @@ class CountrySetup:
                              f"{'dostępna' if can else 'niedostępna'}.")
             lines += notes
             if keep_open and view and not remaining:
-                lines.append("Widok kraju zostawiłem otwarty (zamknij go na koniec przez game_close_windows).")
+                lines.append("Widok kraju zostawiłem otwarty (zamknij przez game_close_windows, chyba że gracz ma w nim kliknąć).")
             elif remaining:
                 lines.append(f"Zostały otwarte okna: {', '.join(remaining)}.")
             return _outcome(lines, "Sprawdziłem stan kraju")
@@ -791,7 +783,7 @@ class CountrySetup:
         if get("text_corruption"):
             parts.append(f"korupcja {get('text_corruption')}")
         powers = " / ".join(f"{pl} {get(k)}" for k, pl in POWER_FIELDS if get(k))
-        envoys = ", ".join(f"{pl} {get(k)}" for k, pl in ENVOY_FIELDS if get(k))
+        envoys = ", ".join(f"{pl} {get(k).replace('/', ' z ')}" for k, pl in ENVOY_FIELDS if get(k))
         line = "Kraj: " + (", ".join(parts) or "nie odczytałem paska u góry")
         if powers:
             line += f"; punkty {powers}"
@@ -887,6 +879,7 @@ class CountrySetup:
             ))
         if not estates:
             raise _Fail("Nie widzę stanów w widoku stanów.", "no estate_item")
+        self.p.seen.estates = [e.name for e in estates]
         crown = None
         for node in _rows(nodes, "estate_dev_share_item"):
             icon = _child(node, "estate_icon")
@@ -1461,12 +1454,10 @@ class CountrySetup:
 
     @staticmethod
     def _match_estate(estates: list[Estate], query: str) -> Estate:
-        keys = ESTATE_ALIASES.get(_norm(query), (_norm(query),))
-        for key in keys:
-            exact = [e for e in estates if _norm(e.name) == key]
-            if len(exact) == 1:
-                return exact[0]
-        return _pick_by_name(estates, keys[0], lambda e: e.name, "stany")
+        names = meant_estates([e.name for e in estates], query)
+        if len(names) > 1:
+            raise _Fail(unclear_estate(query, names), f"matches: {names}")
+        return _pick_by_name(estates, names[0] if names else query, lambda e: e.name, "stany")
 
     async def estates(self, keep_open: bool = False) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
@@ -1506,7 +1497,7 @@ class CountrySetup:
                 free = (str(frame["path"]), _index(item))
                 break
         if free is None:
-            raise _Fail(f"Stan {_estate_pl(estate.name)} nie ma wolnego miejsca na przywilej ({estate.privileges}).",
+            raise _Fail(f"Stan {estate_pl(estate.name)} nie ma wolnego miejsca na przywilej ({estate.privileges}).",
                         "no enabled privilege_frame_button")
         path, index = free
         items = [_index(i) for i in _rows(nodes, "estate_privilege_item") if _visible(i)]
@@ -1545,7 +1536,7 @@ class CountrySetup:
         label = _norm(await self._privileges_label(run))
         others = [e.name for e in estates if _norm(e.name) != _norm(estate.name) and _norm(e.name) in label]
         if label and others and _norm(estate.name) not in label:
-            raise _Fail(f"Otworzyły się przywileje innego stanu ({others[0]}), a nie {_estate_pl(estate.name)}; "
+            raise _Fail(f"Otworzyły się przywileje innego stanu ({others[0]}), a nie {estate_pl(estate.name)}; "
                         "niczego nie nadałem.", f"estate_privileges_window label {label!r}")
 
     async def _read_privileges(self, run: _Run) -> list[Privilege]:
@@ -1618,13 +1609,13 @@ class CountrySetup:
             self.p.seen.privileges[fold(estate.name)] = (estate.name, privileges, seen)
             keep = keep_open and not stuck
             remaining = await self._close(run) if stuck else await self._leave(run, VIEWS["estates"], keep)
-            lines = [f"Przywileje stanu {_estate_pl(estate.name)} ({estate.privileges}); ziemia korony ujemna = "
+            lines = [f"Przywileje stanu {estate_pl(estate.name)} ({estate.privileges}); ziemia korony ujemna = "
                      "korona traci ziemię:"]
             lines += [p.line(p.index in seen) for p in privileges]
             if not privileges:
                 lines.append("Lista przywilejów jest pusta.")
             lines.append(self._closed_or_kept(remaining, "Okno przywilejów", keep))
-            return _outcome(lines, f"Sprawdziłem przywileje stanu: {ESTATES_PL.get(_norm(estate.name), estate.name)}")
+            return _outcome(lines, f"Sprawdziłem przywileje stanu: {estate_short(estate.name, self.p.seen.estates)}")
 
         return await self.p._guarded(CAP_SETUP, body)
 
@@ -1649,7 +1640,7 @@ class CountrySetup:
         asked = fold(desc).split("?")[0]
         if (fold(title) != GRANT_TITLE or not says(asked, privilege, listed)
                 or not says(asked.replace(fold(privilege), " "), estate)):
-            raise _Fail(f"Gra pyta o coś innego niż przywilej „{privilege}” dla stanu {_estate_pl(estate)}.",
+            raise _Fail(f"Gra pyta o coś innego niż przywilej „{privilege}” dla stanu {estate_pl(estate)}.",
                         f"DefaultConfirm {title!r}: {desc!r}")
 
     async def privilege_grant(self, estate_name: str, privilege: str, keep_open: bool = False,
@@ -1709,12 +1700,12 @@ class CountrySetup:
                 await self._close(run)
                 return _failure(f.message_pl, f.detail, run, facts)
             remaining = await self._leave(run, VIEWS["estates"], keep_open)
-            lines = [f"Nadałem przywilej „{pick.title}” stanowi {_estate_pl(estate.name)}.",
+            lines = [f"Nadałem przywilej „{pick.title}” stanowi {estate_pl(estate.name)}.",
                      f"Przywileje: {estate.privileges} → {after_estate.privileges}; lojalność: {estate.loyalty} → "
                      f"{after_estate.loyalty}; wpływ: {estate.influence} → {after_estate.influence}.",
                      f"Ziemie korony: {crown_before or '?'} → {crown_after or '?'}."] + facts
             lines.append(self._closed_or_kept(remaining, "Widok stanów", keep_open))
-            who = ESTATES_PL.get(_norm(estate.name), estate.name)
+            who = estate_short(estate.name, [e.name for e in estates])
             return _outcome(lines, f"Nadałem przywilej „{pick.title}” stanowi: {who}")
 
         return await self.p._guarded(CAP_SETUP, body, acts=True)

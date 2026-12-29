@@ -31,7 +31,8 @@ Zapisz po kolei (punkt bez treści pomiń):
 2. Plan: cel kampanii, tylko jeśli podał go gracz, jego słowami, i to, co sam teraz robi. Celu, który to ty \
 proponowałeś, tu nie wpisuj.
 3. Decyzje gracza: co postanowił, kiedy (data w grze) i dlaczego. Tylko to, co sam powiedział albo potwierdził. \
-Twoja rada, na którą nie odpowiedział, nie jest jego decyzją: jej miejsce jest w punkcie 7.
+Twoja rada, na którą nie odpowiedział albo rzucił tylko „ok” czy „dzięki”, nie jest jego decyzją: jej miejsce \
+jest w punkcie 7. Znacznik <ustalenie> w twojej odpowiedzi to tylko próba zapisu, a nie dowód decyzji.
 4. Zmiany, które wykonałeś w grze za jego zgodą, i te, których nie chciał.
 5. Odrzucone: czego gracz nie chciał i z jakiego powodu, żebyś nie proponował tego znowu.
 6. Styl: jak gracz lubi grać, o co prosił w sprawie twoich odpowiedzi i które pojęcia z gry już mu wyjaśniłeś.
@@ -46,8 +47,9 @@ powodem decyzji, i podaj przy niej datę z gry;
 - surowe wyniki narzędzi, treść plików gry i notatek, przebieg szukania;
 - sprawy zakończone, które nie wpływają na dalszą grę.
 
-Jeśli rozmowa zaczyna się od wcześniejszego streszczenia, ustaleń z graczem albo ostatnich pytań sprzed przerwy, \
-przenieś z nich wszystko, co nadal obowiązuje, a gdy coś się zmieniło, zapisz tylko nową wersję. Słowa gracza \
+Jeśli rozmowa zaczyna się od wcześniejszego streszczenia albo ostatnich pytań sprzed przerwy, przenieś z nich \
+wszystko, co nadal obowiązuje, a gdy coś się zmieniło, zapisz tylko nową wersję. Listy ustaleń z graczem nie \
+przepisuj: dostaniesz ją osobno, aktualną. Słowa gracza \
 oddawaj blisko tego, jak je powiedział; swoje wyjaśnienia skracaj do wniosku. Nie dopisuj niczego, czego nie \
 było w rozmowie. Po polsku, w krótkich punktach, najwyżej 600 słów. Gdy brakuje miejsca, skracaj najpierw \
 punkt 7, nigdy 2, 3 i 5.
@@ -56,7 +58,7 @@ punkt 7, nigdy 2, 3 i 5.
 
 CACHE: dict[str, Any] = {"type": "ephemeral", "ttl": "1h"}
 """Gracz pyta co kilka albo kilkanaście minut, a domyślna pamięć promptu żyje 5: każde pytanie płaciłoby
-od nowa za opis narzędzi (22,5 tys. tokenów, zmierzone 2026-12-27) i całą rozmowę. Godzinna kosztuje
+od nowa za polecenie, opis narzędzi (razem ok. 18 tys. tokenów, zmierzone 2026-12-28) i całą rozmowę. Godzinna kosztuje
 2x cenę wejścia zamiast 1,25x przy zapisie, a zwraca się już przy drugim pytaniu."""
 
 COMMUNITY_TOOLS: list[dict[str, Any]] = [
@@ -65,14 +67,23 @@ COMMUNITY_TOOLS: list[dict[str, Any]] = [
         "name": "web_search",
         "max_uses": 5,
         "allowed_domains": list(COMMUNITY_DOMAINS),
+        "allowed_callers": ["direct"],   # bez tego API dokłada narzędzie do kodu: 3,6 tys. tokenów w każdym kroku
+        "defer_loading": True,
     },
     {
         "type": "web_fetch_20260318",
         "name": "web_fetch",
         "max_uses": 4,
         "allowed_domains": list(COMMUNITY_DOMAINS),
+        "allowed_callers": ["direct"],
+        "defer_loading": True,
+        "max_content_tokens": 8000,
     },
 ]
+
+TOOL_SEARCH: dict[str, Any] = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+"""Narzędzia z ``defer_loading`` nie zajmują miejsca w rozmowie, dopóki model nie poszuka ich po nazwie
+(nazwy zna z polecenia). Szukanie robi serwer API w ramach tej samej odpowiedzi."""
 
 SEARCH_NOTE = "Szukam na wiki i forum…"
 FETCH_NOTE = "Czytam stronę…"
@@ -112,6 +123,12 @@ def player_message(exc: Exception) -> str:
     return "Coś poszło nie tak. Spróbuj jeszcze raz."
 
 
+def request_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cała lista narzędzi zapytania. Musi być taka sama w każdym kroku rozmowy i w streszczeniu: inaczej przepada
+    cache, a odesłane myśli modelu kończą się błędem 400."""
+    return [TOOL_SEARCH, *tools, *COMMUNITY_TOOLS]
+
+
 class ClaudeClient:
     """Implementacja ``ModelClient``."""
 
@@ -149,7 +166,7 @@ class ClaudeClient:
                 # osobny znacznik: „Nowa rozmowa” dalej korzysta z zapamiętanych narzędzi i poleceń
                 system=[{"type": "text", "text": system, "cache_control": CACHE}],
                 messages=messages,
-                tools=[*tools, *COMMUNITY_TOOLS],
+                tools=request_tools(tools),
                 betas=BETAS,
                 fallbacks="default",
                 thinking={"type": "adaptive", "display": "updates"},
@@ -170,6 +187,9 @@ class ClaudeClient:
             "tura: stop=%s model=%s usage=%s", message.stop_reason, message.model,
             getattr(message, "usage", None),
         )
+        for block in message.content:
+            if getattr(block, "type", "") == "server_tool_use":
+                log.info("na serwerze: %s %s", block.name, getattr(block, "input", None))
         return to_model_turn(message)
 
     async def compact(
@@ -183,7 +203,7 @@ class ClaudeClient:
                 max_tokens=16000,
                 system=[{"type": "text", "text": system, "cache_control": CACHE}],
                 messages=messages,
-                tools=[*tools, *COMMUNITY_TOOLS],
+                tools=request_tools(tools),
                 betas=BETAS,
                 thinking={"type": "adaptive", "display": "updates"},
                 output_config={"effort": "medium"},
@@ -206,7 +226,7 @@ class ClaudeClient:
             on_text(event.delta.text)
         elif kind == "content_block_start":
             block = event.content_block
-            if getattr(block, "type", "") == "server_tool_use":
+            if getattr(block, "type", "") == "server_tool_use" and block.name in ("web_search", "web_fetch"):
                 on_progress(FETCH_NOTE if block.name == "web_fetch" else SEARCH_NOTE)
         elif kind == "content_block_stop":
             block = getattr(event, "content_block", None)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from eu4_supporter.game import files as files_mod
-from eu4_supporter.game.files import GameFileError, GameFiles, index_event_blocks, normalize_relative
+from eu4_supporter.game.files import GameFileError, GameFiles, _share, index_event_blocks, normalize_relative
 from eu4_supporter.game.install import find_game_dir, parse_vdf, read_tongs_settings, steam_libraries
 
 EVENTS = """\
@@ -113,7 +113,18 @@ def test_search_localisation_english_only_by_default(game: Path) -> None:
 def test_search_caps_results(game: Path) -> None:
     out = GameFiles(game).search("flavor_tst", max_results=2).splitlines()
     assert len(out) == 3
-    assert out[-1].startswith("[showing the first 2 matches")
+    assert out[-1].startswith("[showing 2 of ")
+
+
+def test_one_noisy_file_does_not_hide_the_others(game: Path) -> None:
+    write(game / "common" / "aaa" / "noise.txt", "zz_share = 15\n" * 200)
+    write(game / "common" / "bbb" / "bonus.txt", "key = zz_share_level_0\nkey = zz_share_level_1\n")
+    out = GameFiles(game).search("zz_share", "common", max_results=10).splitlines()
+    assert sum("bbb/bonus.txt" in line for line in out[:-1]) == 2 and len(out) == 11
+    assert out[-1].startswith("[showing 10 of 202 matches") and "common/aaa/noise.txt (192)" in out[-1]
+    many = {f"plik{n}": 3 for n in range(50)}
+    assert sum(_share(many, 30).values()) == 30 and max(_share(many, 30).values()) == 1
+    assert _share({"a": 1, "b": 9}, 5) == {"a": 1, "b": 4}
 
 
 def test_history_is_searched_only_on_request(game: Path) -> None:
@@ -202,6 +213,37 @@ def test_event_definition_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     write(tmp_path / "events" / "big.txt", "country_event = {\n\tid = big.1\n" + "\tx = 1\n" * 50 + "}\n")
     text = GameFiles(tmp_path).event_definition("big.1")
     assert text is not None and "[ucięto" in text
+
+
+DIET = """country_event = {
+\tid = diet.1
+\toption = {
+\t\tname = diet.1.a # ai_chance = { nie ten }
+\t\tadd_prestige = 5
+\t\tai_chance = {
+\t\t\tfactor = 1
+\t\t\tmodifier = { factor = 2 is_at_war = yes }
+\t\t}
+\t}
+\toption = { name = "diet.1.b" add_prestige = 7 }
+\toption = {
+\t\tadd_country_modifier = { name = "diet.1.a" duration = 365 }
+\t\tname = diet.1.c
+\t\tadd_prestige = 9
+\t}
+}
+"""
+
+
+def test_event_definition_shows_what_the_player_can_pick(tmp_path: Path) -> None:
+    write(tmp_path / "events" / "diet.txt", DIET)
+    gf = GameFiles(tmp_path)
+    whole = gf.event_definition("diet.1") or ""
+    assert "factor" not in whole and "nie ten" in whole and all(f"add_prestige = {n}" in whole for n in (5, 7, 9))
+    offered = gf.event_definition("diet.1", ["diet.1.a", "DIET.1.B"]) or ""
+    assert "add_prestige = 5" in offered and "add_prestige = 7" in offered and "add_prestige = 9" not in offered
+    assert "# option diet.1.c: not offered now" in offered and offered.count("{") - offered.count("nie ten") == offered.count("}") - 1
+    assert gf.event_definition("diet.1", ["diet.1.a", "nieznana"]) == whole   # klucze z gry nie pasują: nic nie chowamy
 
 
 def test_index_ignores_nested_ids() -> None:

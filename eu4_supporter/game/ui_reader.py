@@ -7,7 +7,13 @@
     tekst topbar/text_gold "58"
     przycisk countrycourtview/court_select/court_select_slider/advisor_selection_entry[1]/advisor_button [wyłączony] — Jan Judycki | +1 | 15.2¤
 
-Ścieżka w linijce to zawsze pełny selektor, który przyjmuje ``tongs_ui_click``. Wiersze list
+Ścieżka w linijce to zawsze pełny selektor, który przyjmuje ``tongs_ui_click``. Kilka widżetów z jednego
+miejsca dzieli linijkę, bo powtarzane ścieżki zajmowały większość odczytu; selektor to ścieżka sprzed
+dwukropka z dopisaną nazwą (tu ``countryeconomyview/balance``):
+
+    tekst countryeconomyview/: balance "+2.44", inflation_info "0.00%"
+
+Wiersze list
 (kontener z indeksem ``[n]`` w ścieżce i dokładnie jednym przyciskiem w środku) dają jedną
 linijkę: przycisk z tekstami wiersza po " — ". Teksty z gry zostają w oryginale (angielskie UI).
 """
@@ -17,11 +23,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import Any
 
 DEFAULT_MAX_LINES = 150
 MAX_MAX_LINES = 400
 MAX_TEXT_CHARS = 300
+LINE_TEXT_CHARS = 1200   # treść okna dialogowego w całości: ucięta kosztowała drugi odczyt
 NO_TOOLTIP = "brak podpowiedzi"
 
 KIND_BUTTON = "przycisk"
@@ -128,8 +136,19 @@ class UiLine:
     checked: bool | None = None
     context: list[str] = field(default_factory=list)
 
+    @property
+    def place(self) -> str:
+        """Ścieżka do okna albo wiersza, w którym leży widżet, z ukośnikiem na końcu."""
+        return self.path[: self.path.rfind("/") + 1]
+
     def render(self) -> str:
-        parts = [self.kind, self.path]
+        line = f"{self.kind} {self.described(self.path)}"
+        if self.context:
+            line += " — " + " | ".join(self.context)
+        return line
+
+    def described(self, name: str) -> str:
+        parts = [name]
         if self.text:
             parts.append(f'"{self.text}"')
         if self.kind == KIND_CHECK and self.checked is not None:
@@ -138,10 +157,19 @@ class UiLine:
             parts.append("[wyłączony]")
         if self.visible is False:
             parts.append("[ukryty]")
-        line = " ".join(parts)
-        if self.context:
-            line += " — " + " | ".join(self.context)
-        return line
+        return " ".join(parts)
+
+
+def render_lines(lines: Sequence[UiLine]) -> list[str]:
+    """Sąsiednie widżety tego samego rodzaju z jednego miejsca w jednej linijce: ``rodzaj miejsce/: a "1", b "2"``."""
+    out: list[str] = []
+    for (kind, place, _), same in groupby(lines, key=lambda n: (n.kind, n.place, n.path if n.context or not n.place else "")):
+        group = list(same)
+        if len(group) == 1:
+            out.append(group[0].render())
+        else:
+            out.append(f"{kind} {place}: " + ", ".join(line.described(line.path[len(place):]) for line in group))
+    return out
 
 
 def _line_for(widget: Mapping[str, Any], path: str, kind: str) -> UiLine:
@@ -151,7 +179,7 @@ def _line_for(widget: Mapping[str, Any], path: str, kind: str) -> UiLine:
     return UiLine(
         kind=kind,
         path=path,
-        text=clean_text(widget.get("text")),
+        text=clean_text(widget.get("text"), limit=LINE_TEXT_CHARS),
         enabled=enabled if isinstance(enabled, bool) else None,
         visible=visible if isinstance(visible, bool) else None,
         checked=checked if isinstance(checked, bool) else None,
@@ -184,7 +212,7 @@ class UiRead:
             if not lines:
                 continue
             out.append(f"[okno: {window}]")
-            out.extend(line.render() for line in lines)
+            out.extend(render_lines(lines))
         if not out:
             out.append("Brak przycisków ani tekstów do pokazania.")
         notes = []

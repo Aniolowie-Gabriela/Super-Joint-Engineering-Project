@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -10,7 +12,7 @@ from eu4_supporter.contracts import MemoryEntry
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.keys import classify_key, clean_key
-from eu4_supporter.ui.rating import NoteBox
+from eu4_supporter.ui.rating import NoteBox, Review
 from eu4_supporter.ui.widgets import CheckBox, KeyField, NoteRow, discard, label, link_button, outline_button, set_prop
 
 
@@ -99,6 +101,10 @@ class SettingsView(QWidget):
             self.test_export = outline_button(texts.TEST_EXPORT, self)
             self.test_export.clicked.connect(self.test_export_requested)
             lay.addWidget(self.test_export)
+            self.review = Review(self)
+            self.review.hide()
+            self.review.marked.connect(self.resized)
+            lay.addWidget(self.review)
 
         # klucze
         self.keys = Fold(self)
@@ -223,7 +229,13 @@ class SettingsView(QWidget):
 
     # ------------------------------------------------------------------ klucze
 
-    def set_key_status(self, main_saved: bool, community: dict[str, bool]) -> None:
+    def show_review(self, rows: list[dict]) -> None:
+        self.review.show_rows(rows)
+        self.review.setVisible(bool(rows))
+        self.test_export.setVisible(not rows)
+        self.resized.emit()
+
+    def set_key_status(self, main_saved: bool, community: dict[str, bool], dead: Collection[str] = ()) -> None:
         self.keys.set_text(texts.KEYS_MISSING if not main_saved else texts.KEYS_SAVED if community.get("openai")
                            else texts.KEYS_NO_OPENAI)
         self.keys.name.setStyleSheet("" if main_saved else f"border-left: 3px solid {theme.ERROR}; padding-left: 6px;")
@@ -236,6 +248,10 @@ class SettingsView(QWidget):
             lab.setText(texts.COMMUNITY_KEY_ROW.format(name=names[provider],
                                                        state=texts.KEY_STATE_SAVED if saved else texts.KEY_STATE_NONE))
             self.community_remove[provider].setVisible(saved)
+        for kind in (k for k in ("openai", "anthropic") if k in dead):   # zapisany, ale dostawca go odrzuca
+            self.keys.set_text(texts.KEY_DEAD_SHORT.format(name=KEY_NAMES[kind]))
+            row = self.main_key if kind == "anthropic" else self.community_labels[kind]
+            row.setText(texts.COMMUNITY_KEY_ROW.format(name=KEY_NAMES[kind], state=texts.KEY_STATE_DEAD))
         self._disarm()
 
     def _remove_clicked(self, provider: str) -> None:

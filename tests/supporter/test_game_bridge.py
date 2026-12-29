@@ -329,6 +329,31 @@ async def test_unexpected_exception_never_escapes(game: Path) -> None:
     assert outcome.is_error
 
 
+async def test_the_model_gets_facts_without_the_plumbing(game: Path) -> None:
+    answer = {**STATE_PAUSED, "command": "province", "id": 183, "pid": 7, "process_start_ms": 1, "frame": 9, "queued_ms": 4,
+              "nested": {"id": 5, "date": "1445.1.1"}}
+    text = (await make(FakeServer({"tongs_province": answer}), game).call("tongs_province", {"province_id": 183})).content[0]["text"]
+    assert json.loads(text) == {**STATE_PAUSED, "id": 183, "nested": {"id": 5, "date": "1445.1.1"}}
+    held = {**STATE_PAUSED, "paused_flag": False}   # stoi przez wydarzenie albo menu, a nie przez pauzę gracza
+    text = (await make(FakeServer({"tongs_state": held}), game).call("tongs_state", {})).content[0]["text"]
+    assert json.loads(text) == held
+
+
+async def test_the_model_is_not_asked_for_a_process_id_it_cannot_see(game: Path) -> None:
+    server = FakeServer()
+    listed = await server.list_tools()
+    scroll = next(tool for tool in listed if tool.name == "tongs_scroll")
+    scroll.description = "Turn the wheel.\n\nWith expect_pid (and expect_start_ms), the call first checks the process."
+    scroll.input_schema = {"type": "object", "properties": {"steps": {"type": "integer"}, "expect_pid": {}, "expect_start_ms": {}}}
+
+    async def list_tools() -> list[Tool]:
+        return listed
+
+    server.list_tools = list_tools  # type: ignore[method-assign]
+    spec = next(s for s in await make(server, game).tool_specs() if s.name == "tongs_scroll")
+    assert spec.description == "Turn the wheel." and list(spec.input_schema["properties"]) == ["steps"]
+
+
 async def test_long_text_is_truncated(game: Path) -> None:
     long = {"ok": True, "widgets": "x" * (MAX_TEXT_CHARS + 500)}
     outcome = await make(FakeServer({"tongs_ui_find": long}), game).call("tongs_ui_find", {"selector": "//x"})
@@ -518,6 +543,22 @@ async def test_events_tool_joins_the_options_with_their_effects_from_the_files(g
     assert "about: event:flavor_pol.5)" in body  # gotowe wskazanie dla pamięci rad
     assert "add_dip_power = 100" in body and "Event 2: Odd" in body and "not found" in body
     assert server.names() == ["tongs_event_list"]
+
+
+async def test_events_tool_leaves_out_what_the_player_cannot_pick(game: Path) -> None:
+    write(game / "events" / "flavorPOL.txt",
+          "country_event = {\n\tid = flavor_pol.5\n\toption = {\n\t\tname = \"A5\"\n\t\tadd_prestige = 1\n\t\tai_chance = { factor = 9 }\n\t}\n"
+          "\toption = {\n\t\tname = \"B5\"\n\t\tadd_prestige = 2\n\t}\n}\n")
+
+    async def read(key: str) -> str:
+        options = [{"number": 1, "text": "Take it", "enabled": True, **({"option_key": key} if key else {})}]
+        events = {"ok": True, "events": [{"number": 1, "id": "flavor_pol.5", "title": "T", "options": options}]}
+        return (await make_advisor(FakeServer({"tongs_event_list": events}), game).call("game_events", {})).content[0]["text"]
+
+    body = await read("A5")
+    assert "add_prestige = 1" in body and "add_prestige = 2" not in body and "option B5: not offered now" in body
+    assert "ai_chance" not in body
+    assert "add_prestige = 2" in await read("")   # gra nie podała klucza: nie zgadujemy, której opcji nie ma
 
 
 async def test_events_tool_without_events_or_game(game: Path) -> None:

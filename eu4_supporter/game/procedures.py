@@ -1375,6 +1375,7 @@ class Seen:
     mil: float | None = None              # military points
     advisors: dict[str, tuple[str, list[Candidate]]] = field(default_factory=dict)  # slot -> (who sits there, candidates)
     rivals: tuple[list[str], int, list[RivalCandidate]] | None = None  # (our rivals, free slots, candidates)
+    estates: list[str] = field(default_factory=list)                   # all the country has, by the last look at them
     privileges: dict[str, tuple[str, list[Privilege], set[int]]] = field(default_factory=dict)
     """folded estate name -> (its name, its privileges, indices of those whose button was really seen)"""
     crown: tuple[list[Estate], str | None, list[CrownAction]] | None = None  # (estates, crown land share, its actions)
@@ -2114,7 +2115,7 @@ class GameProcedures:
                 if not hired:
                     return _failure(problem.message_pl, problem.detail, run, facts)
             if keep_open and problem is None:
-                lines.append("Widok dworu zostawiłem otwarty (zamknij go na koniec przez game_close_windows).")
+                lines.append("Widok dworu zostawiłem otwarty (zamknij przez game_close_windows, chyba że gracz ma w nim kliknąć).")
             else:
                 lines.append("Widok dworu zamknąłem." if not remaining else f"Zostały otwarte okna: {', '.join(remaining)}.")
             if not hired:

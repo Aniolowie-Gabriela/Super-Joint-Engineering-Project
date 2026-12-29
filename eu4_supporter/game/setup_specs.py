@@ -45,12 +45,12 @@ def _obj(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
 KEEP_OPEN_SCHEMA = {
     "type": "boolean", "default": False,
     "description": "true: leave the country view open for the next game_* step of this answer (saves reopening "
-                   "it); end the answer's steps with game_close_windows.",
+                   "it); end the answer's steps with game_close_windows, unless the player is to click there.",
 }
 ESTATE_SCHEMA = {
     "type": "string", "minLength": 2,
-    "description": "Estate name as in the game (English UI): \"Clergy\", \"Burghers\", \"Szlachta\"/\"Nobility\"; "
-                   "Polish \"duchowieństwo\", \"mieszczanie\", \"szlachta\" work too.",
+    "description": "The estate's name as the game shows it (\"Bourgeoisie\", \"Boyars\"), or its kind when the country has one "
+                   "of it: \"Clergy\", \"Nobility\", \"Burghers\", or Polish \"duchowieństwo\", \"szlachta\", \"mieszczanie\".",
 }
 
 SETUP_SPECS: tuple[ToolSpec, ...] = (

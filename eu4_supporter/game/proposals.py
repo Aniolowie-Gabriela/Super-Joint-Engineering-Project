@@ -16,18 +16,16 @@ from typing import Any
 from eu4_supporter.contracts import PlannedCall
 from eu4_supporter.game.country_setup import (
     CROWN_PL,
-    ESTATE_ALIASES,
     PRIVILEGE_SHOWN,
     SLIDER_PL,
     Privilege,
-    _estate_pl,
     estates_at_risk,
 )
+from eu4_supporter.game.estates import clear_effects, estate_pl, meant_estates, unclear_estate
 from eu4_supporter.game.procedures import (
     SLOTS,
     Seen,
     _Fail,
-    _norm,
     counted,
     date_pl,
     ducats,
@@ -165,9 +163,12 @@ def _rivals(seen: Seen, tags: list[str], country: Callable[[str], str]) -> Draft
 
 
 def _privilege(seen: Seen, estate: str, title: str) -> Draft:
-    keys = [fold(k) for k in ESTATE_ALIASES.get(_norm(estate), (estate,))]
-    key = next((k for k in keys if k in seen.privileges), None)
-    if key is None:
+    names = meant_estates(seen.estates, estate)
+    if len(names) > 1:
+        raise _Fail(unclear_estate(estate, names))
+    estate = names[0] if names else estate
+    key = fold(estate)
+    if not names or key not in seen.privileges:   # an estate read before may be gone by now
         raise _unread(f"przywileje stanu {estate}", f"game_estate_privileges (estate: {estate})")
     name, privileges, checked = seen.privileges[key]
     found = [p for p in privileges if fold(p.title) == fold(title)]
@@ -183,9 +184,9 @@ def _privilege(seen: Seen, estate: str, title: str) -> Draft:
     if effects:
         costs.append(f"od razu: {_effects_pl(effects)}")
     if pick.modifiers and not fold(pick.modifiers).startswith("has no further"):
-        costs.append(f"na stałe: {re.sub(r': (?=[-+]?[0-9])', ' ', pick.modifiers)}")
+        costs.append(f"na stałe: {re.sub(r': (?=[-+]?[0-9])', ' ', clear_effects(pick.modifiers))}")
     lasts = _lasts(pick)
-    line = (f"Nadać przywilej „{pick.title}” stanowi {_estate_pl(name)}" + (f" ({'; '.join(costs)})" if costs else "")
+    line = (f"Nadać przywilej „{pick.title}” stanowi {estate_pl(name)}" + (f" ({'; '.join(costs)})" if costs else "")
             + (f", {lasts}" if lasts else ""))
     aloud = [f"nadać przywilej {pick.title} stanowi {name}"]
     if share:

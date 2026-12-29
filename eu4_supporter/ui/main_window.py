@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from shiboken6 import isValid
 
-from eu4_supporter import talk_log, tester
+from eu4_supporter import credentials, talk_log, tester
 from eu4_supporter.community import credentials as community_credentials
 from eu4_supporter.config import tester_mode
 from eu4_supporter.consent import consent
@@ -36,8 +36,9 @@ from eu4_supporter.ui.ribbon import Ribbon
 from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS, ScrollWindow
 from eu4_supporter.ui.settings import UiSettings
 from eu4_supporter.ui.speech import Speaker
-from eu4_supporter.ui.rating import NoteBox
+from eu4_supporter.ui.rating import NoteBox, Review
 from eu4_supporter.ui.turn import FINISHED, PENDING, QUEUED, RUNNING, UNSENT, TurnCard
+from eu4_supporter.ui.views import KEY_NAMES
 from eu4_supporter.ui.voice import VoiceInput
 from eu4_supporter.ui.widgets import discard, open_external, set_outlined
 from eu4_supporter.voice import BAD_KEY
@@ -214,6 +215,8 @@ class MainWindow(QObject):
         self.foreground_ok = True
         self.awaiting_dispatch = False
         self.failed_for_key: TurnCard | None = None
+        self.dead_keys: set[str] = set()   # zapisane, ale odrzucone przez dostawcę przy starcie
+        self.dead_line: LineMessage | None = None
         self.key_checker = None   # KeyChecker z app.py; bez niego klucze zapisujemy bez pytania dostawcy
         # rdzeń wczytywany w tle: utworzony, ale jeszcze nie po ``start`` (zamknięcie musi go też zamknąć)
         self.loading_control: AgentControl | None = None
@@ -227,6 +230,7 @@ class MainWindow(QObject):
         self.voice_state = ""             # "" | "listening" | "writing"
         self.voice_held_since = 0.0
         self.note_box: NoteBox | None = None   # nagranie idzie do tej notatki, a nie do Supportera
+        self.export_waits = False              # „spakuj” kliknięte, zanim podyktowana notatka się zapisała
         self.drag_from: dict[object, QPoint] = {}   # gdzie stały okna, gdy gracz złapał pasek; puste: nie ciągnie
         self.voice_window_ok = True       # na wierzchu gra albo my: F8 nie zabieramy innym programom
         self.game_hwnd = 0
@@ -327,7 +331,8 @@ class MainWindow(QObject):
         self.scroll.size_clicked.connect(self._resize)
         self._sync_size()
         if sv.test_note is not None:
-            sv.test_export_requested.connect(self._export_test)
+            sv.test_export_requested.connect(self._review_or_export)
+            self._wire_review(sv.review)
             self._wire_note(sv.test_note, 0)
         sv.openai_page_requested.connect(lambda: open_external(OPENAI_PAGE))
         sv.key_entered.connect(lambda key, source: self._handle_key(key, source, "settings"))
@@ -436,6 +441,11 @@ class MainWindow(QObject):
         self._sync_busy()
         if self._reads_aloud():
             self.speaker.prepare()
+        if tester_mode() and card.own_view is None and card.approves is None:
+            box = card.ask_own_view()
+            self._wire_note(box, e.turn_id, "own_view")
+            if not self.folded and not self.scroll_open:
+                self.open_scroll(CONVERSATION)   # inaczej pole mignęłoby w zamkniętej rozmowie
 
     def _on_progress(self, e: Progress) -> None:
         card = self.cards_by_id.get(e.turn_id)
@@ -1212,7 +1222,43 @@ class MainWindow(QObject):
         self.key.show_status(texts.KEY_PAGE_OPENED)
         self._place()
 
+    def check_saved_keys(self) -> None:
+        """Przy starcie: nieważny klucz ma wyjść teraz, a nie przy pierwszym pytaniu w środku gry."""
+        for kind in ("anthropic", "openai"):
+            key = self._saved_key(kind)
+            if key and self.key_checker is not None:
+                self.key_checker.run(kind, key, lambda result, kind=kind, key=key: self._saved_key_checked(kind, result, key))
+
+    @staticmethod
+    def _saved_key(kind: str) -> str | None:
+        try:
+            return credentials.load_api_key() if kind == "anthropic" else community_credentials.load_key(kind)
+        except Exception:  # noqa: BLE001 - keyring niedostępny
+            return None
+
+    def _saved_key_checked(self, kind: str, result: str, key: str) -> None:
+        if result == "rejected" and self._saved_key(kind) == key:   # w czasie sprawdzania gracz mógł go usunąć
+            self.dead_keys.add(kind)
+            self._show_dead_keys()
+
+    def _show_dead_keys(self) -> None:
+        self._refresh_key_status()
+        dead = next((k for k in ("anthropic", "openai") if k in self.dead_keys), None)
+        if self.dead_line is not None and self.line.get("error") is self.dead_line:   # innego błędu nie zdejmujemy
+            self.line.clear("error")
+        if dead is not None:
+            self.dead_line = LineMessage(texts.KEY_DEAD.format(name=KEY_NAMES[dead]), suffix=" ›", pinned=True,
+                                         on_click=lambda: self.open_settings("keys"))
+            self.line.set("error", self.dead_line)
+
+    def _revive(self, kind: str) -> None:
+        if kind in self.dead_keys:
+            self.dead_keys.discard(kind)
+            self._show_dead_keys()
+
     def _key_exists(self, kind: str) -> bool:
+        if kind in self.dead_keys:
+            return False
         if kind == "anthropic":   # klucza odrzuconego przed chwilą nie ma czego żałować
             return self.status_code not in (None, "no_key") and self.failed_for_key is None
         try:
@@ -1263,6 +1309,7 @@ class MainWindow(QObject):
                 self._pending_key = key   # rdzeń się wczytuje: attach_control zapisze klucz
             log.info("Klucz zapisany, długość %d", len(key))
             self.key_saved_at = time.monotonic()
+            self._revive("anthropic")
             self.key_later = False
             if self.status_code == "no_key":
                 self.status_code = None
@@ -1279,6 +1326,8 @@ class MainWindow(QObject):
                 card = self.failed_for_key
                 self.turn_failed = False
                 self.line.clear("error")
+                if self.dead_keys:   # klucz OpenAI dalej czeka na wymianę
+                    self._show_dead_keys()
                 self._sync_seal()
                 if card is not None:
                     self.failed_for_key = None
@@ -1293,6 +1342,7 @@ class MainWindow(QObject):
                 show(texts.KEY_STORE_FAILED, True)
                 return
             log.info("Klucz %s zapisany, długość %d", name, len(key))
+            self._revive(kind)
             if where == "card":
                 show(texts.KEY_COMMUNITY_ON_START, False)
             else:
@@ -1309,7 +1359,7 @@ class MainWindow(QObject):
                 community[provider] = community_credentials.load_key(provider) is not None
             except Exception:  # noqa: BLE001
                 community[provider] = False
-        self.scroll.settings_view.set_key_status(main_saved, community)
+        self.scroll.settings_view.set_key_status(main_saved, community, self.dead_keys)
         self._sync_voice()
 
     def _delete_community_key(self, provider: str) -> None:
@@ -1317,6 +1367,8 @@ class MainWindow(QObject):
             community_credentials.delete_key(provider)
         except Exception:  # noqa: BLE001
             log.exception("Nie można usunąć klucza %s", provider)
+        else:
+            self._revive(provider)
         self._refresh_key_status()
         self.scroll.settings_view.show_key_result(
             texts.KEY_REMOVED.format(name=community_credentials.LABELS[provider]))
@@ -1337,14 +1389,19 @@ class MainWindow(QObject):
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def _wire_note(self, box: NoteBox, turn_id: int) -> None:
-        box.changed.connect(lambda text: box.show_saved(tester.record("note", turn_id, value=text)))
+    def _wire_note(self, box: NoteBox, turn_id: int, kind: str = "note") -> None:
+        box.changed.connect(lambda text: box.show_saved(tester.record(kind, turn_id, value=text)))
+        self._wire_dictation(box)
+
+    def _wire_dictation(self, box: NoteBox) -> None:
         box.dictate_requested.connect(self.dictate_note)
         box.record_button.setVisible(self.voice_ready)
 
     def _ask_for_rating(self, card: TurnCard) -> None:
         if not tester_mode() or card.turn_id is None or card.rating is not None:
             return
+        if self.note_box is None or self.note_box is not card.own_view:   # nagranie w toku: zamknie je _voice_over
+            card.close_own_view()
         row = card.ask_for_rating()
         row.rated.connect(lambda score: row.show_score(score, tester.record("score", card.turn_id, value=score)))
         self._wire_note(row.note, card.turn_id)
@@ -1356,11 +1413,37 @@ class MainWindow(QObject):
             self.note_box = box
             self._show_listening(texts.NOTE_LISTENING)
 
+    def _review_or_export(self) -> None:
+        rows = tester.to_review()
+        if rows:
+            self.scroll.settings_view.show_review(rows)
+            self._place()
+        else:
+            self._export_test()
+
+    def _wire_review(self, review: Review) -> None:
+        review.marked.connect(lambda row, bad: tester.record("bad", row["turn"], session=row["session"], value=bad))
+        review.noted.connect(lambda row, text, box: box.show_saved(
+            tester.record("bad_note", row["turn"], session=row["session"], value=text)))
+        review.note_added.connect(self._wire_dictation)
+        review.done.connect(self._export_test)
+
+    def _note_boxes(self) -> list[NoteBox]:
+        """Notatki, do których tester może jeszcze coś dopisać."""
+        if not tester_mode():
+            return []
+        view = self.scroll.settings_view
+        views = [c.own_view for c in self.scroll.cards if c.own_view is not None and not c.own_view.field.isReadOnly()]
+        return [view.test_note, *view.review.notes, *views, *(c.rating.note for c in self.scroll.cards if c.rating)]
+
     def _export_test(self) -> None:
-        self.scroll.settings_view.test_note.save()
-        for card in self.scroll.cards:
-            if card.rating is not None:
-                card.rating.note.save()
+        if self.note_box is not None:   # podyktowana notatka też ma trafić do paczki
+            self.export_waits = True
+            self._voice_finish()
+            return
+        for box in self._note_boxes():
+            box.save()
+        self.scroll.settings_view.show_review([])
         desktop = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
         try:
             packed = tester.export(Path(desktop))
@@ -1753,9 +1836,8 @@ class MainWindow(QObject):
             ask.set_hint(texts.ASK_HINT_VOICE_ONLY if self.hotkey_voice_taken else texts.ASK_HINT_VOICE)
         else:
             ask.set_hint("" if self.hotkey_ask_taken else texts.ASK_HINT)
-        for box in (self.scroll.settings_view.test_note, *(c.rating.note for c in self.scroll.cards if c.rating)):
-            if box is not None:
-                box.record_button.setVisible(voice)
+        for box in self._note_boxes():
+            box.record_button.setVisible(voice)
         self.scroll.field.setPlaceholderText(texts.INPUT_PLACEHOLDER_VOICE if voice else texts.INPUT_PLACEHOLDER)
 
     def talk(self) -> None:
@@ -1818,19 +1900,25 @@ class MainWindow(QObject):
 
     def _voice_over(self) -> None:
         self.voice_timer.stop()
-        self.voice_state, self.note_box = "", None
+        box, self.voice_state, self.note_box = self.note_box, "", None
+        for card in self.scroll.cards:
+            if box is not None and card.own_view is box and card.rating is not None:   # odpowiedź przyszła w czasie nagrania
+                card.close_own_view()
         self.ribbon.ask.set_listening(False)
         self.line.clear("voice")
         self._sync_seal()
         self._sync_voice_hints()
+        if self.export_waits:
+            self.export_waits = False
+            self._export_test()
 
     def _on_voice_heard(self, text: str) -> None:
         """Pytanie idzie od razu, a „Popraw” cofa je do pola. Zaczętego tekstu nie wysyłamy za gracza."""
         box = self.note_box
+        if box is not None and isValid(box):   # kartę mogło już zdjąć z długiej rozmowy
+            box.add(text)
         self._voice_over()
         if box is not None:
-            if isValid(box):   # kartę mogło już zdjąć z długiej rozmowy
-                box.add(text)
             return
         draft = self.scroll.field.toPlainText().rstrip()
         if draft:
@@ -1866,6 +1954,7 @@ class MainWindow(QObject):
         self.scroll.show_hint(texts.VOICE_READY, ms=CONFIRM_MS)
 
     def _on_voice_failed(self, message: str) -> None:
+        self.export_waits = False   # notatka się nie zapisała: lista zostaje, żeby dało się ją powtórzyć
         self._voice_over()
         if message == BAD_KEY:
             self._bad_openai_key()
@@ -1937,6 +2026,8 @@ class MainWindow(QObject):
     def shutdown(self) -> None:
         """Wyrejestrowanie skrótów i zamknięcie rdzenia (AgentControl.shutdown)."""
         self.window_timer.stop()
+        for box in self._note_boxes():   # ostatnie słowa testera czekają jeszcze na swój zapis
+            box.save()
         self.hotkeys.unregister_all()
         self.voice_timer.stop()
         self.hush()

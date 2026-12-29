@@ -716,6 +716,62 @@ async def test_an_advisor_paid_for_but_not_seen_yet_is_unknown() -> None:
                                                         "miejscu.")
 
 
+async def test_the_player_may_name_an_estate_by_its_kind_in_any_country() -> None:
+    scene = Scene(mil="60")
+    scene.game.estates[2]["name"] = "Bourgeoisie"
+    scene.game.privilege_modifiers["Land of Commerce"] = "Does not lose Crown Land Share from developing provinces"
+    await scene.read("game_estate_privileges", estate="mieszczanie")
+    call = await scene.plan("game_estate_privilege_grant", estate="Burghers", privilege="Land of Commerce")
+    assert call.line_pl == ("Nadać przywilej „Land of Commerce” stanowi Bourgeoisie (mieszczanie) (ziemie korony -10%; na stałe: "
+                            "ten stan nie traci swojej ziemi, gdy rozbudowujesz prowincje (korona zwykle wtedy zyskuje "
+                            "ziemię, a nie traci))"), call.line_pl
+    out = await scene.bridge.perform(call)
+    assert not out.is_error and scene.game.granted == "Land of Commerce", text(out)
+
+
+async def test_a_change_for_one_of_two_estates_of_a_kind_needs_its_full_name() -> None:
+    scene = Scene(mil="60")
+    for estate, name in zip(scene.game.estates, ("Ulema", "Mansabdars", "Brahmins"), strict=True):   # Delhi
+        estate["name"] = name
+    await scene.read("game_estate_privileges", estate="Brahmins")
+    wanted = {"privilege": "Land of Commerce"}
+    said = await scene.refused("game_estate_privilege_grant", estate="Clergy", **wanted)
+    assert said == "Kilka stanów pasuje do „Clergy”: Ulema, Brahmins. Podaj pełną nazwę."
+    out = await scene.bridge.call("game_estate_privileges", {"estate": "Clergy"})
+    assert out.is_error and "Ulema, Brahmins. Podaj pełną nazwę." in text(out), text(out)
+    assert "game_estate_privileges (estate: Ulema)" in await scene.refused("game_estate_privilege_grant", estate="Ulema", **wanted)
+    call = await scene.plan("game_estate_privilege_grant", estate="Brahmins", **wanted)
+    out = await scene.bridge.perform(call)
+    assert out.summary == "Nadałem przywilej „Land of Commerce” stanowi: Brahmins", text(out)   # not just "duchowieństwo"
+    assert [e["privileges"] for e in scene.game.estates] == [0, 1, 1]
+
+
+@pytest.mark.parametrize("look", ["game_estates", "game_country_overview"])
+async def test_a_second_estate_of_a_kind_seen_later_makes_the_kind_unclear(look: str) -> None:
+    scene = Scene(mil="60")
+    names = lambda *new: [e.update(name=n) for e, n in zip(scene.game.estates, new, strict=True)]  # noqa: E731
+    names("Brahmins", "Rajputs", "Vaishyas")
+    await scene.read("game_estate_privileges", estate="szlachta")
+    names("Gurus", "Rajputs", "Nobility")   # the country became Sikh
+    await scene.read(look)
+    wanted = {"privilege": "Land of Commerce"}
+    assert "Rajputs, Nobility. Podaj pełną nazwę." in await scene.refused("game_estate_privilege_grant", estate="szlachta", **wanted)
+    assert "(estate: Nobility)" in await scene.refused("game_estate_privilege_grant", estate="Nobility", **wanted)
+    assert "Nie mam świeżego odczytu" in await scene.refused("game_estate_privilege_grant", estate="Vaishyas", **wanted)
+    assert "Rajputs" in (await scene.plan("game_estate_privilege_grant", estate="Rajput", **wanted)).line_pl
+
+
+async def test_an_estate_renamed_by_the_game_does_not_block_the_next_change() -> None:
+    scene = Scene(mil="60")
+    await scene.read("game_estate_privileges", estate="mieszczanie")
+    call = await scene.plan("game_estate_privilege_grant", estate="mieszczanie", privilege="Land of Commerce")
+    scene.game.estates[2]["name"] = "Bourgeoisie"
+    assert "nie widzę już stanu Burghers" in text(await scene.bridge.perform(call)) and not scene.game.granted
+    await scene.read("game_estate_privileges", estate="mieszczanie")
+    call = await scene.plan("game_estate_privilege_grant", estate="mieszczanie", privilege="Land of Commerce")
+    assert "Bourgeoisie" in call.line_pl
+
+
 async def test_an_estate_that_is_gone_is_not_replaced_by_another() -> None:
     scene, call = await proposed("game_estate_privilege_grant")
     scene.game.estates[2]["name"] = "Burghers of Danzig"

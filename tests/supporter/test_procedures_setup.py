@@ -580,7 +580,7 @@ async def test_overview_reports_everything_and_closes(fake: SetupTongs) -> None:
     assert not out.is_error, body
     assert out.summary == "Sprawdziłem stan kraju"
     assert "złoto 46" in body and "legitymizacja 100" in body and "tradycja" not in body
-    assert "ADM 50 / DIP 48 / MIL 48" in body and "dyplomaci 2/3, kupcy 0/2" in body
+    assert "ADM 50 / DIP 48 / MIL 48" in body and "wolni dyplomaci 2 z 3, wolni kupcy 0 z 2" in body
     assert "Za mało rywali" in body and "Masz wolne miejsce na doradcę" in body
     assert "Rywale: DAN (Dania); wolne miejsca: 2 z 3." in body
     assert "Doradcy: wolne miejsca: DIP, MIL" in body
@@ -813,9 +813,27 @@ async def test_estate_privileges_scrolls_with_the_wheel(fake: SetupTongs) -> Non
     body = text(out)
     assert "1. Burghers Land Rights | lojalność 5%, wpływ 5%, ziemia korony -5%" in body
     assert "3. Burghers in the Admiralty" in body and "można nadać: nie" in body
+    assert "efekty: brak" in body and "Has no effects" not in body
     assert "6. Commercial Advisory Board" in body and "nie sprawdziłem" not in body
     assert calls_named(fake, "tongs_scroll")
     assert not fake.window("estate_privileges_window") and not fake.window("countryview")
+
+
+@pytest.mark.parametrize("asked", ["mieszczanie", "Burghers", "bourgeoisie", "Mieszczaństwo"])
+async def test_an_estate_is_found_under_its_local_name(fake: SetupTongs, asked: str) -> None:
+    Game(fake).estates[2]["name"] = "Bourgeoisie"   # what France calls its burghers
+    out = await run_procs(fake).call("game_estate_privileges", {"estate": asked})
+    assert not out.is_error and "Przywileje stanu Bourgeoisie (mieszczanie) (0 / 6)" in text(out), text(out)
+    assert out.summary == "Sprawdziłem przywileje stanu: mieszczanie"
+
+
+async def test_land_kept_by_the_estate_is_not_read_as_land_kept_by_the_crown(fake: SetupTongs) -> None:
+    Game(fake).privilege_modifiers["Land of Commerce"] = \
+        "Trade Efficiency: +5.0%\nDoes not lose Crown Land Share from developing provinces"
+    body = text(await run_procs(fake).call("game_estate_privileges", {"estate": "mieszczanie"}))
+    assert ("modyfikatory: Trade Efficiency: +5.0%; ten stan nie traci swojej ziemi, gdy rozbudowujesz prowincje "
+            "(korona zwykle wtedy zyskuje ziemię, a nie traci)") in body, body
+    assert "Does not lose Crown Land" not in body
 
 
 async def test_privilege_grant_on_a_scrolled_row(fake: SetupTongs) -> None:

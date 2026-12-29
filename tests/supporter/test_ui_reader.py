@@ -206,27 +206,24 @@ def test_diplomacy_window() -> None:
     assert f'przycisk {lst}/diploactionentry[2]/button_diploaction "Improve Relation"' in lines
     assert f'przycisk {lst}/diploactionentry[3]/button_diploaction "Send an Insult" [wyłączony]' in lines
     assert f'przycisk {lst}/diploactionentry_category[2]/button_diploaction "Influence actions"' in lines
-    assert 'tekst countrydiplomacyview/opinion "Opinion of us: +15"' in lines  # colour codes gone
-    assert 'tekst countrydiplomacyview/country_name "Lithuania"' in lines
+    shared = next(line for line in lines if line.startswith("tekst countrydiplomacyview/: "))
+    assert 'opinion "Opinion of us: +15"' in shared and 'country_name "Lithuania"' in shared  # colour codes gone
     assert read.texts()[f"{lst}/diploactionentry[2]/button_diploaction"] == "Improve Relation"
 
 
 def test_confirm_dialog_multiline_and_not_grouped() -> None:
     lines = ui_reader.flatten([confirm_window()]).render().splitlines()
     assert lines[1:] == [
-        'tekst DefaultConfirm/Title "Recruit Great Person"',
-        'tekst DefaultConfirm/Description "Do you wish to recruit Jan Judycki? | This will cost us 15.20¤ and '
-        'an additional 1.00¤ a month."',
-        'przycisk DefaultConfirm/AgreeButton "Ok"',
-        'przycisk DefaultConfirm/DeclineButton "Cancel"',
+        'tekst DefaultConfirm/: Title "Recruit Great Person", Description "Do you wish to recruit Jan Judycki? | '
+        'This will cost us 15.20¤ and an additional 1.00¤ a month."',
+        'przycisk DefaultConfirm/: AgreeButton "Ok", DeclineButton "Cancel"',
         "Pominięto: 2 widżetów bez tekstu (ikony, tła, kontenery).",
     ]
 
 
 def test_topbar_texts_shield_and_empty_text() -> None:
     lines = ui_reader.flatten([topbar()]).render().splitlines()
-    assert 'tekst topbar/text_gold "58"' in lines
-    assert 'tekst topbar/text_diplomats "3/3"' in lines
+    assert any(line.startswith('tekst topbar/: text_gold "58", ') and 'text_diplomats "3/3"' in line for line in lines)
     assert "przycisk topbar/player_shield" in lines
     assert not any("text_corruption" in line for line in lines)
 
@@ -267,7 +264,25 @@ def test_row_with_two_buttons_is_not_grouped_and_missing_paths_are_built() -> No
         {"name": "label", "type": "text", "text": "L", "visible": True},
     ]}
     lines = ui_reader.flatten([{"name": "win", "type": "window", "children": [row]}]).render().splitlines()
-    assert lines[1:4] == ['przycisk win/entry[1]/a "A"', 'przycisk win/entry[1]/b "B"', 'tekst win/entry[1]/label "L"']
+    assert lines[1:3] == ['przycisk win/entry[1]/: a "A", b "B"', 'tekst win/entry[1]/label "L"']
+
+
+def test_shared_lines_lose_nothing_and_never_mix_places_or_kinds() -> None:
+    """Z linijki musi się dać odtworzyć pełny selektor każdego widżetu, bo model podaje go do game_tooltip."""
+    row = w("eco/list/item[1]", "window", children=[w("eco/list/item[1]/name", "text", "Trade"), w("eco/list/item[1]/v", "text", "3.12")])
+    other = w("eco/list/item[2]", "window", children=[w("eco/list/item[2]/name", "text", "Gold")])
+    read = ui_reader.flatten([w("eco", "window", children=[
+        w("eco/title", "text", "Economy"), w("eco/loan", "button", enabled=False), w("eco/close", "button"), row, other])])
+    lines = read.render().splitlines()[1:-1]
+    assert lines == ['tekst eco/title "Economy"', "przycisk eco/: loan [wyłączony], close",
+                     'tekst eco/list/item[1]/: name "Trade", v "3.12"', 'tekst eco/list/item[2]/name "Gold"']
+    assert len(read.lines) == 6   # max_lines dalej liczy widżety, nie linijki
+
+
+def test_a_dialog_is_read_whole() -> None:
+    long = "Our legitimacy will change by -5. " * 25
+    assert long.strip() in ui_reader.flatten([w("DefaultDialog", "window", children=[
+        w("DefaultDialog/Description", "text", long)])]).render()
 
 
 def test_editbox_checkbox_and_depth_note() -> None:

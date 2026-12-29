@@ -58,15 +58,19 @@ GAME_READ_NOTE = "Sprawdzam w grze…"
 ustawiania kraju: lista procedur rośnie w ``game/**``, a gracz i tak ma widzieć, że coś się dzieje."""
 MAX_JSON_RETRIES = 2
 
-COMPACT_AT = 80_000
-"""Od ilu tokenów streszczamy rozmowę. Robimy to po odpowiedzi, gdy gracz czyta, więc na nic nie czeka."""
+COMPACT_AT = 40_000
+"""Od ilu tokenów streszczamy rozmowę. Robimy to po odpowiedzi, gdy gracz czyta, więc na nic nie czeka. Polecenie
+i narzędzia to ok. 18 tys., więc na rozmowę zostają ok. 22 tys.; rozmowa testera streszczałaby się co trzy, cztery pytania."""
 TIDYING_NOTE = "Porządkuję długą rozmowę…"
 PAUSE_SECONDS = 59 * 60
-"""Cache rozmowy żyje godzinę. Po dłuższej przerwie 100 tys. tokenów kosztowałoby od nowa ok. 0,40 USD, więc
-zaczynamy nową rozmowę: ustalenia z kampanii i ostatnie pytania niesie ze sobą, stare odczyty z gry nie."""
-PAUSE_MIN_TOKENS = 45_000
+"""Cache rozmowy żyje godzinę. Po dłuższej przerwie płacimy za całą od nowa (4 USD za milion tokenów), a odczyty
+z gry i tak są stare, więc zaczynamy nową rozmowę: ustalenia z kampanii i ostatnie pytania niesie ze sobą."""
+PAUSE_MIN_TOKENS = 32_000
+"""Krótszą rozmowę zostawiamy w całości: ponad stały wsad ma tylko kilkanaście tysięcy tokenów."""
 RECENT = 3
-RECENT_QUESTION, RECENT_ANSWER = 500, 1500
+RECENT_QUESTION, RECENT_ANSWER, LAST_ANSWER = 500, 1500, 3000
+RESUMED = "[Wznowienie rozmowy."
+LAST_EXCHANGE = "[Ostatnie pytanie gracza i twoja odpowiedź, dosłownie. Wcześniejsza rozmowa jest w streszczeniu.]"
 
 MAX_CALLS = 5
 PROPOSAL_SECONDS = 600
@@ -135,6 +139,7 @@ class Agent:
         self._memory_sent: tuple[tuple[int, str, bool], ...] = ()   # którą listę ustaleń model już widział
         self._before_next: list[str] = []   # co dopisać przed następnym pytaniem (wynik zmian w grze, wznowienie)
         self._recent: list[tuple[str, str, str]] = []         # (data w grze, pytanie, odpowiedź)
+        self._settled: list[str] = []       # co się stało z propozycjami zmian: dopiski, które model już dostał
         self._context = 0
         self._asked_at = self.wall()
         self._failed_summaries = 0
@@ -160,7 +165,7 @@ class Agent:
             return
         self.watch_game(status)
         if self.memory.switches != self._switches:
-            talked = bool(self.messages)
+            talked = bool(self.messages or self._recent)
             self.reset()
             if talked:
                 self.sink(ConversationReset(OTHER_CAMPAIGN))
@@ -185,7 +190,10 @@ class Agent:
         if summary:
             self.messages = [{"role": "assistant", "content": summary}]
             self._memory_sent = RESEND if self._memory_sent else ()
-            self._context, self._failed_summaries = 0, 0
+            self._context, self._failed_summaries, self._settled = 0, 0, []
+            self._recent = self._recent[-1:]   # starsze pytania i to, co z nich wynikło, są w streszczeniu
+            if self._recent:   # gracz odpowie „to drugie” albo „czemu?”: streszczenie nie zna tych słów
+                self._before_next.insert(0, "\n".join([LAST_EXCHANGE, *exchange(self._recent[-1], LAST_ANSWER)]))
             log.info("rozmowa streszczona")
             return
         self._failed_summaries += 1
@@ -194,15 +202,17 @@ class Agent:
 
     def _continue_short(self) -> None:
         """Nowa, krótka rozmowa, która pamięta wątek: ustalenia z kampanii i ostatnie pytania zwykłym tekstem."""
-        lines = ["[Wznowienie rozmowy. Niżej ostatnie pytania i odpowiedzi. Twoje odpowiedzi to były rady: nie wiadomo, "
+        lines = [f"{RESUMED} Niżej ostatnie pytania i odpowiedzi. Twoje odpowiedzi to były rady: nie wiadomo, "
                  "czy gracz je wykonał. Stan gry mógł się zmienić, więc potrzebne odczyty zrób od nowa.]"]
-        for date, question, answer in self._recent:
-            lines += [f"Gracz ({date or 'data nieznana'}): {short(question, RECENT_QUESTION)}", f"Ty: {short(answer, RECENT_ANSWER)}"]
+        for entry in self._recent:
+            lines += exchange(entry, RECENT_ANSWER)
+        if self._settled:
+            lines += ["Co się stało z propozycjami zmian w grze z tej rozmowy, od najstarszej:", *self._settled]
         first = self.messages[:1]
         kept = first if first and first[0]["role"] == "assistant" else []   # wcześniejsze streszczenie idzie dalej bez zmian
-        recent, notes, sent = self._recent, self._before_next, self._memory_sent
+        recent, settled, notes, sent = self._recent, self._settled, self._before_next, self._memory_sent
         self._start_over()
-        self.messages, self._recent, self._memory_sent = kept, recent, RESEND if sent else ()
+        self.messages, self._recent, self._settled, self._memory_sent = kept, recent, settled, RESEND if sent else ()
         if recent:
             notes.insert(0, "\n".join(lines))
         self._before_next = notes   # ta sama lista: wykonywana właśnie zmiana dopisze do niej wynik
@@ -210,10 +220,20 @@ class Agent:
             self.community.new_conversation()
         log.info("rozmowa zaczęta od nowa po przerwie, z %s ostatnimi pytaniami", len(recent))
 
+    def _told(self, notes: list[str], count: int) -> None:
+        """Model dostał te dopiski razem z pytaniem. Wynik zmian w grze pamiętamy dalej: pytania sprzed przerwy
+        powtarzamy mu jako rady, a wtedy bez tego nie wiedziałby, co już ustawił i czego gracz nie chciał."""
+        if notes is self._before_next:   # inna lista: gracz zaczął nową rozmowę, zanim ta odpowiedź się skończyła
+            news = [note for note in notes[:count] if not note.startswith((RESUMED, LAST_EXCHANGE))]
+            self._settled = [*self._settled, *news][-MAX_CALLS:]
+        del notes[:count]
+
     def _memory_block(self, date: str | None) -> list[dict[str, Any]]:
-        if self.memory is None or not self.memory.live:   # gra wyłączona: ostatnia wysłana lista dalej obowiązuje
+        if self.memory is None:
             return []
         mark, text = self.memory.for_model(date)
+        if not self.memory.live and not (text and self._memory_sent == RESEND):
+            return []   # gra wyłączona: ostatnia wysłana lista dalej obowiązuje, o ile model ją jeszcze ma
         if mark == self._memory_sent:
             return []
         self._memory_sent = mark
@@ -228,7 +248,7 @@ class Agent:
                            "pyta właśnie o nią, wyjaśnij i przygotuj ją jeszcze raz.]")
         if self._context >= PAUSE_MIN_TOKENS and self.wall() - self._asked_at >= PAUSE_SECONDS:
             self._continue_short()
-        start, told, memory_sent, before = len(self.messages), 0, self._memory_sent, self._before_next
+        start, told, memory_sent, before, size = len(self.messages), 0, self._memory_sent, self._before_next, self._context
         draft: dict[str, PlannedCall] = {}
         tools: list[dict[str, Any]] = []
         actions: list[JournalEntry] = []
@@ -246,7 +266,7 @@ class Agent:
             status = await self.bridge.status()
             await self.follow_campaign(status, asking=True)
             book = self.memory.book if self.memory is not None and self.memory.live else None
-            start, memory_sent, before = len(self.messages), self._memory_sent, self._before_next
+            start, memory_sent, before, size = len(self.messages), self._memory_sent, self._before_next, self._context
             country = status.player_name or status.player_tag
             if status.player_name and status.player_tag and status.player_tag not in status.player_name:
                 country = f"{status.player_name} ({status.player_tag})"  # tag dla narzędzi (community_research)
@@ -314,7 +334,7 @@ class Agent:
                     draft.clear()
                     before.append("[Przygotowana propozycja przepadła, nic nie zostało ustawione.]")
 
-            del before[:told]
+            self._told(before, told)
             self._recent = [*self._recent, (status.date or "", question, answer)][-RECENT:]
             if self.memory is not None:
                 for line in self.memory.apply(turn_id, question, marks, book):
@@ -330,16 +350,16 @@ class Agent:
             if self._context >= COMPACT_AT:
                 self._tidy = asyncio.create_task(self._summarise(tools))
         except asyncio.CancelledError:
-            del before[:told]   # pytanie zostaje w historii razem z dopiskami
+            self._told(before, told)   # pytanie zostaje w historii razem z dopiskami
             await self._after_stop(start)
             self.sink(TurnStopped(turn_id, tuple(actions)))
             raise
         except ModelError as exc:
-            self._rollback(start, actions, memory_sent)
+            self._rollback(start, actions, memory_sent, size)
             self.sink(TurnFailed(turn_id, exc.message_pl, exc.detail))
         except Exception as exc:  # noqa: BLE001 - gracz musi dostać komunikat, a nie zawieszony stan
             log.exception("Nieoczekiwany błąd w turze %s", turn_id)
-            self._rollback(start, actions, memory_sent)
+            self._rollback(start, actions, memory_sent, size)
             self.sink(TurnFailed(turn_id, "Coś poszło nie tak. Spróbuj jeszcze raz.", repr(exc)))
         finally:
             self.busy = False
@@ -592,11 +612,12 @@ class Agent:
         while len(self.messages) > start + 1 and waiting_for_search(self.messages[start:]):
             self.messages.pop()
 
-    def _rollback(self, start: int, actions: list[JournalEntry], memory_sent: tuple[tuple[int, str, bool], ...]) -> None:
+    def _rollback(self, start: int, actions: list[JournalEntry], memory_sent: tuple[tuple[int, str, bool], ...],
+                  size: int) -> None:
         """Błąd modelu: usuwamy niedokończoną turę. Jeśli Supporter zdążył coś zmienić w grze,
         zostawiamy po tym ślad, żeby następna odpowiedź o tym wiedziała."""
         del self.messages[start:]
-        self._memory_sent = memory_sent
+        self._memory_sent, self._context = memory_sent, size
         if actions:
             done = "; ".join(entry.text_pl for entry in actions)
             self.messages.append({"role": "user", "content": [text_block(
@@ -669,13 +690,31 @@ async def run_in_lanes(uses: Sequence[ToolUse], run: Callable[[ToolUse], Awaitab
     return results
 
 
+ON_DEMAND = frozenset({
+    "tongs_state", "tongs_player", "tongs_units", "tongs_selection", "tongs_cursor", "tongs_ui_find",
+    "tongs_province_open", "tongs_province_goto", "tongs_map_mode", "tongs_scroll",
+    "game_alert_open", "game_sejm_issues", "knowledge_save", "knowledge_list_tags",
+})
+"""Rzadkie narzędzia, których opis model wczytuje dopiero, gdy ich potrzebuje: tester użył z nich dwóch, po razie, a
+wszystkie razem zajmują ok. 5 tys. tokenów w każdym kroku. Nie ma tu narzędzi, które ustawiają coś w grze, ani
+odczytów, z których model bierze do nich nazwy. Każda nazwa musi stać w poleceniu, inaczej model o niej nie wie."""
+
+
 def api_tool(spec: ToolSpec) -> dict[str, Any]:
-    return {
+    tool: dict[str, Any] = {
         "name": spec.name,
         "description": spec.description,
         "input_schema": spec.input_schema,
         "eager_input_streaming": True,
     }
+    if spec.name in ON_DEMAND:
+        tool["defer_loading"] = True
+    return tool
+
+
+def exchange(entry: tuple[str, str, str], limit: int) -> list[str]:
+    date, question, answer = entry
+    return [f"Gracz ({date or 'data nieznana'}): {short(question, RECENT_QUESTION)}", f"Ty: {short(answer, limit)}"]
 
 
 def text_block(text: str) -> dict[str, Any]:

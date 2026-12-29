@@ -14,7 +14,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -133,12 +133,15 @@ UI_READ_SPEC = ToolSpec(
         "Read the game's interface as short plain lines, one per useful widget: buttons (with their "
         "text, [wyłączony] when disabled), texts, edit boxes and check boxes; icons, backgrounds, rects "
         "and map icons are left out. Each line starts with the widget kind and the widget's FULL path, "
-        "which is a selector you can pass to game_ui_read and game_tooltip. A row of a list (path ending in "
+        "which is a selector you can pass to game_ui_read and game_tooltip. Widgets of one place share a line: "
+        "'tekst topbar/: text_gold \"58\", text_ADM \"42\"'; there the selector is the path before the colon "
+        "plus the name (topbar/text_gold). A row of a list (path ending in "
         "[n]) with one button is one line: the button, then the row's texts after ' — '. Without a "
         "selector it reads every open window (long); pass a window or part of one, e.g. \"topbar\" "
         "for gold, manpower, stability, monarch points and envoys, \"countrycourtview\", "
-        "\"countrydiplomacyview//diploaction_list\", \"DefaultConfirm\". Selector grammar as in "
-        "tongs_ui_find. Use game_ui_windows first to see which windows are open."
+        "\"countrydiplomacyview//diploaction_list\", \"DefaultConfirm\". A selector is a path from a "
+        "window or from // (anywhere); names take * and ?, filters: [2], [type=button], [text~=...] (contains), "
+        "[enabled], [disabled]. Use game_ui_windows first to see which windows are open."
     ),
     input_schema={
         "type": "object",
@@ -254,8 +257,15 @@ def truncate(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     return text[:limit] + f"\n[ucięto {len(text) - limit} znaków]"
 
 
+PLUMBING = frozenset({
+    "command", "pid", "process_start_ms", "session", "queued_ms", "run_ms", "frame", "date_raw", "hour",
+    "speed_internal", "map_mode_id",
+})
+"""Fields of every Tongs answer that say nothing about the country; the code reads them from ``answer_data``."""
+
+
 def compact_json(text: str) -> str:
-    """JSON answers re-dumped on one line without \\u escapes; other text unchanged."""
+    """JSON answers re-dumped on one line without \\u escapes and ``PLUMBING``; other text unchanged."""
     stripped = text.strip()
     if not stripped or stripped[0] not in "{[":
         return text
@@ -263,6 +273,8 @@ def compact_json(text: str) -> str:
         value = json.loads(stripped)
     except ValueError:
         return text
+    if isinstance(value, dict):
+        value = {key: part for key, part in value.items() if key not in PLUMBING}
     return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
 
 
@@ -653,11 +665,14 @@ class TongsGameBridge(GameBridge):
             name = str(_field(tool, "name"))
             if name in EXCLUDED_TOOLS or not name.startswith("tongs_"):
                 continue
-            schema = _field(tool, "input_schema", "inputSchema") or {"type": "object", "properties": {}}
+            schema = json.loads(json.dumps(
+                _field(tool, "input_schema", "inputSchema") or {"type": "object", "properties": {}}))
+            for own in ("expect_pid", "expect_start_ms"):   # the model never sees the process id: see PLUMBING
+                (schema.get("properties") or {}).pop(own, None)
             specs.append(ToolSpec(
                 name=name,
-                description=str(_field(tool, "description") or ""),
-                input_schema=json.loads(json.dumps(schema)),
+                description=str(_field(tool, "description") or "").split("\n\nWith expect_pid")[0],
+                input_schema=schema,
                 kind=_kind(types.get(name), _field(tool, "annotations")),
             ))
         return specs
@@ -1096,7 +1111,8 @@ class TongsGameBridge(GameBridge):
                 key = f" [{option['option_key']}]" if option.get("option_key") else ""
                 blocked = " (disabled)" if option.get("enabled") is False else ""
                 lines.append(f"  {option.get('number', at)}. {option.get('text') or '?'}{key}{blocked}")
-            definition = await self.event_definition(event_id) if event_id else None
+            keys = [str(o.get("option_key") or "") for o in event.get("options") or [] if isinstance(o, dict)]
+            definition = await self.event_definition(event_id, keys if all(keys) else ()) if event_id else None
             lines.append("Definition from the game files:\n" + definition if definition
                          else "Definition from the game files: not found; hover the options with game_tooltip.")
             parts.append("\n".join(lines))
@@ -1113,12 +1129,12 @@ class TongsGameBridge(GameBridge):
         if files is not None:
             await asyncio.to_thread(files.warm_up)
 
-    async def event_definition(self, event_id: str) -> str | None:
+    async def event_definition(self, event_id: str, shown: Sequence[str] = ()) -> str | None:
         files = self._game_files()
         if files is None:
             return None
         try:
-            return await asyncio.to_thread(files.event_definition, event_id)
+            return await asyncio.to_thread(files.event_definition, event_id, shown)
         except Exception:
             log.exception("Event definition %s failed", event_id)
             return None

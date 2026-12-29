@@ -6,9 +6,9 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
 from eu4_supporter.ui import texts
-from eu4_supporter.ui.widgets import label, link_button, outline_button, set_prop
+from eu4_supporter.ui.widgets import discard, label, link_button, outline_button, set_prop
 
-SAVE_AFTER_MS = 500
+SAVE_AFTER_MS = 1500
 
 
 class NoteBox(QWidget):
@@ -64,6 +64,80 @@ class NoteBox(QWidget):
         old = self.field.toPlainText().rstrip()
         self.field.setPlainText(f"{old} {text}" if old else text)
         self.save()
+
+    def restore(self, text: str) -> None:
+        """Notatka zapisana wcześniej: widać ją i można dopisać dalej."""
+        self._last = text.strip()
+        self.field.setPlainText(self._last)
+
+    def lock(self) -> None:
+        self.save()
+        self.field.setReadOnly(True)
+        self.record_button.hide()
+
+
+class Review(QWidget):
+    """Ocena po skutkach: zła rada bywa oceniona wysoko, dopóki gra nie pokaże, czym się skończyła."""
+
+    marked = Signal(dict, bool)
+    noted = Signal(dict, str, object)   # tura, tekst i NoteBox, żeby okno pokazało, czy się zapisało
+    note_added = Signal(object)      # NoteBox, żeby okno podłączyło nagrywanie
+    done = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(label(texts.REVIEW_TITLE, wrap=True, parent=self))
+        self._rows = QVBoxLayout()
+        self._rows.setSpacing(4)
+        lay.addLayout(self._rows)
+        self.ready = outline_button(texts.REVIEW_DONE, self)
+        self.ready.clicked.connect(self.done)
+        lay.addWidget(self.ready)
+        self.links = []
+        self.notes: list[NoteBox] = []
+
+    def show_rows(self, rows: list[dict]) -> None:
+        while self._rows.count():
+            discard(self._rows.takeAt(0).widget())
+        self.links, self.notes = [], []
+        for row in rows:
+            self._add(row)
+
+    def _add(self, row: dict) -> None:
+        answer = texts.shorten(str(row.get("answer", "")).replace("*", "").strip().split("\n")[0], 90)
+        score = texts.REVIEW_SCORE.format(score=row["score"]) if row.get("score") else ""
+        box = QWidget(self)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(label(texts.REVIEW_ROW.format(question=texts.shorten(str(row.get("question", "")), 60),
+                                                    answer=answer, score=score), wrap=True, parent=box))
+        link = link_button(texts.REVIEW_BAD, parent=box)
+        link.setStyleSheet("padding-left: 0;")
+        lay.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+        note = NoteBox(texts.REVIEW_NOTE, box)
+        note.restore(row.get("bad_note") or "")
+        note.changed.connect(lambda text: self.noted.emit(row, text, note))
+        lay.addWidget(note)
+
+        def show(bad: bool) -> None:
+            row["bad"] = bad
+            link.setText(texts.REVIEW_UNDO if bad else texts.REVIEW_BAD)
+            note.setVisible(bad)
+
+        def click() -> None:
+            show(not row.get("bad"))
+            self.marked.emit(row, bool(row["bad"]))
+
+        link.clicked.connect(click)
+        show(bool(row.get("bad")))
+        self._rows.addWidget(box)
+        self.links.append(link)
+        self.notes.append(note)
+        self.note_added.emit(note)
 
 
 class RateRow(QWidget):

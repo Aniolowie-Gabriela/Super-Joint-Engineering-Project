@@ -29,7 +29,9 @@ log = logging.getLogger("eu4_supporter.talk_log")
 SETTING_KEY = "save_talks"
 MAX_RESULT = 4000
 """Tyle znaków z jednego odczytu: cały raport o kraju się mieści, a ogromne okna i pliki gry nie."""
-KEYS = re.compile(r"\b(sk-|AIza)[A-Za-z0-9_\-]{16,}")
+KEYS = re.compile(r"(?:(?<![^\W_])|(?<=\\[nrt])|(?=sk-(?:ant|proj)-|AIza))(sk-|AIza)[A-Za-z0-9_\-]{16,}")
+"""Klucz API w tekście. Litera tuż przed „sk-” to zwykle nazwa („Gdańsk-Danzig…”), chyba że to nowa linia zapisana
+w JSON-ie jako „\\n” albo początek, którego żadna nazwa nie ma."""
 
 
 def folder() -> Path:

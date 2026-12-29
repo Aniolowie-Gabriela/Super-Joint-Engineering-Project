@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -26,6 +26,7 @@ MAX_FILE_BYTES = 8 * 1024 * 1024        # bigger files are skipped by search
 MAX_SCAN_BYTES = 96 * 1024 * 1024       # one search reads at most this much
 MAX_RESULTS = 200
 DEFAULT_RESULTS = 30
+MAX_NAMED = 15   # files with further matches, named under a shortened result
 MAX_LINE_CHARS = 240
 MAX_READ_LINES = 400
 DEFAULT_READ_LINES = 200
@@ -61,7 +62,7 @@ SEARCH_SPEC = ToolSpec(
         "of guessing, and to map ids to names: English localisation lines look like "
         'KEY:0 "Name" (e.g. "marketplace" under common/buildings, "PROV262:" or "POL:" under localisation/). '
         "Case-insensitive substring match; set regex=true for a Python regular expression. Returns "
-        "'path:line: text' lines; then read the surrounding block with game_file_read. "
+        "'path:line: text' lines, spread over the matching files when there are too many; then read the surrounding block with game_file_read. "
         "Narrow with path_prefix (e.g. \"events/\", \"common/buildings\") - whole-game searches are slow."
     ),
     input_schema={
@@ -206,7 +207,66 @@ def index_event_blocks(path: str, text: str) -> dict[str, _EventLocation]:
     return found
 
 
+_AI_CHANCE = re.compile(r"[ \t]*\bai_chance\s*=\s*\{")
+_OPTION = re.compile(r"[ \t]*\boption\s*=\s*\{")
+_OPTION_TOKENS = re.compile(r'#[^\n]*|(?<![\w.])name\s*=\s*"?(?P<name>[\w.\-]+)"?|"(?:[^"\\\n]|\\.)*"|(?P<brace>[{}])')
+
+
+def _blocks(text: str, opening: re.Pattern[str]) -> list[tuple[int, int]]:
+    """(start, end) of every block `opening` starts, with its closing brace; comments and strings are skipped."""
+    found: list[tuple[int, int]] = []
+    for match in opening.finditer(text):
+        if found and match.start() < found[-1][1] or "#" in text[_line_start(text, match.start()):match.start()]:
+            continue
+        depth = 1
+        for token in _EVENT_TOKENS.finditer(text, match.end()):
+            depth += {"{": 1, "}": -1}.get(token.group("brace"), 0)
+            if depth == 0:
+                found.append((match.start(), token.end()))
+                break
+    return found
+
+
+def _option_name(block: str, start: int, end: int) -> str | None:
+    """The option's own name, not one of a modifier or an effect inside it."""
+    depth = 0
+    for token in _OPTION_TOKENS.finditer(block, start, end):
+        depth += {"{": 1, "}": -1}.get(token.group("brace"), 0)
+        if depth == 1 and token.group("name"):
+            return token.group("name")
+    return None
+
+
+def for_player(block: str, shown: Iterable[str] = ()) -> str:
+    """An event's definition without what the player cannot use: how the AI picks an option and, when every key
+    in `shown` is known here, the options the game does not offer him now."""
+    for start, end in reversed(_blocks(block, _AI_CHANCE)):
+        block = block[:start].rstrip(" \t") + block[end:].removeprefix("\n")
+    options = [(start, end, _option_name(block, start, end)) for start, end in _blocks(block, _OPTION)]
+    offered = {key.lower() for key in shown}
+    if offered and offered <= {name.lower() for _, _, name in options if name}:
+        for start, end, name in reversed(options):
+            if name and name.lower() not in offered:
+                block = f"{block[:start]}\t# option {name}: not offered now{block[end:]}"
+    return block
+
+
 # --------------------------------------------------------------------------- GameFiles
+
+def _share(counts: dict[str, int], limit: int) -> dict[str, int]:
+    """How many lines each file may show: one each in turn, so that a file with a hundred matches does not
+    hide the one that defines the thing."""
+    shown = dict.fromkeys(list(counts)[:limit], 0)
+    left = limit
+    while left > 0:
+        open_files = [rel for rel in shown if shown[rel] < counts[rel]]
+        if not open_files:
+            break
+        for rel in open_files[:left]:
+            shown[rel] += 1
+        left -= min(left, len(open_files))
+    return shown
+
 
 class GameFiles:
     """The game's text files under one install folder."""
@@ -217,7 +277,7 @@ class GameFiles:
         self._lock = threading.Lock()
         self._files: list[str] | None = None
         self._events: dict[str, _EventLocation] | None = None
-        self._event_texts: dict[str, str | None] = {}
+        self._event_texts: dict[str, tuple[str, str] | None] = {}   # (file, whole block)
         self._loc: dict[str, dict[str, str]] = {}
 
     # ---- paths
@@ -273,9 +333,10 @@ class GameFiles:
         prefix = normalize_relative(path_prefix).lower()
         limit = max(1, min(int(max_results), MAX_RESULTS))
         matches = _matcher(query, regex)
-        lines: list[str] = []
+        found: dict[str, list[str]] = {}   # file -> its first ``limit`` matching lines
+        counts: dict[str, int] = {}
         scanned = files_seen = 0
-        more = budget_hit = late = False
+        budget_hit = late = False
         started = time.monotonic()
         # 5000 province and country files: only noise unless someone asks for them
         wanted = [rel for rel in self.files() if self._wanted(rel, prefix) and (prefix or not rel.startswith(HISTORY))]
@@ -292,12 +353,11 @@ class GameFiles:
                 continue
             for number, line in enumerate(text.splitlines(), 1):
                 if matches(line):
-                    if len(lines) >= limit:
-                        more = True
-                        break
-                    lines.append(f"{rel}:{number}: {_clip(line.strip())}")
-            if more:
-                break
+                    counts[rel] = counts.get(rel, 0) + 1
+                    if counts[rel] <= limit:
+                        found.setdefault(rel, []).append(f"{rel}:{number}: {_clip(line.strip())}")
+        shown = _share(counts, limit)
+        lines = [line for rel, count in shown.items() for line in found[rel][:count]]
         where = prefix or "the game files"
         if not lines:
             note = f"No matches for {query!r} under {where} ({files_seen} files scanned)."
@@ -306,8 +366,12 @@ class GameFiles:
             elif not prefix:
                 note += " history/ is not searched without path_prefix \"history\"."
             lines.append(note)
-        if more:
-            lines.append(f"[showing the first {limit} matches; narrow path_prefix or the query for the rest]")
+        total = sum(counts.values())
+        if total > limit:
+            rest = [f"{rel} ({count - shown.get(rel, 0)})" for rel, count in counts.items() if count > shown.get(rel, 0)]
+            named = ", ".join(rest[:MAX_NAMED]) + (f" and {len(rest) - MAX_NAMED} more files" if len(rest) > MAX_NAMED else "")
+            lines.append(f"[showing {limit} of {total} matches, spread over the files; more in: {named}. "
+                         "Narrow path_prefix or the query for the rest]")
         if budget_hit:
             lines.append(f"[stopped after {scanned // (1024 * 1024)} MB read; narrow path_prefix]")
         if late:
@@ -362,19 +426,26 @@ class GameFiles:
 
     # ---- events
 
-    def event_definition(self, event_id: str) -> str | None:
-        """Text of the top-level block that defines `event_id` (e.g. 'flavor_pol.5'), cached."""
+    def event_definition(self, event_id: str, shown: Iterable[str] = ()) -> str | None:
+        """Text of the top-level block that defines `event_id` (e.g. 'flavor_pol.5'), cached; see `for_player`.
+        `shown`: keys of the options on the player's screen."""
         key = event_id.strip().lower()
         if not key:
             return None
         with self._lock:
-            if key in self._event_texts:
-                return self._event_texts[key]
-        location = self._event_index().get(key)
-        text = self._extract(location) if location else None
-        with self._lock:
-            self._event_texts[key] = text
-        return text
+            known, found = key in self._event_texts, self._event_texts.get(key)
+        if not known:
+            location = self._event_index().get(key)
+            found = self._extract(location) if location else None
+            with self._lock:
+                self._event_texts[key] = found
+        if found is None:
+            return None
+        path, block = found
+        block = for_player(block, shown)
+        if len(block) > EVENT_BLOCK_CHARS:
+            block = block[:EVENT_BLOCK_CHARS] + f"\n# [ucięto {len(block) - EVENT_BLOCK_CHARS} znaków]"
+        return f"# {path}\n{block}"
 
     def _event_index(self) -> dict[str, _EventLocation]:
         if self._events is not None:
@@ -391,15 +462,12 @@ class GameFiles:
         """Index the events ahead of time, so the first question about one does not wait for it."""
         self._event_index()
 
-    def _extract(self, location: _EventLocation) -> str | None:
+    def _extract(self, location: _EventLocation) -> tuple[str, str] | None:
         try:
             text = decode((self.game_dir / location.path).read_bytes())
         except OSError:
             return None
-        block = text[location.start:location.end]
-        if len(block) > EVENT_BLOCK_CHARS:
-            block = block[:EVENT_BLOCK_CHARS] + f"\n# [ucięto {len(block) - EVENT_BLOCK_CHARS} znaków]"
-        return f"# {location.path}\n{block}"
+        return location.path, text[location.start:location.end]
 
     # ---- localisation (English names for ids)
 

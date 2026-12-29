@@ -212,6 +212,9 @@ class ScrollWindow(OverlayWindow):
         card.resized.connect(self.request_fit)
         while len(self.cards) > MAX_TURNS:
             old = self.cards.pop(0)
+            for box in (old.own_view, old.rating and old.rating.note):   # wersja dla testera: ostatnie słowa
+                if box is not None:
+                    box.save()
             self.turns_lay.removeWidget(old)
             discard(old)
         self.request_fit()

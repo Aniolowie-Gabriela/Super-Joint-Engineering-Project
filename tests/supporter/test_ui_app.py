@@ -69,6 +69,9 @@ class Window(QObject):
     quit_requested = Signal()
     made: list["Window"] = []
 
+    def check_saved_keys(self) -> None:
+        pass
+
     def __init__(self, control, voice, speaker) -> None:
         super().__init__()
         Window.made.append(self)

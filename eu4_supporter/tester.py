@@ -2,8 +2,9 @@
 
 Wszystko zostaje na komputerze testera, dopóki sam nie wyśle pliku. Oceny nie trafiają do modelu,
 więc nie wpływają na następne odpowiedzi. ``test.jsonl``: jedna linijka na zdarzenie; ``turn`` ma pytanie,
-odpowiedź i całe odczyty, a ``score`` i ``note`` dotyczą tury o tym samym ``session`` i ``turn``
-(ostatni wpis wygrywa, tura 0 to uwaga do całego testu).
+odpowiedź i całe odczyty, a pozostałe dotyczą tury o tym samym ``session`` i ``turn`` (ostatni wpis wygrywa):
+``own_view`` to zdanie testera, zanim zobaczył odpowiedź, ``score`` i ``note`` ocena od razu, a ``bad`` i
+``bad_note`` ocena po skutkach. Tura 0 to uwaga do całego testu.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import io
 import json
 import logging
 import platform
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -28,13 +30,15 @@ SESSION = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
 """Jedno uruchomienie programu: numery tur zaczynają się w nim od nowa."""
 FILE = "test.jsonl"
 PACKED = (FILE, "rozmowy/*.md", "supporter.log*", "dziennik.jsonl", "wiedza/**/*", "kampanie/**/*", "*.json")
+OPINIONS = ("own_view", "score", "note", "bad", "bad_note")
+MAX_REVIEW = 40   # tyle rad mieści się w liście, którą da się jeszcze przejrzeć
 _lock = threading.Lock()   # tury zapisuje rdzeń, a oceny okno
 
 
-def record(kind: str, turn: int = 0, **data: Any) -> bool:
+def record(kind: str, turn: int = 0, *, session: str = "", **data: Any) -> bool:
     if not tester_mode():
         return False
-    entry = {"kind": kind, "session": SESSION, "turn": turn, "at": datetime.now().isoformat(timespec="seconds"), **data}
+    entry = {"kind": kind, "session": session or SESSION, "turn": turn, "at": datetime.now().isoformat(timespec="seconds"), **data}
     try:
         with _lock, (data_dir() / FILE).open("a", encoding="utf-8") as file:
             file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
@@ -46,7 +50,7 @@ def record(kind: str, turn: int = 0, **data: Any) -> bool:
 
 def _entries() -> list[dict[str, Any]]:
     try:
-        lines = (data_dir() / FILE).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = (data_dir() / FILE).read_text(encoding="utf-8", errors="replace").split("\n")   # splitlines tnie też na U+2028
     except OSError:
         return []
     found = []
@@ -65,24 +69,31 @@ def summary() -> list[dict[str, Any]]:
     entries = _entries()
     last: dict[tuple[str, Any, Any], Any] = {}
     for e in entries:
-        if e.get("kind") in ("score", "note"):
+        if e.get("kind") in OPINIONS:
             last[e["kind"], e.get("session"), e.get("turn")] = e.get("value")
     rows = []
     for e in entries:
         if e.get("kind") == "turn":
             at = e.get("session"), e.get("turn")
-            rows.append({**e, "score": last.get(("score", *at)), "note": last.get(("note", *at)) or ""})
+            rows.append({**e, **{kind: last.get((kind, *at)) for kind in OPINIONS}})
     rows += [{"at": key[1], "question": "(uwaga do całego testu)", "score": None, "note": value, "turn": 0}
              for key, value in last.items() if key[0] == "note" and key[2] == 0 and value]
     return rows
 
 
+def to_review() -> list[dict[str, Any]]:
+    """Rady, które można ocenić po skutkach, od najnowszej."""
+    return [r for r in reversed(summary()) if r["turn"] and r.get("result") == "TurnFinished"][:MAX_REVIEW]
+
+
 def _table(rows: list[dict[str, Any]]) -> str:
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\n")
-    writer.writerow(("kiedy", "gra", "pytanie", "odpowiedź", "punkty 1-5", "notatka", "sekundy"))
+    writer.writerow(("kiedy", "gra", "pytanie", "odpowiedź", "co zrobiłby tester", "punkty 1-5", "notatka",
+                     "okazała się zła", "co się stało", "sekundy"))
     for r in rows:
-        cells = (r.get("at"), r.get("game"), r.get("question"), r.get("answer"), r.get("score"), r.get("note"), r.get("seconds"))
+        cells = (r.get("at"), r.get("game"), r.get("question"), r.get("answer"), r.get("own_view"), r.get("score"),
+                 r.get("note"), "tak" if r.get("bad") else "", r.get("bad_note") if r.get("bad") else "", r.get("seconds"))
         # apostrof: Excel nie może wziąć tekstu zaczynającego się od „=” za formułę
         writer.writerow(["'" + c if isinstance(c, str) and c[:1] in "=+-@" and c else c for c in cells])
     return "\ufeff" + out.getvalue()
@@ -107,13 +118,12 @@ def export(target: Path, now: datetime | None = None) -> tuple[Path, int] | None
     rows = summary()
     if not rows:
         return None
-    home = str(Path.home())
-    names = [n for n in (home.replace("\\", "\\\\"), home, home.replace("\\", "/")) if len(n) > 3]
+    # ukośniki bywają podwojone po kilka razy: raz w tekście błędu, drugi raz w JSON-ie
+    parts = [re.escape(part) for part in re.split(r"[\\/]+", str(Path.home())) if part]
+    home = re.compile(r"[\\/]+".join(parts), re.I) if len(parts) > 1 else None   # „H:\\” nie mówi, czyj to komputer
 
     def clean(text: str) -> str:
-        for name in names:
-            text = text.replace(name, "~")
-        return KEYS.sub(r"\1…", text)
+        return KEYS.sub(r"\1…", home.sub("~", text) if home else text)
 
     root = data_dir()
     files = {f for pattern in PACKED for f in root.glob(pattern) if f.is_file() and f.suffix != ".tmp"}

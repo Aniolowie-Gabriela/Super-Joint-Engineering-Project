@@ -212,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             from eu4_supporter.ui.key_checker import KeyChecker
             window = MainWindow(None, voice=VoiceInput(), speaker=Speaker())
             window.key_checker = KeyChecker()
+            window.check_saved_keys()
             start_core = lambda: load_core_in_background(window)   # noqa: E731
         show = window.show_overlay
         window.quit_requested.connect(app.quit)

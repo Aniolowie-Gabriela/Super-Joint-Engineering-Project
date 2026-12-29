@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from eu4_supporter.contracts import JournalEntry, Source
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.suggestions import SuggestionsView
-from eu4_supporter.ui.rating import RateRow
+from eu4_supporter.ui.rating import NoteBox, RateRow
 from eu4_supporter.ui.widgets import (
     discard, AutoHeightBrowser, NoteRow, label, link_button, open_external, outline_button,
 )
@@ -264,6 +264,7 @@ class TurnCard(QWidget):
         gl.addWidget(self.suggestions)
         self.google_box.hide()
         lay.addWidget(self.google_box)
+        self.own_view: NoteBox | None = None  # tylko w wersji dla testera
         self.rating: RateRow | None = None    # tylko w wersji dla testera, po zakończonej odpowiedzi
         lay.addWidget(self.meta)
         lay.addWidget(self.name_row)
@@ -406,6 +407,24 @@ class TurnCard(QWidget):
     def set_suggestions(self, html: list[str]) -> None:
         self.suggestions.set_html(html)
         self.google_box.setVisible(bool(self.suggestions.html))
+
+    def ask_own_view(self) -> NoteBox:
+        """Zdanie testera, zanim zobaczy odpowiedź: po niej łatwo już tylko przytaknąć."""
+        self.own_title = label(texts.OWN_VIEW, wrap=True, parent=self)
+        self.own_view = NoteBox(texts.OWN_VIEW_FIELD, self)
+        at = self.layout().indexOf(self.work) + 1
+        self.layout().insertWidget(at, self.own_title)
+        self.layout().insertWidget(at + 1, self.own_view)
+        self.resized.emit()
+        return self.own_view
+
+    def close_own_view(self) -> None:
+        if self.own_view is not None:
+            self.own_view.lock()
+            empty = not self.own_view.field.toPlainText().strip()
+            self.own_title.setVisible(not empty)
+            self.own_view.setVisible(not empty)
+            self.resized.emit()
 
     def ask_for_rating(self) -> "RateRow":
         if self.rating is None:
