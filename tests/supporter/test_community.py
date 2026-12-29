@@ -174,7 +174,7 @@ class FakeProvider:
         self.error, self.delay, self.res = error, delay, res
         self.calls: list[dict] = []
 
-    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6):
+    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6, situation=""):
         self.calls.append({"question": question, "tag": country_tag, "name": country_name})
         if self.delay:
             await asyncio.sleep(self.delay)

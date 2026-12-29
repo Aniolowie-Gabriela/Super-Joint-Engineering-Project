@@ -221,16 +221,17 @@ class GeminiProvider:
 
     async def research(
         self, question: str, *, country_tag: str | None = None, country_name: str | None = None,
-        max_sources: int = 6,
+        max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
         if not self._key:
             raise _error("no_key")
-        instruction, prompt = build_parts(question, country_tag=country_tag, country_name=country_name)
+        instruction, prompt = build_parts(question, country_tag=country_tag, country_name=country_name,
+                                          situation=situation)
         return await self._generate(instruction, prompt, max_sources)
 
     async def follow_up(
         self, question: str, *, previous_response_id: str | None = None, context: str,
-        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6,
+        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
         """Dopytanie bez wątku po stronie Google (``generateContent`` nie ma odpowiednika
         ``previous_response_id``): poprzednie pytania i odpowiedzi idą jako tekst w
@@ -240,7 +241,7 @@ class GeminiProvider:
         if not self._key:
             raise _error("no_key")
         instruction, prompt = build_follow_up_parts(question, context=context, country_tag=country_tag,
-                                                    country_name=country_name)
+                                                    country_name=country_name, situation=situation)
         result = await self._generate(instruction, prompt, max_sources)
         result.usage["thread"] = "emulated"
         return result

@@ -186,16 +186,16 @@ class OpenAIProvider:
 
     async def research(
         self, question: str, *, country_tag: str | None = None, country_name: str | None = None,
-        max_sources: int = 6,
+        max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
         if not self._key:
             raise _error("no_key")
-        prompt = build_prompt(question, country_tag=country_tag, country_name=country_name)
+        prompt = build_prompt(question, country_tag=country_tag, country_name=country_name, situation=situation)
         return await self._ask(self.request_body(prompt), max_sources)
 
     async def follow_up(
         self, question: str, *, previous_response_id: str | None, context: str,
-        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6,
+        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
         """Dopytanie: w wątku OpenAI (``previous_response_id``), a gdy go nie ma albo OpenAI już
         nie zna tej odpowiedzi, z poprzednią rozmową jako tekstem (``context``)."""
@@ -203,7 +203,7 @@ class OpenAIProvider:
             raise _error("no_key")
         if previous_response_id:
             prompt = build_follow_up_prompt(question, context=None, country_tag=country_tag,
-                                            country_name=country_name)
+                                            country_name=country_name, situation=situation)
             body = self.request_body(prompt, previous_response_id=previous_response_id)
             try:
                 result = await self._ask(body, max_sources)
@@ -215,7 +215,7 @@ class OpenAIProvider:
                 result.usage["thread"] = "native"
                 return result
         prompt = build_follow_up_prompt(question, context=context, country_tag=country_tag,
-                                        country_name=country_name)
+                                        country_name=country_name, situation=situation)
         result = await self._ask(self.request_body(prompt), max_sources)
         result.usage["thread"] = "emulated"
         return result

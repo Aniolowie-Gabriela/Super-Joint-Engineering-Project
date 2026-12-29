@@ -19,7 +19,7 @@ from tests.supporter.test_community_rag import FakeResearcher, clock, grounded, 
 @pytest.mark.parametrize("raw, expected", [
     ("event:flavor_pol.5", "event:flavor_pol.5"), (" Event: Flavor_POL.5 ", "event:flavor_pol.5"),
     ("advisor:statesman", "advisor:dip"), ("advisor:Natural Scientist", "advisor:adm"), ("advisor:mil", "advisor:mil"),
-    ("ideas", "ideas"), ("ideas:quality", "ideas"), ("rival", "rival"),
+    ("ideas", None), ("rival", None), ("ally", None),   # tematy, a nie jedna rzecz: pamięć po treści pytania
     ("event", None), ("advisor:kucharz", None), ("cokolwiek:x", None), ("", None), (None, None),
 ])
 def test_one_spelling_per_thing(raw, expected) -> None:
@@ -83,20 +83,40 @@ async def test_any_three_advisors_share_one_ranking(tmp_path, kb, clock) -> None
 async def test_known_answer_gets_linked_to_the_thing(tmp_path, kb, clock) -> None:
     researcher = FakeResearcher()
     service = make_service(tmp_path, kb, clock, researcher)
-    await service.ask("Kogo wybrać na rywali?", "POL")
-    assert (await service.ask("Kogo wybrać na rywali?", "POL", about="rival")).origin == "cache"
-    hit = await service.ask("Mazowsze, Moskwa czy Zakon jako wróg numer jeden?", "POL", about="rival")
+    await service.ask("Czy nadać szlachcie przywilej Złota Wolność?", "POL")
+    assert (await service.ask("Czy nadać szlachcie przywilej Złota Wolność?", "POL", about="privilege:gl")).origin == "cache"
+    hit = await service.ask("Brać to teraz czy poczekać?", "POL", about="privilege:gl")
     assert hit.origin == "cache" and "Zapisana jako odpowiedź na" in hit.text and len(researcher.calls) == 1
 
 
-async def test_note_from_before_things_is_linked_too(tmp_path, kb, clock) -> None:
+async def test_ranking_from_before_things_is_linked_too(tmp_path, kb, clock) -> None:
     researcher = FakeResearcher()
     service = make_service(tmp_path, kb, clock, researcher)
-    await service.ask("Kogo Polska powinna wziąć na rywali na starcie 1444?", "POL")
-    # pytanie modelu nie przypomina notatki, ale nasze pytanie o rywali już tak
-    assert (await service.ask("Mazowsze czy Zakon jako wróg?", "POL", about="rival")).origin == "note"
-    assert (await service.ask("Brandenburgia?", "POL", about="rival")).origin == "cache"
+    await service.ask(canonical_question("advisor:dip", "Polska"), "POL")
+    for words in ("Statesman czy trader?", "Diplomat?"):
+        assert (await service.ask(words, "POL", about="advisor:dip")).origin == "cache"
     assert len(researcher.calls) == 1
+
+
+async def test_the_same_words_about_two_privileges_are_two_answers(tmp_path, kb, clock) -> None:
+    service = make_service(tmp_path, kb, clock, FakeResearcher(grounded("- Tak."), grounded("- Nie.")))
+    await service.ask("Czy warto nadać ten przywilej?", "POL", about="privilege:a")
+    other = await service.ask("Czy warto nadać ten przywilej?", "POL", about="privilege:b")
+    assert other.origin == "fresh" and "- Nie." in other.text
+
+
+async def test_topics_do_not_answer_each_other(tmp_path, kb, clock) -> None:
+    """„Jak zdobyć Szczecin?” i „z kim sojusz?” miały jedno miejsce w pamięci: rada (albo brak rady) na
+    wąskie pytanie wracała przy każdym następnym o sojusze."""
+    empty = CommunityError("empty", "BRAK", provider="openai", usage={"searches": 2}, conclusive=True)
+    researcher = FakeResearcher(empty, grounded("- Sojusz z Austrią."))
+    service = make_service(tmp_path, kb, clock, researcher)
+    narrow = "Jak wcześnie zdobyć Szczecin: roszczenie, wasal czy aneksja?"
+    assert (await service.ask(narrow, "BRA", about="ally", game_year=1445)).is_error
+    general = await service.ask("Z kim zawrzeć sojusz jako Brandenburgia?", "BRA", about="ally", game_year=1446)
+    assert general.origin == "fresh" and "Austrią" in general.text
+    assert (await service.ask(narrow, "BRA", about="ally", game_year=1446)).is_error   # to samo pytanie: miesiąc spokoju
+    assert len(researcher.calls) == 2
 
 
 async def test_nothing_found_is_remembered_for_a_month(tmp_path, kb, clock) -> None:
@@ -131,8 +151,9 @@ async def test_harvested_advice_answers_questions_from_the_game(tmp_path, kb, cl
     service = make_service(tmp_path, kb, clock, researcher)
     report = await run_harvest(service, "POL", ["doradcy", "idee"], max_searches=40)
     assert report.asked == len(researcher.calls) == 4
-    for about in ("advisor:commandant", "advisor:trader", "advisor:artist", "ideas"):
+    for about in ("advisor:commandant", "advisor:trader", "advisor:artist"):
         assert (await service.ask("Którego wziąć?", "POL", about=about)).from_memory, about
+    assert (await service.ask("Jakie grupy idei wybrać jako Polska?", "POL", game_year=1444)).from_memory
     assert len(researcher.calls) == 4
 
 
@@ -142,7 +163,7 @@ def test_country_without_a_name_still_gets_a_sensible_question() -> None:
 
 
 def test_schema_takes_every_thing_named_in_the_description() -> None:
-    for about in ("event:flavor_pol.5", "advisor:adm", "ideas", "rival", "ally", "privilege:estate_nobles_x"):
+    for about in ("event:flavor_pol.5", "advisor:adm", "privilege:estate_nobles_x"):
         assert schema_problem({"question": "x", "about": about}, COMMUNITY_SPEC.input_schema) is None
         assert canonical_about(about) is not None
     assert schema_problem({"question": "x", "about": "event flavor"}, COMMUNITY_SPEC.input_schema)

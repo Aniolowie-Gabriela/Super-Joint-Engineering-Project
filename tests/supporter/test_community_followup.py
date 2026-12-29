@@ -108,12 +108,12 @@ class ThreadResearcher:
         self.calls: list[dict[str, Any]] = []
         self.follow_calls: list[dict[str, Any]] = []
 
-    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6):
+    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6, situation=""):
         self.calls.append({"question": question, "tag": country_tag})
         return self.root
 
     async def follow_up(self, question, *, provider, response_id, context, country_tag=None, country_name=None,
-                        max_sources=6):
+                        max_sources=6, situation=""):
         self.follow_calls.append({"question": question, "provider": provider, "response_id": response_id,
                                   "context": context, "tag": country_tag, "strict": STRICT_SEARCH.get()})
         answer = self.follow.pop(0) if len(self.follow) > 1 else self.follow[0]

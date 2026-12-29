@@ -26,6 +26,7 @@ from typing import Any
 from eu4_supporter.community import credentials
 from eu4_supporter.community.researcher import NO_KEYS, CommunityResearcher, provider_order
 from eu4_supporter.community.service import MAX_QUESTION, CommunityService, build_service
+from eu4_supporter.community.situation import Situation
 from eu4_supporter.community.subject import ABOUT_PATTERN
 from eu4_supporter.contracts import ToolOutcome, ToolSpec
 from eu4_supporter.knowledge.store import KnowledgeBase
@@ -41,14 +42,17 @@ COMMUNITY_SPEC = ToolSpec(
     description=(
         "Asks what experienced EU4 players recommend (Reddit r/eu4, the EU4 wiki, the Paradox forum) through "
         "a web search, and answers with short advice in Polish plus sources. Answers are cached and saved as "
-        "notes automatically, so do not save them with knowledge_save. Ask one concrete question in Polish or "
-        "English, pass the player's country tag, and pass about whenever the question is about one thing in the "
-        "game: any later question about the same thing then comes from memory at once and for free. about is "
+        "notes automatically, so do not save them with knowledge_save. Ask, in Polish or English, about the decision "
+        "the player really faces: name what is already chosen or done and what the choice is between. The country's "
+        "state that you have read in this answer goes along by itself (screenshots do not), so read what the decision "
+        "depends on first and do not retell it. Pass the player's country tag, and about whenever the question is about "
+        "one thing in the game: a later question about the same thing, up to about ten game years away, then comes from "
+        "memory at once and for free. about only labels the question, it does not replace it. about is "
         "kind:id with the id from the game files: event:flavor_pol.5 (name the event's title and options in the "
         "question), advisor:adm, advisor:dip or advisor:mil (one answer ranks every type of that slot, so ask "
         "once and compare all candidates with it), privilege:<id>, policy:<id>, reform:<id>, mission:<id>, "
-        "building:<id>, edict:<id>, decision:<id>; or just ideas (which idea groups and in what order), rival, "
-        "ally. The answer starts with the note's shelf and status label: a new answer is "
+        "building:<id>, edict:<id>, decision:<id>. Ideas, rivals, alliances and wars are topics, not one thing: ask "
+        "about them without about. The answer starts with the note's shelf and status label: a new answer is "
         "\"[rada graczy · do sprawdzenia]\" and is checked against the game files in the background (a later lookup "
         "shows \"sprawdzone w plikach\" or \"poprawione — patrz Poprawka\" with the correct values and file:line). "
         "Until then treat its numbers as hints and take exact numbers from the game files. Set force_fresh only "
@@ -62,7 +66,7 @@ COMMUNITY_SPEC = ToolSpec(
         "type": "object",
         "properties": {
             "question": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION},
-            "country_tag": {"type": "string", "pattern": "^[A-Z]{3}$"},
+            "country_tag": {"type": "string", "pattern": "^[A-Z][A-Z0-9]{2}$"},
             "about": {"type": "string", "pattern": ABOUT_PATTERN, "maxLength": 80},
             "force_fresh": {"type": "boolean", "default": False},
             "follow_up_of": {"type": "string", "minLength": 1, "maxLength": 40},
@@ -101,6 +105,7 @@ class CommunityTools:
         self.service = service
         self._lock = threading.Lock()
         self._suggestions: OrderedDict[int, list[str]] = OrderedDict()
+        self.situation = Situation()
 
     @classmethod
     def from_saved(cls, kb: KnowledgeBase | None) -> "CommunityTools | None":
@@ -116,6 +121,7 @@ class CommunityTools:
     def new_conversation(self) -> None:
         """„Nowa rozmowa”: id badań z poprzedniej rozmowy (``follow_up_of``) przestają działać."""
         self.service.new_conversation()
+        self.situation.new_conversation()
 
     async def call(self, name: str, args: dict[str, Any], *, turn_id: int | None = None,
                    progress: Callable[[str], None] | None = None) -> ToolOutcome:
@@ -126,12 +132,15 @@ class CommunityTools:
         question = str(args.get("question") or "")
         force_fresh = bool(args.get("force_fresh"))
         parent = str(args.get("follow_up_of") or "").strip()
+        asked_tag = args.get("country_tag")
+        tag = asked_tag or self.situation.country_tag
+        known = {"situation": self.situation.text(tag), "game_year": self.situation.year_for(tag)}
         if parent:
-            answer = await self.service.follow_up(question, parent, args.get("country_tag"),
-                                                  force_fresh=force_fresh, on_network=on_network)
+            answer = await self.service.follow_up(question, parent, asked_tag, force_fresh=force_fresh,
+                                                  on_network=on_network, **known)
         else:
-            answer = await self.service.ask(question, args.get("country_tag"), force_fresh=force_fresh,
-                                            on_network=on_network, about=args.get("about"))
+            answer = await self.service.ask(question, tag, force_fresh=force_fresh, on_network=on_network,
+                                            about=args.get("about"), **known)
         if answer.search_entry_html and turn_id is not None:
             self._remember(turn_id, answer.search_entry_html)
         text = answer.text

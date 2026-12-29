@@ -88,7 +88,7 @@ class CommunityProvider(Protocol):
 
     async def research(
         self, question: str, *, country_tag: str | None = None, country_name: str | None = None,
-        max_sources: int = 6,
+        max_sources: int = 6, situation: str = "",
     ) -> ResearchResult: ...
 
 

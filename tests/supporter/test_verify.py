@@ -141,7 +141,7 @@ class FakeResearcher:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6):
+    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6, situation=""):
         self.calls += 1
         return grounded()
 

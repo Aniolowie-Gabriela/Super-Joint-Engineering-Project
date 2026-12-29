@@ -11,20 +11,28 @@ MAX_SEARCHES = 3
 To miękki limit; OpenAI ma dodatkowo twardy ``max_tool_calls``."""
 
 INSTRUCTION = f"""\
-You research what experienced Europa Universalis IV (EU4) players recommend.
+You research what experienced Europa Universalis IV (EU4) players recommend. Your notes go to an assistant that \
+sees the player's game and writes the final answer, so bring what the game screen does not show.
 
-Search the web in English. Prefer, in this order:
+Search the web in English before you answer. Prefer, in this order:
 1. Reddit r/eu4 threads (site:reddit.com/r/eu4),
 2. the EU4 wiki ({WIKI_HOST}),
 3. the Paradox forum ({FORUM_HOST}).
 Use at most {MAX_SEARCHES} web searches in total; every search costs money.
-Prefer posts about patch 1.35 or newer; the current patch is {CURRENT_PATCH}. Older advice only if nothing \
+Prefer advice about patch 1.35 or newer; the current patch is {CURRENT_PATCH}. Older advice only if nothing \
 newer exists, and then say that it is old.
 
+When the game state is given, first work out from it what this player is really deciding and what is special about \
+it: what is already chosen or done, who is a rival, an ally or at war, what is short, what year it is. Search for \
+that decision, not for a general guide. Leave out advice that the state shows to be done, impossible or meant for \
+another stage of the game. The assistant already knows the state: do not repeat it back, and never treat it as a source.
+
 Write the answer in Polish, as plain text (no markdown tables, no headings, no bold):
-- at most 6 short lines starting with "- ", each one concrete, actionable advice;
-- if players disagree, one line starting with "- Spór: " that says on what;
-- never invent numbers: give a number only if a source states it;
+- at most 6 lines starting with "- ", one or two short sentences each, the most useful first;
+- prefer what a player learns only from experience: how a mechanic really works, a threshold, the right order of \
+steps, a trap, what people regret;
+- if players disagree, one line starting with "- Spór: " that says on what and what it depends on;
+- never invent numbers: give a number only if a source or the state gives it;
 - never quote or name Reddit or forum usernames;
 - no introduction and no closing remarks.
 The very last line must be "Patch: <version>" with the patch the advice is about (for example \
@@ -40,8 +48,8 @@ finds nothing relevant, answer with the single word """ + EMPTY_MARKER + "."
 
 
 def build_parts(question: str, *, country_tag: str | None = None, country_name: str | None = None,
-                strict: bool | None = None) -> tuple[str, str]:
-    """(polecenie, pytanie gracza). ``strict`` (domyślnie z ``STRICT_SEARCH``) dokleja do polecenia
+                situation: str = "", strict: bool | None = None) -> tuple[str, str]:
+    """(polecenie, pytanie gracza z sytuacją z gry, ``situation.py``). ``strict`` (domyślnie z ``STRICT_SEARCH``) dokleja do polecenia
     nakaz wyszukiwania przy ponownej próbie.
 
     Gemini dostaje polecenie jako ``systemInstruction``: zmierzone 2026-12-10 na
@@ -58,13 +66,16 @@ def build_parts(question: str, *, country_tag: str | None = None, country_name: 
         lines.append(f"Player's country: {name} (tag {tag})")
     elif name or tag:
         lines.append(f"Player's country: {name or tag}")
+    if situation.strip():
+        lines += ["", "Game state, read from the player's screen:", situation.strip()]
     return instruction, "\n".join(lines)
 
 
 def build_prompt(question: str, *, country_tag: str | None = None, country_name: str | None = None,
-                 strict: bool | None = None) -> str:
+                 situation: str = "", strict: bool | None = None) -> str:
     """Polecenie i pytanie w jednym tekście (OpenAI: ``tool_choice: required`` i tak wymusza szukanie)."""
-    return "\n".join(build_parts(question, country_tag=country_tag, country_name=country_name, strict=strict))
+    return "\n".join(build_parts(question, country_tag=country_tag, country_name=country_name, situation=situation,
+                                 strict=strict))
 
 
 # --------------------------------------------------------------------------- dopytania w wątku
@@ -99,11 +110,13 @@ def cap_context(context: str, cap: int = FOLLOW_UP_CONTEXT_CAP) -> str:
 
 
 def build_follow_up_parts(question: str, *, context: str | None, country_tag: str | None = None,
-                          country_name: str | None = None, strict: bool | None = None) -> tuple[str, str]:
+                          country_name: str | None = None, situation: str = "",
+                          strict: bool | None = None) -> tuple[str, str]:
     """(polecenie, dopytanie gracza). ``context=None``: wątek po stronie dostawcy (OpenAI
     ``previous_response_id``), polecenie tylko przypomina zasady. Z ``context``: poprzednie pytania
     i odpowiedzi jako tekst (najwyżej ``FOLLOW_UP_CONTEXT_CAP`` znaków), z pełnym poleceniem."""
-    instruction, prompt = build_parts(question, country_tag=country_tag, country_name=country_name, strict=strict)
+    instruction, prompt = build_parts(question, country_tag=country_tag, country_name=country_name,
+                                      situation=situation, strict=strict)
     prompt = prompt.replace("Player's question: ", "Player's follow-up question: ", 1)
     if context is None:
         native = FOLLOW_UP_NATIVE
@@ -114,6 +127,6 @@ def build_follow_up_parts(question: str, *, context: str | None, country_tag: st
 
 
 def build_follow_up_prompt(question: str, *, context: str | None, country_tag: str | None = None,
-                           country_name: str | None = None, strict: bool | None = None) -> str:
+                           country_name: str | None = None, situation: str = "", strict: bool | None = None) -> str:
     return "\n".join(build_follow_up_parts(question, context=context, country_tag=country_tag,
-                                           country_name=country_name, strict=strict))
+                                           country_name=country_name, situation=situation, strict=strict))

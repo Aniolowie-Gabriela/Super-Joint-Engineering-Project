@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from eu4_supporter.community.cache import COUNTRY_WORDS
 from eu4_supporter.community.service import SEARCHES_RESERVE, CommunityService, clean_tag
-from eu4_supporter.community.subject import canonical_question
+from eu4_supporter.community.subject import canonical_question, opening_year
 
 log = logging.getLogger("eu4_supporter.community.harvest")
 
@@ -92,7 +92,8 @@ async def run_harvest(
     country = COUNTRY_WORDS.get(tag, (None,))[0] or name or tag
     for index, (topic, question) in enumerate(questions):
         about = subject_of(topic, question, country)
-        cached = await asyncio.to_thread(service.lookup_sync, question, tag, about)
+        year = opening_year(question)   # rada na start: odpowiedź z późnej gry jej nie zastąpi
+        cached = await asyncio.to_thread(service.lookup_sync, question, tag, about, year)
         if cached is not None:
             report.cache_hits += 1
             out(f"  [pamięć] {question}")
@@ -107,7 +108,8 @@ async def run_harvest(
             report.skipped += len(questions) - index
             break
         answer = await service.ask(question, tag, force_fresh=True, topics=[topic], journal=False,
-                                   search_budget=max_searches - report.searches, verify="inline", about=about)
+                                   search_budget=max_searches - report.searches, verify="inline", about=about,
+                                   game_year=year)
         report.asked += 1
         report.searches += answer.searches
         report.usd += answer.estimated_usd

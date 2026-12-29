@@ -9,7 +9,10 @@ widżetów Tongs jest trwały.
 from __future__ import annotations
 
 import fnmatch
+import os
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import jsonschema
@@ -1241,3 +1244,41 @@ async def test_open_view_refuses_an_unknown_tab(fake: SetupTongs) -> None:
     Game(fake)
     out = await run_procs(fake).call("game_open_view", {"view": "countryview"})
     assert out.is_error and not calls_named(fake, "tongs_key") and not calls_named(fake, "tongs_ui_click")
+
+
+# --------------------------------------------------------------------------- crown land thresholds
+
+@pytest.mark.parametrize("share, shown", [
+    ("30%", ""), ("49.9%", ""), (None, ""), ("?", ""), ("29.9%", " (teraz: podatki -10%)"), ("20%", " (teraz: podatki -10%)"),
+    ("52%", " (teraz: szybszy postęp reform i wyższy maksymalny absolutyzm)"),
+    ("19%", " (teraz: podatki -15%, autonomia prowincji +0.1 miesięcznie)"),
+    ("0%", " (teraz: podatki -20%, autonomia prowincji +0.4 miesięcznie)"),
+])
+def test_crown_land_share_says_what_it_costs(share: str | None, shown: str) -> None:
+    from eu4_supporter.game.country_setup import CountrySetup
+    assert CountrySetup._crown_effect(share) == shown
+
+
+async def test_privileges_show_the_crown_land_thresholds(fake: SetupTongs) -> None:
+    """A strong player: "never below 20%". The list showed "crown land -10%" and not what follows from it, so the
+    model advised three such privileges at once."""
+    Game(fake)
+    for name, args in (("game_estate_privileges", {"estate": "Clergy"}), ("game_estates", {})):
+        body = text(await run_procs(fake).call(name, args))
+        assert "Ziemie korony: 30%" in body, body
+        assert "poniżej 20%: podatki -15%, autonomia prowincji +0.1 miesięcznie" in body
+
+
+def test_crown_land_thresholds_match_the_game_files() -> None:
+    from eu4_supporter.game import country_setup as cs
+    game = Path(os.environ.get("SUPPORTER_EU4_DIR", "brak"))
+    if not game.is_dir():
+        pytest.skip("no game")
+    raw = (game / "common" / "estate_crown_land" / "00_bonuses.txt").read_text(encoding="cp1252")
+    found = []
+    for block in re.split(r"\bbonus\s*=", raw)[1:]:
+        value = lambda key: float(m.group(1)) if (m := re.search(rf"\b{key}\s*=\s*(-?[\d.]+)", block)) else 0.0  # noqa: E731
+        if value("global_tax_modifier"):
+            found.append((value("range_to"), round(value("global_tax_modifier") * 100), value("global_autonomy")))
+    assert found == [tuple(band) for band in cs.CROWN_PENALTIES]
+    assert cs.CROWN_FREE == 50 and re.search(r"range_from = 50\.0", raw)

@@ -267,6 +267,8 @@ class Agent:
             await self.follow_campaign(status, asking=True)
             book = self.memory.book if self.memory is not None and self.memory.live else None
             start, memory_sent, before, size = len(self.messages), self._memory_sent, self._before_next, self._context
+            if self.community is not None:
+                self.community.situation.new_turn(status.date, status.player_tag)
             country = status.player_name or status.player_tag
             if status.player_name and status.player_tag and status.player_tag not in status.player_name:
                 country = f"{status.player_name} ({status.player_tag})"  # tag dla narzędzi (community_research)
@@ -314,6 +316,8 @@ class Agent:
                             paused_by_luna = await self.bridge.pause_for_agent()
                     began = time.monotonic()
                     outcome = await self._run_tool(turn_id, use, spec, draft)
+                    if self.community is not None and not outcome.is_error:
+                        self.community.situation.add(use.name, use.input, outcome_text(outcome))
                     if self.on_tool is not None:
                         self.on_tool(turn_id, use, outcome, time.monotonic() - began)
                     if spec is not None and spec.kind == "act" and not outcome.is_error:
@@ -435,6 +439,8 @@ class Agent:
             self.proposal = None    # drugi klik niczego już nie uruchomi
             self.sink(ProposalClosed(proposal.id))
             groups["left"] = [call.line_pl for call in proposal.calls]
+            if self.community is not None:
+                self.community.situation.forget()   # od tej chwili wcześniejsze odczyty mogą być nieprawdziwe
             for call in proposal.calls:
                 self.sink(Progress(turn_id, f"{call.line_pl}…"))
                 groups["unknown"].append(groups["left"].pop(0))   # przerwane w połowie: nie wiadomo
@@ -674,19 +680,28 @@ def lane_of(name: str) -> str:
 
 async def run_in_lanes(uses: Sequence[ToolUse], run: Callable[[ToolUse], Awaitable[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Gdy model prosi naraz o odczyt gry i rady graczy, gracz czeka na dłuższe z nich, nie na sumę.
-    Wyniki wracają w kolejności wywołań. Przerwanie tury przerywa wszystkie pasy."""
+    Wyniki wracają w kolejności wywołań. Przerwanie tury przerywa wszystkie pasy.
+    Wyjątek: rady graczy czekają na odczyty gry (zwykle ok. 1 s), bo idzie z nimi sytuacja gracza."""
     lanes: dict[str, list[int]] = {}
     for position, use in enumerate(uses):
         lanes.setdefault(lane_of(use.name), []).append(position)
     results: list[dict[str, Any]] = [{} for _ in uses]
 
-    async def work(positions: list[int]) -> None:
+    game_read = asyncio.Event()
+    if "game" not in lanes:
+        game_read.set()
+
+    async def work(lane: str, positions: list[int]) -> None:
         for position in positions:
+            if uses[position].name in COMMUNITY_NAMES:
+                await game_read.wait()
             results[position] = await run(uses[position])
+        if lane == "game":
+            game_read.set()
 
     async with asyncio.TaskGroup() as group:
-        for positions in lanes.values():
-            group.create_task(work(positions))
+        for lane, positions in lanes.items():
+            group.create_task(work(lane, positions))
     return results
 
 
@@ -719,6 +734,10 @@ def exchange(entry: tuple[str, str, str], limit: int) -> list[str]:
 
 def text_block(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
+
+
+def outcome_text(outcome: ToolOutcome) -> str:
+    return "\n".join(str(block.get("text", "")) for block in outcome.content if block.get("type") == "text")
 
 
 def tool_result(use: ToolUse, outcome: ToolOutcome) -> dict[str, Any]:

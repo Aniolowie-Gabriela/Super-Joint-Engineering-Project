@@ -36,7 +36,8 @@ from pathlib import Path
 from typing import Any
 
 from eu4_supporter.community.base import ResearchResult, Source
-from eu4_supporter.community.researcher import COMMUNITY_TAG, FOLLOW_UP_ARROW, QUESTION_PREFIX
+from eu4_supporter.community.researcher import ASKED_IN, COMMUNITY_TAG, FOLLOW_UP_ARROW, QUESTION_PREFIX
+from eu4_supporter.community.subject import opening_year, still_valid
 from eu4_supporter.knowledge.search import fold, tokenize
 from eu4_supporter.knowledge.store import SHELF_ADVICE, KnowledgeBase, Note
 from eu4_supporter.knowledge.version import canonical_version
@@ -62,11 +63,11 @@ COMPACT_SLACK = 100
 MIN_BM25 = 0.5
 """Minimalny wynik BM25 kandydata (przy filtrze tagu). Odcina przypadkowe trafienia jednym
 rzadkim słowem; właściwą decyzję podejmuje ``MIN_OVERLAP``."""
-MIN_OVERLAP = 0.75
-"""Co najmniej tyle słów treści nowego pytania musi być w pytaniu notatki i odwrotnie. Przy 0,6
-przechodziło „Kiedy rozwiązać Rzeczpospolitą?” -> notatka „Kiedy utworzyć Rzeczpospolitą?” (2 z 3
-słów); przy 0,75 krótkie pytania muszą się zgadzać w całości. Wszystkie skalibrowane parafrazy
-(testy) mają nakładanie 1,0."""
+MIN_OVERLAP = 1.0
+"""Słowa niosące temat muszą być te same w obu pytaniach: różnić wolno się tylko formą. Model opisuje
+w pytaniu sytuację („mam Exploration, sojusz z Anglią: kogo zaatakować?”), więc przy 0,75 dwie różne
+decyzje z tym samym opisem mieszały się w 48 z 168 prób (2026-12-29), a wszystkie skalibrowane parafrazy
+(testy) i tak mają 1,0. Notatki o podobnym temacie model znajduje sam przez ``knowledge_search``."""
 CANDIDATES = 5
 
 FILLER_WORDS = """
@@ -102,7 +103,7 @@ SYNONYMS = {
     # wymagania / utworzenie: „Jakie warunki, żeby utworzyć X?” = „Jak założyć X? Jakie wymagania?”
     "warunk": "wymag", "wymog": "wymag", "requir": "wymag",
     "utworz": "zaloz", "stworz": "zaloz", "formow": "zaloz", "sform": "zaloz", "form": "zaloz",
-    "formin": "zaloz", "format": "zaloz", "creat": "zaloz", "obojg": "rzeczp",
+    "formin": "zaloz", "format": "zaloz", "creat": "zaloz",
 }
 """Angielskie (i odmienione) rdzenie -> wspólny rdzeń, żeby „Poland rivals” trafiało w „rywale Polski”."""
 
@@ -133,6 +134,7 @@ def content_tokens(text: str, *, drop: Iterable[str] = ()) -> set[str]:
     """Rdzenie słów niosących temat: bez słów pytających, z angielskimi rdzeniami zamienionymi na polskie."""
     dropped = set(drop)
     out = set()
+    text = re.sub(r"obojga narod[oó]w", " rzeczpospolita ", text, flags=re.IGNORECASE)   # jedna nazwa, nie dwa słowa tematu
     for token in tokenize(text):
         token = SYNONYMS.get(token, token)
         if token in FILLER_STEMS or token in dropped:
@@ -189,7 +191,16 @@ def note_question(note: Note) -> str:
     for line in reversed(note.body.splitlines()):
         if line.startswith(QUESTION_PREFIX):
             return line[len(QUESTION_PREFIX):].strip()
-    return re.sub(r"^Rady graczy(?: \([A-Z0-9]{3}\))?:\s*", "", note.title)
+    return re.sub(r"^Rady graczy(?: \([A-Z0-9, ]+\))?:\s*", "", note.title)
+
+
+_ASKED_IN = re.compile(re.escape(ASKED_IN).replace(re.escape("{year}"), r"(\d+)"))
+
+
+def note_year(note: Note) -> int | None:
+    """Rok w grze, gdy gracz pytał; ``None``: rada ogólna."""
+    found = _ASKED_IN.search(note.body)
+    return int(found.group(1)) if found else opening_year(note_question(note))
 
 
 @dataclass(frozen=True)
@@ -203,13 +214,15 @@ def find_similar_note(
     kb: KnowledgeBase, question: str, country_tag: str | None, *, english_name: str | None = None,
     min_score: float = MIN_BM25, min_overlap: float = MIN_OVERLAP,
     name_of: Callable[[str], str | None] | None = None, accept: Callable[[Note], bool] | None = None,
+    newest: Callable[[Note], str] = lambda note: str(note.updated or note.created),
 ) -> NoteMatch | None:
     """Notatka społeczności, która odpowiada na to samo pytanie, albo ``None``.
 
     Z tagiem kraju szukamy tylko w notatkach tego kraju; bez tagu w notatkach społeczności,
     a słowo z nazwą kraju musi się wtedy zgadzać jak każde inne, a notatka kraju pasuje tylko
     do pytania, które ten kraj nazywa. ``name_of`` daje angielską nazwę kraju notatki (pliki gry),
-    ``accept`` odrzuca kandydatów (np. przeterminowanych), nie kończąc szukania."""
+    ``accept`` odrzuca kandydatów (np. przeterminowanych), nie kończąc szukania. Z kilku pasujących
+    wygrywa najnowsza (``newest``): starszą gracz mógł już odrzucić i zapytać jeszcze raz."""
     drop = country_tokens(country_tag, english_name)
     wanted = content_tokens(question, drop=drop)
     if not wanted:
@@ -220,6 +233,7 @@ def find_similar_note(
     # notatki społeczności z listy kandydatów; ``include_stale``: wersję gry ocenia ``accept``
     hits = kb.search(query, tag=country_tag or COMMUNITY_TAG, limit=CANDIDATES, count_use=False,
                      shelf=SHELF_ADVICE, include_stale=True)
+    found: list[NoteMatch] = []
     for hit in hits:
         if hit.score < min_score:
             break  # posortowane malejąco
@@ -233,8 +247,8 @@ def find_similar_note(
             continue
         if accept is not None and not accept(hit.note):
             continue
-        return NoteMatch(hit.note, hit.score, share)
-    return None
+        found.append(NoteMatch(hit.note, hit.score, share))
+    return max(found, key=lambda match: newest(match.note), default=None)
 
 
 def _names_note_country(wanted: set[str], note: Note, name_of: Callable[[str], str | None] | None) -> bool:
@@ -295,6 +309,8 @@ class CacheEntry:
     saved_at: datetime
     result: ResearchResult
     note_id: str | None = None
+    game_year: int | None = None
+    """Rok w grze, gdy gracz pytał; ``None``: rada ogólna albo sprzed zapisywania roku."""
 
     @property
     def about(self) -> str | None:
@@ -310,7 +326,7 @@ class CacheEntry:
         return json.dumps({
             "key": self.key, "question": self.question, "country_tag": self.country_tag, "patch": self.patch,
             "saved_at": self.saved_at.isoformat(timespec="seconds"), "note_id": self.note_id,
-            "result": result_to_dict(self.result),
+            "game_year": self.game_year, "result": result_to_dict(self.result),
         }, ensure_ascii=False)
 
     @classmethod
@@ -325,6 +341,8 @@ class CacheEntry:
             key=key, question=str(data.get("question") or ""), country_tag=data.get("country_tag"),
             patch=version, saved_at=datetime.fromisoformat(str(data["saved_at"])),
             result=result_from_dict(data.get("result") or {}), note_id=data.get("note_id"),
+            game_year=year if isinstance(year := data.get("game_year"), int)
+            else opening_year(str(data.get("question") or "")),
         )
 
     @property
@@ -415,17 +433,21 @@ class ResultCache:
         return self._now() - entry.saved_at <= ttl
 
     def get(self, question: str, country_tag: str | None, patch: str, *,
-            follow_up: FollowUp = None) -> CacheEntry | None:
-        """``follow_up``: dopytanie (albo ścieżka dopytań) do pytania ``question`` (wyjściowego w wątku)."""
-        with self._lock:
-            entry = self._load().get(cache_key(question, country_tag, patch, follow_up))
-            return entry if entry is not None and self._fresh(entry) else None
+            follow_up: FollowUp = None, year: int | None = None) -> CacheEntry | None:
+        """``follow_up``: dopytanie (albo ścieżka dopytań) do pytania ``question`` (wyjściowego w wątku).
+        ``year``: rok w grze; rada z innej epoki nie pasuje."""
+        return self._pick(cache_key(question, country_tag, patch, follow_up), year)
 
-    def get_about(self, about: str, country_tag: str | None, patch: str) -> CacheEntry | None:
+    def get_about(self, about: str, country_tag: str | None, patch: str, *, year: int | None = None) -> CacheEntry | None:
         """Odpowiedź o tej samej rzeczy z gry, niezależnie od słów pytania."""
+        return self._pick(about_key(about, country_tag, patch), year)
+
+    def _pick(self, key: str, year: int | None) -> CacheEntry | None:
+        """Najnowszy ważny wpis spod klucza; „nic nie znalazłem” tylko wtedy, gdy nie ma prawdziwej rady."""
         with self._lock:
-            entry = self._load().get(about_key(about, country_tag, patch))
-            return entry if entry is not None and self._fresh(entry) else None
+            found = [e for k, e in self._load().items() if (k == key or k.startswith(key + "|"))
+                     and self._fresh(e) and still_valid(e.game_year, year)]
+        return max(found, key=lambda e: (not e.empty, e.saved_at)) if found else None
 
     def abouts_of(self, note_id: str) -> set[str]:
         """Rzeczy z gry, których dotyczy notatka (puste: nie wiadomo)."""
@@ -439,14 +461,17 @@ class ResultCache:
             return max(found, key=lambda e: e.saved_at) if found else None
 
     def put(self, question: str, country_tag: str | None, patch: str, result: ResearchResult,
-            note_id: str | None = None, *, follow_up: FollowUp = None, about: str | None = None) -> CacheEntry:
-        """``about``: zapis pod rzeczą z gry zamiast pod treścią pytania."""
+            note_id: str | None = None, *, follow_up: FollowUp = None, about: str | None = None,
+            game_year: int | None = None) -> CacheEntry:
+        """``about``: zapis pod rzeczą z gry zamiast pod treścią pytania. ``game_year`` jest częścią klucza:
+        rada z 1533 nie nadpisuje rady z 1444, bo obie mogą się jeszcze przydać."""
+        key = about_key(about, country_tag, patch) if about else cache_key(question, country_tag, patch, follow_up)
         asked = FOLLOW_UP_ARROW.join(" ".join(q.split()) for q in (question, *follow_up_path(follow_up)))
         entry = CacheEntry(
-            key=about_key(about, country_tag, patch) if about else cache_key(question, country_tag, patch, follow_up),
+            key=key if game_year is None else f"{key}|{game_year}",
             question=asked,
             country_tag=country_tag, patch=canonical_version(patch), saved_at=self._now().replace(microsecond=0),
-            result=result, note_id=note_id,
+            result=result, note_id=note_id, game_year=game_year,
         )
         with self._lock:
             entries = self._load()

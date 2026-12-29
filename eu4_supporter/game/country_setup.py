@@ -89,6 +89,11 @@ SLIDER_END_INSET = 8      # px inside the track's ends: clicks there put the kno
 SLIDER_CLICKS = 4         # track clicks per slider (measured: about one click in three does not take)
 SEIZE_LOYALTY = 20        # what seize_land costs every estate, and under how much its rebels may rise:
 REBEL_LOYALTY = 30        # common/estate_crown_land/00_interactions.txt, localisation seize_land_rebels_tt
+CROWN_PENALTIES = (       # common/estate_crown_land/00_bonuses.txt: below this %, tax in %, autonomy a month
+    (1, -20, 0.4), (5, -20, 0.3), (10, -15, 0.2), (20, -15, 0.1), (30, -10, 0.0),
+)
+CROWN_FREE = 50           # from here the crown land gives bonuses; 30-50% has no effect
+CROWN_BONUS = "szybszy postęp reform i wyższy maksymalny absolutyzm"
 
 # --------------------------------------------------------------------------- widgets
 
@@ -244,6 +249,18 @@ def _pick_by_name(items: list[T], wanted: str, name: Callable[[T], str], what_pl
     if partial:
         raise _Fail(f"Kilka pozycji pasuje do „{wanted}” ({what_pl}): podaj pełną nazwę.", f"matches: {listed}")
     raise _Fail(f"Nie ma pozycji „{wanted}” ({what_pl}). Dostępne: {listed}.", f"available: {listed}")
+
+
+def _crown_penalty(band: tuple[int, int, float]) -> str:
+    _, tax, autonomy = band
+    return f"podatki {tax}%" + (f", autonomia prowincji +{autonomy:g} miesięcznie" if autonomy else "")
+
+
+def crown_thresholds() -> str:
+    """What the crown land share does, so that a price in crown land has a visible consequence."""
+    down = "; ".join(f"poniżej {band[0]}%: {_crown_penalty(band)}" for band in reversed(CROWN_PENALTIES))
+    return (f"Progi ziem korony: od {CROWN_FREE}% {CROWN_BONUS}; 30–{CROWN_FREE}% bez zmian; {down}. Poniżej 30% spada też "
+            "maksymalny absolutyzm i rośnie dążenie poddanych do wolności, im mniej ziemi, tym mocniej.")
 
 
 def _crown_action_of(title: str) -> str | None:
@@ -837,9 +854,18 @@ class CountrySetup:
         return "Sejm: " + "; ".join(states) + "."
 
     @staticmethod
+    def _crown_effect(crown: str | None) -> str:
+        """What the present crown land share does, in brackets after the share. Empty at 30-50%."""
+        share = parse_number(crown)
+        if share is not None and share >= CROWN_FREE:
+            return f" (teraz: {CROWN_BONUS})"
+        band = next((b for b in CROWN_PENALTIES if share is not None and share < b[0]), None)
+        return f" (teraz: {_crown_penalty(band)})" if band else ""
+
+    @staticmethod
     def _estates_lines(estates: list[Estate], crown: str | None, actions: list[CrownAction]) -> list[str]:
         lines = ["Stany: " + ("; ".join(e.line() for e in estates) or "nie znalazłem") + "."]
-        land = f"Ziemie korony: {crown or '?'}"
+        land = f"Ziemie korony: {crown or '?'}{CountrySetup._crown_effect(crown)}"
         if actions:
             land += "; akcje: " + ", ".join(
                 f"{CROWN_PL.get(a.key, a.key)} ({'dostępna' if a.enabled else 'niedostępna'})" for a in actions)
@@ -1472,6 +1498,7 @@ class CountrySetup:
             lines += self._estates_lines([], crown, actions)[1:]
             lines.append("Ziemia korony w akcjach: zajęcie ziemi bierze 5% ziemi stanom (wszystkie tracą lojalność), "
                          "sprzedaż tytułów daje złoto za 10% ziemi korony, zwołanie sejmiku otwiera wydarzenie.")
+            lines.append(crown_thresholds())
             lines.append(self._closed_or_kept(remaining, "Widok stanów", keep_open))
             return _outcome(lines, "Sprawdziłem stany")
 
@@ -1596,7 +1623,7 @@ class CountrySetup:
     async def estate_privileges(self, estate_name: str, keep_open: bool = False) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             try:
-                _, (estates, _, _) = await self.p._on_tab(run, "estates", lambda: self._read_estates(run))
+                _, (estates, crown, _) = await self.p._on_tab(run, "estates", lambda: self._read_estates(run))
                 estate = self._match_estate(estates, estate_name)
                 await self._open_privileges(run, estate, estates)
                 privileges, seen = await self._all_privileges(run)
@@ -1610,7 +1637,8 @@ class CountrySetup:
             keep = keep_open and not stuck
             remaining = await self._close(run) if stuck else await self._leave(run, VIEWS["estates"], keep)
             lines = [f"Przywileje stanu {estate_pl(estate.name)} ({estate.privileges}); ziemia korony ujemna = "
-                     "korona traci ziemię:"]
+                     "korona traci ziemię:",
+                     f"Ziemie korony: {crown or '?'}{self._crown_effect(crown)}. {crown_thresholds()}"]
             lines += [p.line(p.index in seen) for p in privileges]
             if not privileges:
                 lines.append("Lista przywilejów jest pusta.")

@@ -5,6 +5,10 @@ Kolejność wybrał właściciel po pomiarze 2026-12-10 (te same 6 pytań): Open
 uczciwe „BRAK”, konkretniej i z patchem. Gemini flash-lite 2–3,5 s, w darmowej puli, ale domeny
 mieszane i czasem w ogóle nie szuka.
 
+Claude jako szukający (pomiar 2026-12-29, 13 pytań, ocena w ciemno) ma lepsze notatki, ale gotowa odpowiedź
+dla gracza wychodzi taka sama, a jedno pytanie kosztuje ok. 0,13 zamiast 0,013 USD. Reddita nie czyta wcale:
+``reddit.com`` w jego ``allowed_domains`` kończy się błędem 400.
+
 Następnego dostawcę próbujemy, gdy poprzedni nie ma klucza, wyczerpał limit, ogranicza zapytania,
 nie odpowiada, ma awarię (5xx) albo nic nie znalazł. Zły klucz (``bad_key``) zgłaszamy od razu:
 gracz musi go poprawić, a cicha zmiana dostawcy by to ukryła.
@@ -94,18 +98,19 @@ class CommunityResearcher:
 
     async def research(
         self, question: str, *, country_tag: str | None = None, country_name: str | None = None,
-        max_sources: int = 6,
+        max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
+        """``situation``: stan gry gracza (``situation.py``), dopisywany do pytania."""
         question = " ".join(str(question).split())[:MAX_QUESTION]
         if len(question) < 3:
             raise CommunityError("empty", "Podaj pytanie o grę (co najmniej kilka słów).")
         tag = country_tag.strip().upper() if country_tag and country_tag.strip() else None
         return await self._run(self.providers, lambda provider: provider.research(
-            question, country_tag=tag, country_name=country_name, max_sources=max_sources))
+            question, country_tag=tag, country_name=country_name, max_sources=max_sources, situation=situation))
 
     async def follow_up(
         self, question: str, *, provider: str | None, response_id: str | None, context: str,
-        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6,
+        country_tag: str | None = None, country_name: str | None = None, max_sources: int = 6, situation: str = "",
     ) -> ResearchResult:
         """Dopytanie w wątku. Najpierw dostawca, który odpowiadał w tym wątku (OpenAI kontynuuje
         wtedy po swojej stronie przez ``response_id``), potem pozostali z poprzednią rozmową jako
@@ -120,7 +125,7 @@ class CommunityResearcher:
         able.sort(key=lambda p: p.name != provider)  # stabilnie: reszta w kolejności konfiguracji
         return await self._run(able, lambda p: p.follow_up(  # type: ignore[attr-defined]
             question, previous_response_id=response_id if p.name == provider else None, context=context,
-            country_tag=tag, country_name=country_name, max_sources=max_sources))
+            country_tag=tag, country_name=country_name, max_sources=max_sources, situation=situation))
 
     async def _run(self, providers: Sequence[CommunityProvider],
                    call: Callable[[CommunityProvider], Awaitable[ResearchResult]]) -> ResearchResult:
@@ -226,6 +231,16 @@ def _cut(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
+def _cut_middle(text: str, limit: int) -> str:
+    """Skrót z początkiem i końcem: długie pytania zaczynają się tak samo (opis kraju), a różni je koniec
+    (decyzja). Notatka o tym samym tytule zastępuje poprzednią, więc ucięty koniec gubiłby cudzą radę."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = (limit - 3) // 2
+    return f"{text[:head].rstrip()} … {text[len(text) - (limit - 3 - head):].lstrip()}"
+
+
 def _note_sources(sources: list[Source]) -> list[Source]:
     """Najpierw rozwinięte źródła z Reddita/wiki/forum, potem ich adresy pośrednie Google.
     YouTube, fandom itp. trafiają do notatki tylko wtedy, gdy nie ma nic lepszego."""
@@ -241,14 +256,19 @@ QUESTION_PREFIX = "Pytanie: "
 """Linia notatki z oryginalnym pytaniem: po niej pamięć podręczna rozpoznaje to samo pytanie."""
 
 
+ASKED_IN = "Gracz pytał w {year} roku gry, w innym czasie rada może nie pasować."
+"""Rok stoi w samej notatce: po nim (``cache.note_year``) pamięć poznaje radę z innej epoki."""
+
+
 def to_note(result: ResearchResult, question: str, country_tag: str | None = None,
-            topics: Sequence[str] = ()) -> dict[str, Any]:
+            topics: Sequence[str] = (), game_year: int | None = None) -> dict[str, Any]:
     """Argumenty do ``KnowledgeBase.save(**note)`` (rodzaj „strategia”, limity jak w store.py).
 
     Pewność „prawdopodobne” tylko wtedy, gdy dostawca pokazał ten sam fragment poparty dwoma
     różnymi wątkami/stronami; inaczej „do sprawdzenia”. Bez źródeł nie ma notatki (store i tak
     odrzuca strategię bez źródła). ``topics`` to tagi tematu (np. „rywale”). Treść kończy się
-    linią z oryginalnym pytaniem (``QUESTION_PREFIX``)."""
+    linią z oryginalnym pytaniem (``QUESTION_PREFIX``). ``game_year``: rok w grze, gdy gracz pytał; stoi też
+    w tytule, żeby rada na 1533 nie wyglądała jak rada na start i nie nadpisała tamtej."""
     sources = _note_sources(result.sources)
     if not sources:
         raise CommunityError("empty", "Bez źródeł nie zapisuję rady jako notatki.", provider=result.provider)
@@ -260,11 +280,14 @@ def to_note(result: ResearchResult, question: str, country_tag: str | None = Non
     # limit tytułu ucinał dopytanie („… → Czy da się to zrobić…”), a notatka o tym samym tytule jest
     # nadpisywana: inne dopytanie z tym samym początkiem zastąpiłoby cudzą radę (pomiar 2026-12-10).
     topic = f"{follow} (dopytanie do: {root})" if arrow and follow and root else question
-    title = _cut(f"Rady graczy ({tag}): {topic}" if tag else f"Rady graczy: {topic}", NOTE_MAX_TITLE)
+    who = ", ".join(str(part) for part in (tag, game_year) if part)
+    shorten = _cut if topic != question else _cut_middle   # dopytanie stoi na początku i ma zostać całe
+    title = shorten(f"Rady graczy ({who}): {topic}" if who else f"Rady graczy: {topic}", NOTE_MAX_TITLE)
 
     label = {"gemini": "Gemini z wyszukiwarką Google", "openai": "OpenAI z wyszukiwaniem"}.get(
         result.provider, result.provider)
-    footer = (f"\n\nZebrane przez {label} ({result.model}); sprawdź w grze."
+    asked_in = " " + ASKED_IN.format(year=game_year) if game_year else ""
+    footer = (f"\n\nZebrane przez {label} ({result.model}); sprawdź w grze.{asked_in}"
               f"\n{QUESTION_PREFIX}{_cut(question, 400)}")
     body = _cut(result.summary_pl, NOTE_MAX_BODY - len(footer)) + footer
 

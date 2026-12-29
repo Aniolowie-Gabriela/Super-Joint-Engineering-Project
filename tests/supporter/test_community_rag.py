@@ -73,9 +73,9 @@ class FakeResearcher:
         self.answers = list(answers) or [grounded()]
         self.calls: list[dict[str, Any]] = []
 
-    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6):
+    async def research(self, question, *, country_tag=None, country_name=None, max_sources=6, situation=""):
         self.calls.append({"question": question, "tag": country_tag, "name": country_name,
-                           "strict": STRICT_SEARCH.get()})
+                           "strict": STRICT_SEARCH.get(), "situation": situation})
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
