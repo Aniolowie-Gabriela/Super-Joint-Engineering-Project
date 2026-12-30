@@ -20,7 +20,8 @@ log = logging.getLogger("eu4_supporter.ui.settings")
 MOUSE_LOCK_KEY = "mouse_lock"      # = input_guard.SETTING_KEY (sprawdza test)
 LEGACY_MOUSE_LOCK_KEY = "lock_mouse"   # pierwsza wersja UI zapisywała pod tą nazwą
 READ_ALOUD_KEY = "read_aloud"
-SIZE_KEY = "size"
+SIZE_KEY = "window"                # która z geometry.SIZES; brak: okno dopasowane do odpowiedzi
+OLD_SIZE_KEY = "size"              # do 3.0.0-preview.8, gdy okno jeszcze się nie dopasowywało
 SAVE_TALKS_KEY = "save_talks"      # = talk_log.SETTING_KEY (sprawdza test)
 STOP_KEY_KEY = "stop_key"
 BAR_KEY = "bar"                    # {"screen": nazwa monitora albo "", "x": 0..1, "y": 0..1}
@@ -72,8 +73,11 @@ class UiSettings:
         settings.save_talks = raw.get(SAVE_TALKS_KEY) is True
         if valid_stop_key(raw.get(STOP_KEY_KEY)):
             settings.stop_key = raw[STOP_KEY_KEY]
-        if type(raw.get(SIZE_KEY)) is int and 0 <= raw[SIZE_KEY] < len(geometry.SIZES):
-            settings.size = raw[SIZE_KEY]
+        size, old = raw.get(SIZE_KEY), raw.get(OLD_SIZE_KEY)
+        if type(size) is int and 0 <= size <= geometry.FITTED:
+            settings.size = size
+        elif size is None and type(old) is int and 0 <= old < geometry.START + tester_mode():
+            settings.size = old   # sam je zmniejszył; kto powiększał, chciał widzieć całą odpowiedź, więc dostaje dopasowane
         bar = raw.get(BAR_KEY)
         if isinstance(bar, dict):
             x, y = bar.get("x"), bar.get("y")
@@ -94,6 +98,7 @@ class UiSettings:
         data.pop(STOP_KEY_KEY, None)
         if self.stop_key != "X":
             data[STOP_KEY_KEY] = self.stop_key
+        data.pop(OLD_SIZE_KEY, None)
         data.pop(SIZE_KEY, None)
         if self.size != geometry.FITTED:
             data[SIZE_KEY] = self.size

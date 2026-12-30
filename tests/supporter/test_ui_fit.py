@@ -90,10 +90,10 @@ def test_minus_always_makes_the_fitted_window_smaller_and_plus_brings_it_back(ma
         assert (w.scroll.width(), w.scroll.height()) == fitted
 
 
-def test_size_picked_before_this_version_is_kept_and_no_choice_means_fitted(tmp_path):
+def test_chosen_size_is_kept_and_no_choice_means_fitted(tmp_path):
     path = tmp_path / "ui.json"
     assert UiSettings.load(path).size == geometry.FITTED
-    path.write_text(json.dumps({"size": 2}), encoding="utf-8")
+    path.write_text(json.dumps({"window": 2}), encoding="utf-8")
     settings = UiSettings.load(path)
     assert settings.size == 2 and settings.save(path) and UiSettings.load(path).size == 2
 
@@ -262,3 +262,21 @@ def test_last_plus_says_that_it_fits_the_window(make):
     while w.ui_settings.size < geometry.FITTED - 1:
         w.scroll.bigger.click()
     assert w.scroll.bigger.toolTip() == w.scroll.bigger.accessibleName() == texts.FIT_WINDOW
+
+
+@pytest.mark.parametrize("tester, old, now", [
+    (False, None, geometry.FITTED), (False, 0, 0), (False, 2, geometry.FITTED), (False, 3, geometry.FITTED), (False, 4, geometry.FITTED),
+    (True, None, geometry.FITTED), (True, 0, 0), (True, 1, 1), (True, 3, geometry.FITTED), (True, 4, geometry.FITTED),
+    (False, "3", geometry.FITTED), (False, True, geometry.FITTED),
+])
+def test_a_window_made_bigger_in_an_older_version_now_fits_the_answer(tmp_path, monkeypatch, tester, old, now):
+    monkeypatch.setattr("eu4_supporter.ui.settings.tester_mode", lambda: tester)
+    path = tmp_path / "ui.json"
+    path.write_text(json.dumps({} if old is None else {"size": old}), encoding="utf-8")
+    settings = UiSettings.load(path)
+    assert settings.size == now
+    assert settings.save(path) and "size" not in json.loads(path.read_text(encoding="utf-8"))
+    assert UiSettings.load(path).size == now
+    for chosen in range(len(geometry.SIZES)):      # wybór z tej wersji wraca dokładnie taki sam
+        settings.size = chosen
+        assert settings.save(path) and UiSettings.load(path).size == chosen

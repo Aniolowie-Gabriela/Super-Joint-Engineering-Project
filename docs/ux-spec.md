@@ -63,6 +63,7 @@ prawego dolnego rogu pasa. (Raw miał 320 px; „Zapytaj Supportera” i „wybi
   pytanie w polu nie zmieniają szerokości.
 - **„−” i „+”** w nagłówku rozmowy: „−” przechodzi na stałą, mniejszą wielkość (500×620, 420×480, 340×360, 300×280),
   zawsze niższą niż to, co widać. „+” idzie z powrotem, a za 500×620 jest znów okno dopasowane (podpowiedź „Dopasuj okno do odpowiedzi”). Wybór pamięta `ui.json`.
+  Kto w starszej wersji sam powiększył okno, dostaje dopasowane; kto je zmniejszył, zostaje przy swoim.
 - Od centralnego okna wydarzenia (kończy się ok. x≈1230) dzieli nas ~6 px. **Przed kodowaniem** mierzymy
   stałe (620/344/80/96, okno wydarzenia) na zrzutach przy 1920×1080 i 1920×1200; trzymamy je w jednym
   module `eu4_supporter/ui/geometry.py`.
