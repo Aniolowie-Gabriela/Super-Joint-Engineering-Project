@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,11 +41,6 @@ def valid_stop_key(key: object) -> bool:
     return isinstance(key, str) and len(key) == 1 and "A" <= key <= "Z" and key != "A"   # Ctrl+Shift+A to pytanie
 
 
-def default_size() -> int:
-    """Tester dostaje większe okno, bo pod odpowiedzią ma jeszcze ocenę i notatkę."""
-    return geometry.SIZE + 1 if tester_mode() else geometry.SIZE
-
-
 @dataclass
 class UiSettings:
     lock_mouse: bool = True
@@ -53,7 +48,7 @@ class UiSettings:
     save_talks: bool = False
     stop_key: str = "X"                               # litera do Ctrl+Shift, zatrzymuje Supportera
     bar_position: tuple[float, float] | None = None   # None: pasek w domyślnym miejscu nad minimapą
-    size: int = field(default_factory=lambda: default_size())                         # która z geometry.SIZES
+    size: int = geometry.FITTED                       # która z geometry.SIZES
     bar_screen: str = ""                              # "" = okno gry (albo główny monitor, gdy gry nie ma)
 
     @staticmethod
@@ -100,7 +95,7 @@ class UiSettings:
         if self.stop_key != "X":
             data[STOP_KEY_KEY] = self.stop_key
         data.pop(SIZE_KEY, None)
-        if self.size != default_size():
+        if self.size != geometry.FITTED:
             data[SIZE_KEY] = self.size
         if self.bar_position is None:
             data.pop(BAR_KEY, None)

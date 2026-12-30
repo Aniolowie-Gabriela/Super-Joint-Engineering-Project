@@ -210,6 +210,7 @@ class TurnCard(QWidget):
         lay.addWidget(self.verdict_label)
         self.body = AutoHeightBrowser(self)
         self.body.link_opened.connect(self.link_opened)
+        self.body.height_changed.connect(self.resized)   # zmiana szerokości zawija tekst inaczej
         self.body.hide()
         lay.addWidget(self.body)
         self.memory_row = NoteRow(link=texts.UNDO, parent=self)
@@ -435,6 +436,15 @@ class TurnCard(QWidget):
         return self.rating
 
     # ------------------------------------------------------------------ wnętrze
+
+    def ready(self) -> bool:
+        """Nic już się tu nie dopisze: odpowiedź jest cała albo jej nie będzie."""
+        return self.state in (FINISHED, STOPPED, FAILED)
+
+    def height_at(self, width: int) -> int:
+        """Wysokość karty przy szerokości ``width``, zanim okno ją dostanie."""
+        height = self.layout().totalHeightForWidth(width)
+        return height if self.body.isHidden() else height - self.body.height() + self.body.height_at(width)
 
     def _set_meta(self, note: str, link: str, action: str) -> None:
         self._meta_action = action

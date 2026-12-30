@@ -144,12 +144,13 @@ def test_a_dictated_note_goes_to_the_note_only(twin, control):  # noqa: F811
 
 
 def test_tester_starts_with_a_bigger_window_and_can_make_it_smaller(twin):
-    assert twin.scroll.width() == geometry.SIZES[2][0]
+    twin.submit("Kogo na rywala?")
     twin.open_scroll(CONVERSATION)
-    twin.scroll.smaller.click()
-    assert UiSettings.load(twin.ui_settings_path).size == geometry.SIZE
-    twin.scroll.smaller.click()
-    assert twin.scroll.quick_bar.isHidden()
+    twin._place()
+    assert twin.scroll.width() == geometry.SIZES[2][0]
+    for _ in geometry.SIZES:
+        twin.scroll.smaller.click()
+    assert UiSettings.load(twin.ui_settings_path).size == 0 and twin.scroll.quick_bar.isHidden()
 
 
 def test_normal_window_has_no_scores(win, monkeypatch):  # noqa: F811
@@ -161,25 +162,25 @@ def test_normal_window_has_no_scores(win, monkeypatch):  # noqa: F811
 def test_window_grows_and_shrinks_and_remembers_it(win):  # noqa: F811
     win.open_scroll(CONVERSATION)
     start = win.scroll.width()
-    assert start == geometry.WIDTH
-    win.scroll.bigger.click()
-    assert win.scroll.width() > start and win.layout.scroll_max >= geometry.SCROLL_MAX
-    for _ in range(9):
-        win.scroll.bigger.click()
-    assert not win.scroll.bigger.isEnabled()
-    assert UiSettings.load(win.ui_settings_path).size == len(geometry.SIZES) - 1
+    assert start == geometry.WIDTH and not win.scroll.bigger.isEnabled()   # samo się dopasowuje
     for _ in range(9):
         win.scroll.smaller.click()
     assert win.scroll.width() == geometry.MIN_WIDTH and not win.scroll.smaller.isEnabled()
+    assert UiSettings.load(win.ui_settings_path).size == 0
+    for wide, _tall in geometry.SIZES[1:geometry.FITTED]:
+        win.scroll.bigger.click()
+        assert win.scroll.width() == wide
     win.scroll.bigger.click()
-    assert win.scroll.width() == start
+    assert win.scroll.width() == start and not win.scroll.bigger.isEnabled()
+    assert UiSettings.load(win.ui_settings_path).size == geometry.FITTED
 
 
 @pytest.mark.parametrize("size", range(len(geometry.SIZES)))
 @pytest.mark.parametrize("area", [(0, 0, 1920, 1080), (0, 0, 1280, 720)])
 def test_every_size_stays_on_the_screen(size, area):
-    places = [geometry.compute(area, area, 1.0, size)]
-    places += [geometry.dragged(area, (x, y), True, size) for x in (0.0, 0.5, 1.0) for y in (0.0, 0.5, 1.0)]
+    places = [geometry.compute(area, area, 1.0, size, full) for full in (False, True)]
+    places += [geometry.dragged(area, (x, y), True, size, full)
+               for x in (0.0, 0.5, 1.0) for y in (0.0, 0.5, 1.0) for full in (False, True)]
     for layout in places:
         box = layout.scroll(5000)
         assert area[0] <= box.x and box.right <= area[2] and area[1] <= box.y and box.bottom <= area[3]

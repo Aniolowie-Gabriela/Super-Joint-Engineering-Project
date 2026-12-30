@@ -354,6 +354,7 @@ class AutoHeightBrowser(QTextBrowser):
     """QTextBrowser bez przewijania, wysokość = treść. Linki otwiera przez ``on_link``."""
 
     link_opened = Signal(str)
+    height_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None, px: int = 15) -> None:
         super().__init__(parent)
@@ -415,13 +416,21 @@ class AutoHeightBrowser(QTextBrowser):
         super().resizeEvent(event)
         self._fit()
 
+    def height_at(self, width: int) -> int:
+        """Wysokość tekstu przy innej szerokości; to, co widać, się nie rusza."""
+        return self._height(self.document().clone(), width)
+
+    @staticmethod
+    def _height(doc, width: int) -> int:
+        doc.setTextWidth(max(50, width))
+        return int(doc.size().height()) + 4
+
     def _fit(self) -> None:
-        doc = self.document()
-        doc.setTextWidth(max(50, self.viewport().width()))
-        h = int(doc.size().height()) + 4
+        h = self._height(self.document(), self.viewport().width())
         if self.height() != h:
             self.setFixedHeight(h)
             self.updateGeometry()
+            self.height_changed.emit()
 
 
 # --------------------------------------------------------------------------- pola tekstowe
@@ -431,6 +440,7 @@ class AskField(QPlainTextEdit):
 
     submitted = Signal(str)
     escaped = Signal()
+    ONE_LINE = 40   # wysokość pustego pola
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -442,7 +452,7 @@ class AskField(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.document().setDocumentMargin(2)
         self.textChanged.connect(self._grow)
-        self.setFixedHeight(40)
+        self.setFixedHeight(self.ONE_LINE)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -458,7 +468,7 @@ class AskField(QPlainTextEdit):
 
     def _grow(self) -> None:
         lines = max(1, min(3, int(self.document().size().height())))
-        self.setFixedHeight(40 if lines <= 1 else min(40 + (lines - 1) * 22, 84))
+        self.setFixedHeight(min(self.ONE_LINE + (lines - 1) * 22, 84))
 
 
 class KeyField(QLineEdit):

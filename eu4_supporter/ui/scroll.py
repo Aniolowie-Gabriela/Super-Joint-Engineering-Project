@@ -26,6 +26,8 @@ MAX_TURNS = 50
 class ScrollPage(QScrollArea):
     """Przewijana strona zwoju; ``content_height`` = wysokość treści przy bieżącej szerokości."""
 
+    scrolled = Signal()   # gracz sam przewinął
+
     def __init__(self, inner: QWidget, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWidgetResizable(True)
@@ -65,6 +67,7 @@ class ScrollPage(QScrollArea):
     def _scrolled(self) -> None:
         if not self._holding:
             self._first = None
+            self.scrolled.emit()
 
     def scroll_to_top(self) -> None:
         self._first = None
@@ -161,6 +164,9 @@ class ScrollWindow(OverlayWindow):
         outer.addWidget(self.footer)
 
         self.cards: list[TurnCard] = []
+        self.shown: QWidget | None = None   # od czego zaczyna się widok: karta albo linijka między rozmowami
+        self.away = False                   # gracz czyta wcześniejszą turę: okno poczeka, aż wróci do ``shown``
+        self.conversation.scrolled.connect(self._on_scrolled)
         self._hint_timer = QTimer(self)
         self._hint_timer.setSingleShot(True)
         self._hint_timer.timeout.connect(self._clear_hint)
@@ -219,8 +225,7 @@ class ScrollWindow(OverlayWindow):
                     box.save()
             self.turns_lay.removeWidget(old)
             discard(old)
-        self.request_fit()
-        self.conversation.show_from(card)
+        self.scroll_to_card(card)
 
     def add_separator(self, text: str, before: TurnCard | None = None, *, follow: bool = True) -> QWidget:
         """``follow=False``: rozmowa zostaje tam, gdzie gracz właśnie czyta."""
@@ -232,13 +237,40 @@ class ScrollWindow(OverlayWindow):
         lay.addWidget(label(text, "muted", wrap=True, parent=holder))
         at = self.turns_lay.count() - 1 if before is None else self.turns_lay.indexOf(before)
         self.turns_lay.insertWidget(at, holder)
-        self.request_fit()
         if follow:
-            self.conversation.show_from(holder)
+            self.scroll_to_card(holder)
+            self.shown = before or holder   # okno dopasowuje się do odpowiedzi, a nie do linijki nad nią
+        self.request_fit()
         return holder
 
     def scroll_to_card(self, card: QWidget) -> None:
+        self.shown, self.away = card, False
         self.conversation.show_from(card)
+        self.request_fit()
+
+    def follow(self, card: TurnCard) -> None:
+        """Od teraz liczy się ``card``; gracza, który czyta coś wyżej, to nie przesuwa."""
+        if self.away:
+            self.shown = card
+        else:
+            self.scroll_to_card(card)
+
+    def _on_scrolled(self) -> None:
+        """Inna szerokość zawija wszystkie tury od nowa, więc okno nie rośnie, gdy gracz czyta wcześniejszą."""
+        card, view, bar = self.shown, self.conversation.viewport(), self.conversation.verticalScrollBar()
+        if not isinstance(card, TurnCard) or not isValid(card) or card.ready() and not self.away:
+            return   # raz dopasowanego okna przewijanie nie zmniejsza
+        top = card.mapTo(view, QPoint(0, 0)).y()
+        self.away = top > view.height() // 2 and bar.value() < bar.maximum()
+        if not self.away and (card.ready() or top >= 0 and bar.value() == bar.maximum()):
+            self.scroll_to_card(card)
+
+    def answer_shown(self) -> TurnCard | None:
+        """Gotowa odpowiedź, którą gracz właśnie czyta: do niej dopasowuje się okno."""
+        card = self.shown
+        if self.view != CONVERSATION or self.away or not isinstance(card, TurnCard) or not isValid(card):
+            return None
+        return card if card.ready() else None
 
     # ------------------------------------------------------------------ szybkie akcje
 
@@ -303,17 +335,29 @@ class ScrollWindow(OverlayWindow):
         """Wysokość okna dla bieżącej treści (przed przycięciem do maks. wysokości zwoju)."""
         inner_w = max(200, self.width() - 16)
         page = self.stack.currentWidget()
-        parts = [HEADER_H, 1, page.content_height(inner_w) if isinstance(page, ScrollPage) else 200]
+        h = self._height_around(page.content_height(inner_w) if isinstance(page, ScrollPage) else 200, inner_w)
+        return max(h, self.layout().totalMinimumSize().height())
+
+    def answer_height(self, card: TurnCard, width: int, resting: bool = False) -> int:
+        """Wysokość okna szerokiego na ``width``, w którym ``card`` widać całą (obok może stać pasek przewijania).
+        ``resting``: bez podpowiedzi i dłuższego pytania w polu, żeby od nich okno nie zmieniało szerokości."""
+        inner_w = max(200, width - 16)
+        m, bar = self.turns_lay.contentsMargins(), self.conversation.verticalScrollBar().sizeHint().width()
+        page = m.top() + card.height_at(inner_w - m.left() - m.right() - bar) + m.bottom()
+        return self._height_around(page, inner_w, resting)
+
+    def _height_around(self, page: int, inner_w: int, resting: bool = False) -> int:
+        """Wysokość okna wokół strony wysokiej na ``page``."""
+        parts = [HEADER_H, 1, page]
         if self.view == CONVERSATION:
             if not self.quick_bar.isHidden():
                 parts.append(self.quick_flow.heightForWidth(inner_w))
-            footer = self.field.height()
-            for extra in (self.hint, self.advisor):
+            footer = AskField.ONE_LINE if resting else self.field.height()
+            for extra in (self.advisor,) if resting else (self.hint, self.advisor):
                 if not extra.isHidden():
                     footer += 2 + extra.heightForWidth(inner_w)
             parts.append(footer)
-        h = sum(parts) + 6 * (len(parts) - 1) + 8
-        return max(h, self.layout().totalMinimumSize().height())
+        return sum(parts) + 6 * (len(parts) - 1) + 8
 
     def set_fits(self, fits: bool) -> None:
         """Treść mieści się w zwoju → bez paska przewijania. Inaczej pasek raz pokazany zwęża treść,

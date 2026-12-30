@@ -30,6 +30,12 @@ def size(w) -> tuple[int, int]:
     return w.ribbon.width(), w.ribbon.height()
 
 
+def starts_at_top(w) -> bool:
+    """Ostatnia karta zaczyna się na górze widoku (z odstępem nad pierwszą kartą albo bez niego)."""
+    card = w.scroll.cards[-1]
+    return card.y() > 100 and 0 <= card.y() - w.scroll.conversation.verticalScrollBar().value() <= 4
+
+
 # --------------------------------------------------------------------------- jeden klik z każdego stanu
 
 def listening(w):
@@ -134,7 +140,7 @@ def test_seal_brings_back_the_conversation_at_the_last_answer(make):
     w.ribbon.seal.click()
     settle(w)
     assert w.visible_windows() == ["ribbon", "scroll"] and w.scroll.view == CONVERSATION
-    assert w.scroll.conversation.verticalScrollBar().value() == w.scroll.cards[-1].y() > 0
+    assert starts_at_top(w)
     w.ribbon.seal.click()
     assert w.visible_windows() == ["ribbon"] and size(w) == SMALL
 
@@ -299,7 +305,9 @@ def test_streamed_answer_stays_at_its_start_until_the_player_scrolls(make):
         settle(w)
     w.handle_event(TurnFinished(2, LONG))
     settle(w, 20)
-    assert bar.value() == card.y() > 0
+    assert starts_at_top(w)
+    w.scroll.smaller.click()                      # w dopasowanym oknie nie ma czego przewijać
+    settle(w, 20)
     bar.setValue(card.y() + 90)                   # gracz czyta dalej
     card.set_suggestions(["<div>Google</div>"])
     settle(w, 20)

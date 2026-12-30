@@ -46,6 +46,7 @@ from eu4_supporter.voice import BAD_KEY
 log = logging.getLogger("eu4_supporter.ui")
 
 MAX_QUEUE = 5
+BAR_TEXT = 900        # tyle znaków nad paskiem mieści się jeszcze na małym ekranie; głos i rozmowa mają całość
 DISPATCH_DELAY_MS = 800
 BOUNCE_RETRY_MS = 1000
 COLLAPSE_MS = 8_000          # po tylu ms bez zmian zostaje sam mały pasek
@@ -206,6 +207,7 @@ class MainWindow(QObject):
         self.turn_failed = False
         self.stopping = False
         self.scroll_open = False
+        self.rows_width = 0               # dla jakiej szerokości policzone są rzędy nad linią
         self.folded = False               # „Zwiń”: sam mały pasek, dopóki gracz go nie rozwinie
         self.key_later = False
         self.key_saved_at = 0.0
@@ -485,6 +487,7 @@ class MainWindow(QObject):
                 full = e.answer_markdown.replace("\n\n", "\n")   # co dokładnie zmieniłem, a nie samo „Zrobione”
             else:
                 full = card.said or texts.shorten(card.verdict or card.answer, 400)
+                full = full if len(full) <= BAR_TEXT else texts.shorten(full, BAR_TEXT)
             self._show_result("answer", card, LineMessage(texts.RATE_ANSWER if tester_mode() else texts.WHOLE_ANSWER, suffix=" ›", full=full))
         if self.speaking and self.line.get("answer") is not None:
             self._show_speech()
@@ -901,6 +904,9 @@ class MainWindow(QObject):
             self.scroll.cards.remove(card)
         self.cards_by_id.pop(card.turn_id, None)
         discard(card)
+        left = self.current or next(reversed(self.scroll.cards), None)
+        if self.scroll.shown is card and left is not None:
+            self.scroll.follow(left)
         self.scroll.request_fit()
 
     def resend(self, card: TurnCard) -> None:
@@ -1071,13 +1077,13 @@ class MainWindow(QObject):
             if card is None:
                 card, self.missed = self.missed if self.missed is not None and isValid(self.missed) else None, None
             self.ribbon.seal.set_unread(self.missed is not None)
+            card = card or self.current or next(reversed(self.scroll.cards), None)
+            if card is not None:
+                self.scroll.scroll_to_card(card)   # przed pokazaniem: okno od razu ma właściwą wielkość
         self._sync_fix_card()
         self._apply_visibility()
         if not was_open and self.animations and self.scroll.isVisible():
             self._fade_in()
-        card = card or self.current or next(reversed(self.scroll.cards), None)
-        if view == CONVERSATION and card is not None:
-            self.scroll.scroll_to_card(card)
         if focus:
             self._focus_field()
 
@@ -1152,6 +1158,7 @@ class MainWindow(QObject):
     def _sync_rows(self) -> None:
         """Nad linią stoi jedno: karta zgody, podyktowane pytanie albo odpowiedź (pod nią to, co zapamiętałem)."""
         ribbon, width, msg = self.ribbon, self._compute_layout().width, self.line.current()
+        self.rows_width = width
         consent_wanted = self._consent_wanted()
         text = link = tip = memory = undo = ""
         slot = self.line.current_slot()
@@ -1620,6 +1627,9 @@ class MainWindow(QObject):
         if self.drag_from:
             return
         layout = self.layout = self._compute_layout()
+        if layout.width != self.rows_width:
+            self._sync_rows()   # inna szerokość, więc tekst nad linią ma inną wysokość
+            self.ribbon.layout().activate()   # inaczej okno paska trzyma starą najmniejszą wysokość i zjeżdża w dół
         line, rows = self.ribbon.line_visible, self.ribbon.rows_height
         r = layout.ribbon(line, rows)
         self.ribbon.set_fold_first(layout.pill.x > layout.x)
@@ -1629,8 +1639,12 @@ class MainWindow(QObject):
                 w.setFixedWidth(width)
         self.ribbon.setGeometry(r.x, r.y, r.w, r.h)
         if self.scroll_open:
-            wanted = self.scroll.desired_height()
-            self.scroll.set_fits(wanted <= layout.scroll_limit(rows))
+            whole = wanted = self.scroll.desired_height()
+            answer = self.scroll.answer_shown() if self.ui_settings.size == geometry.FITTED else None
+            if answer is not None:   # wcześniejsze pytania zostają wyżej, do przewinięcia
+                wanted = min(whole, max(geometry.SIZES[self._start_size()][1],
+                                        self.scroll.answer_height(answer, layout.width)))
+            self.scroll.set_fits(whole <= min(wanted, layout.scroll_limit(rows)))
             s = layout.scroll(wanted, line, rows)
             self.scroll.setGeometry(s.x, s.y, s.w, s.h)
         fix_h = max(geometry.FIX_H, self.fix.layout().totalHeightForWidth(layout.width))
@@ -1642,18 +1656,40 @@ class MainWindow(QObject):
         k = layout.instead(key_h)
         self.key.setGeometry(k.x, k.y, k.w, k.h)
 
+    @staticmethod
+    def _start_size() -> int:
+        """Tester ma większe okno od początku: przed odpowiedzią wpisuje w nim swoje zdanie."""
+        return geometry.START + 1 if tester_mode() else geometry.START
+
     def _compute_layout(self) -> geometry.Layout:
+        """Wielkość wybrana przez gracza albo najmniejsza, w której widać całą gotową odpowiedź. Karty zgody nad
+        paskiem nie liczymy: sama zależy od szerokości, więc okno mogłoby skakać między dwiema wielkościami."""
+        if self.ui_settings.size != geometry.FITTED:
+            return self._layout_of(self.ui_settings.size)
+        layout = self._layout_of(self._start_size())
+        answer = self.scroll.answer_shown() if self.scroll_open else None
+        if answer is not None:
+            for size in range(self._start_size(), len(geometry.SIZES)):
+                layout = self._layout_of(size, all_room=True)
+                if self.scroll.answer_height(answer, layout.width, resting=True) <= layout.scroll_max:
+                    break
+        return layout
+
+    def _layout_of(self, size: int, all_room: bool = False) -> geometry.Layout:
         client, settings = self._game_client_logical(), self.ui_settings
         if settings.bar_position is None:
-            return geometry.compute(client, self._work_area(), 1.0 / self._game_dpr(), settings.size)
+            return geometry.compute(client, self._work_area(), 1.0 / self._game_dpr(), size, all_room)
         area = client or self._work_area()
         for screen in QGuiApplication.screens():
             if settings.bar_screen and screen.name() == settings.bar_screen:   # odłączony monitor: jak bez niego
                 area = _corners(screen.availableGeometry())
-        return geometry.dragged(area, settings.bar_position, client is not None, settings.size)
+        return geometry.dragged(area, settings.bar_position, client is not None, size, all_room)
 
     def _resize(self, step: int) -> None:
-        self.ui_settings.size = max(0, min(self.ui_settings.size + step, len(geometry.SIZES) - 1))
+        if step < 0 and self.ui_settings.size == geometry.FITTED:
+            self.ui_settings.size = geometry.smaller_than(self.scroll.width(), self.scroll.height())
+        else:
+            self.ui_settings.size = max(0, min(self.ui_settings.size + step, geometry.FITTED))
         self._sync_size()
         self._save_ui_settings()
         self._place()
@@ -1662,7 +1698,10 @@ class MainWindow(QObject):
     def _sync_size(self) -> None:
         self.scroll.set_compact(self.ui_settings.size == 0)
         self.scroll.smaller.setEnabled(self.ui_settings.size > 0)
-        self.scroll.bigger.setEnabled(self.ui_settings.size < len(geometry.SIZES) - 1)
+        self.scroll.bigger.setEnabled(self.ui_settings.size < geometry.FITTED)
+        tip = texts.FIT_WINDOW if self.ui_settings.size == geometry.FITTED - 1 else texts.BIGGER
+        self.scroll.bigger.setToolTip(tip)
+        self.scroll.bigger.setAccessibleName(tip)
 
     def _on_drag_started(self) -> None:
         self.drag_from = {w: w.pos() for w in (self.ribbon, self.scroll, self.fix) if w.isVisible()}

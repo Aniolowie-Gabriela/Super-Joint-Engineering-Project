@@ -21,8 +21,11 @@ SCROLL_GAP = 8
 SCROLL_MAX = 360       # rozmowa ma zostawić widok na grę; dłuższa treść się przewija
 SCROLL_MIN = 160
 SIZES = ((MIN_WIDTH, 280), (WIDTH, SCROLL_MAX), (420, 480), (500, 620), (600, 780))
-"""Wielkości do wyboru przyciskami „−” i „+”: (szerokość, najwyższa rozmowa)."""
-SIZE = 1
+"""(szerokość, najwyższa rozmowa). Wielkości poniżej ``FITTED`` gracz wybiera sam przyciskami „−” i „+”."""
+START = 1              # okno, dopóki odpowiedź powstaje
+FITTED = len(SIZES) - 1
+"""Domyślnie okno dopasowuje się do gotowej odpowiedzi: rośnie w górę, ile jest miejsca, a gdy to za mało, także wszerz."""
+ALL_ROOM = 100_000
 ROWS_ROOM = 280        # tyle miejsca zabiera zwojowi karta zgody z pięcioma zmianami
 FIX_H = 72
 KEY_H = 224
@@ -108,10 +111,21 @@ def position_of(x: int, y: int, area: tuple[int, int, int, int]) -> Position:
     return (min(1.0, max(0.0, (x - left) / free_w)), min(1.0, max(0.0, (y - top) / free_h)))
 
 
-def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, size: int = SIZE) -> Layout:
+def smaller_than(width: int, height: int) -> int:
+    """Pierwsza stała wielkość, która naprawdę zmniejszy okno ``width`` × ``height``."""
+    return max((i for i, (w, h) in enumerate(SIZES[:FITTED]) if w <= width and h < height), default=0)
+
+
+def _size(size: int, all_room: bool) -> tuple[int, int]:
+    wide, tall = SIZES[size]
+    return wide, ALL_ROOM if all_room else tall
+
+
+def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, size: int = START,
+            all_room: bool = False) -> Layout:
     """Układ wokół paska, który gracz sam przestawił."""
     left, top, right, bottom = area
-    wide, tall = SIZES[size]
+    wide, tall = _size(size, all_room)
     width = max(MIN_WIDTH, min(wide, right - left))
     pill_x = _between(left + round(position[0] * (right - left - PILL_W)), left, right - PILL_W)
     y = _between(top + LINE_H + round(position[1] * (bottom - top - LINE_H - BAR_H)), top + LINE_H, bottom - BAR_H)
@@ -129,7 +143,7 @@ def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, 
 
 
 def compute(client: tuple[int, int, int, int] | None, work_area: tuple[int, int, int, int],
-            game_scale: float = 1.0, size: int = SIZE) -> Layout:
+            game_scale: float = 1.0, size: int = START, all_room: bool = False) -> Layout:
     """``client`` = (L, T, R, B) obszaru klienta okna EU4 w pikselach logicznych albo None (gry nie ma);
     ``work_area`` = (L, T, R, B) obszaru roboczego głównego monitora.
 
@@ -148,7 +162,7 @@ def compute(client: tuple[int, int, int, int] | None, work_area: tuple[int, int,
         band_top, band_bottom = top + NO_GAME_MARGIN, bottom - NO_GAME_MARGIN
         on_game = False
     band = band_right - band_left
-    wide, tall = SIZES[size]
+    wide, tall = _size(size, all_room)
     width = wide if band >= wide + 20 else max(MIN_WIDTH, band - 20)
     x = band_right - width
     bar = Rect(x, band_bottom - BAR_H, width, BAR_H)

@@ -50,10 +50,19 @@ prawego dolnego rogu pasa. (Raw miał 320 px; „Zapytaj Supportera” i „wybi
 | Pasek główny, 52 px | B−148 … B−96 | y 932–984 | y 1052–1104 |
 | Linia zmian, 32 px | B−180 … B−148 | y 900–932 | y 1020–1052 |
 | Zwój, dół | B−188, a z kartą zgody w pasku o jej wysokość wyżej | y ≤ 892 | y ≤ 1012 |
-| Zwój, wysokość | treść, maks. 360 (dłuższa się przewija); z kartą zgody mniej, ale min. 160 | y 532–892 | y 652–1012 |
+| Zwój, wysokość | treść, maks. 360, a pod gotową odpowiedź tyle, ile trzeba (niżej); z kartą zgody mniej, ale min. 160 | y 532–892, najwyżej 80–892 | y 652–1012, najwyżej 80–1012 |
 | Karta naprawy (zwój zamknięty) | S×72 nad linią zmian | y 820–892 | y 940–1012 |
 | Karta klucza | S×224, dół na B−96 | y 760–984 | y 880–1104 |
 
+- **Okno dopasowuje się do odpowiedzi (od 30.12.2026).** W poleceniu dla modelu nie ma limitów długości, więc
+  dostosowuje się okno. Gdy odpowiedź jest gotowa, zwój rośnie w górę, aż widać ją całą. Dopiero gdy wysokości nie
+  starcza, robi się szerszy: 420, 500, najwyżej 600 px, bo szerszy niż 340 zachodzi na okno wydarzenia. Dłuższa
+  odpowiedź się przewija. Dopóki odpowiedź powstaje, okno ma 340×360 (u testera 420×480) i stoi w miejscu; potem
+  powiększa się raz. Następne pytanie wraca do małego okna. Wcześniejsze tury nie powiększają okna, są wyżej do przewinięcia.
+  Gdy gracz przewinął do wcześniejszej tury i ją czyta, okno czeka, aż wróci do nowej. Podpowiedź pod polem i dłuższe
+  pytanie w polu nie zmieniają szerokości.
+- **„−” i „+”** w nagłówku rozmowy: „−” przechodzi na stałą, mniejszą wielkość (500×620, 420×480, 340×360, 300×280),
+  zawsze niższą niż to, co widać. „+” idzie z powrotem, a za 500×620 jest znów okno dopasowane (podpowiedź „Dopasuj okno do odpowiedzi”). Wybór pamięta `ui.json`.
 - Od centralnego okna wydarzenia (kończy się ok. x≈1230) dzieli nas ~6 px. **Przed kodowaniem** mierzymy
   stałe (620/344/80/96, okno wydarzenia) na zrzutach przy 1920×1080 i 1920×1200; trzymamy je w jednym
   module `eu4_supporter/ui/geometry.py`.
@@ -129,8 +138,8 @@ Cała linia jest polem trafienia (32 px). W trakcie pracy z prawej przycisk **�
 za mało na przycisk awaryjny. Klik w tekst linii → zwój: odpowiedź, jeśli linia mówi „Cała odpowiedź”,
 w innym razie rozmowa. Linki w linii („Ucisz”) mają pole trafienia na całą wysokość, min. 64 px.
 
-**Zwój (340 × treść), od góry:**
-1. Nagłówek 36 px, za który też można przeciągnąć. W rozmowie: z lewej link „Nowa rozmowa”, z prawej „Ustawienia”.
+**Zwój (340 px i więcej × treść, p. 1), od góry:**
+1. Nagłówek 36 px, za który też można przeciągnąć. W rozmowie: z lewej link „Nowa rozmowa”, z prawej „−”, „+” i „Ustawienia”.
    W ustawieniach: z lewej „‹ Wróć do rozmowy”, z prawej tytuł widoku (Georgia Bold 15 px). Chowa „Zwiń” na pasku.
 2. Przewijana treść (tury rozmowy, p. 3, stan 8).
 3. **Pasek „Szybkie akcje”** (tylko w widoku rozmowy): przyciski z obrysem 32 px, 14 px, odstęp 6 px,
@@ -337,7 +346,7 @@ Karta odpowiedzi w turze, od góry:
    — UI do tego nie dopuszcza: przy 8 przyciskach klik w link pokazuje „Mam 8 przycisków. Usuń któryś
    w Ustawieniach ›” (klik → ustawienia, sekcja szybkich akcji) i niczego nie zapisuje.
 - **Zwój zamknięty: odpowiedź stoi od razu nad paskiem**, cała, zawinięta w tyle linijek, ile trzeba. To zdania wybrane
-  do powiedzenia (`Spoken`), a bez nich początek odpowiedzi do 400 znaków. Pod nią linia „Cała odpowiedź ›”: klik
+  do powiedzenia (`Spoken`, do 900 znaków; głos czyta całość), a bez nich początek odpowiedzi do 400 znaków. Pod nią linia „Cała odpowiedź ›”: klik
   otwiera zwój na początku tej odpowiedzi (bez fokusu). Po 30 s zostaje mały pasek ze złotą kropką.
 - **Przypomnienie** (`Reminder`): program sam sprawdza plany i progi co kilka sekund, także między pytaniami. Całe zdanie
   stoi nad paskiem przez 60 s (także przy otwartej rozmowie i Ustawieniach), do „Schowaj przypomnienie” albo do następnego

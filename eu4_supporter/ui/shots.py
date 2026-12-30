@@ -15,7 +15,7 @@ from pathlib import Path
 
 DEFAULT_OUT = Path(tempfile.gettempdir()) / "eu4-supporter-ui-shots"
 GAME = (0, 0, 1920, 1080)
-CROP = (1160, 260, 460, 780)   # x, y, w, h — prawy dolny pas nad minimapą
+CROP = (940, 60, 680, 960)   # x, y, w, h — pas nad minimapą, także przy najszerszym oknie
 
 
 class MemoryKeyring:

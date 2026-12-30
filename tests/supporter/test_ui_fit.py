@@ -1,0 +1,264 @@
+"""Okno rozmowy samo dopasowuje się do gotowej odpowiedzi (decyzja właściciela 2026-12-30)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from PySide6.QtCore import QPoint
+
+from tests.supporter.overlay import answered, make, qapp, settle, started  # noqa: F401 - qapp i make to fixtury
+
+from eu4_supporter.contracts import (  # noqa: E402
+    AnswerDelta, ConversationReset, ProposalShown, Spoken, TurnFailed, TurnFinished, TurnStarted,
+)
+from eu4_supporter.ui import geometry, texts  # noqa: E402
+from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
+from eu4_supporter.ui.settings import UiSettings  # noqa: E402
+
+START = geometry.SIZES[geometry.START]
+
+
+def words(paragraphs: int) -> str:
+    return "Nadaj przywilej.\n\n" + "\n\n".join(
+        f"{i}. **Krok {i}:** " + "zrób to, bo inaczej stracisz co miesiąc trochę podatków. " * 3 for i in range(1, paragraphs + 1))
+
+
+def seen(w) -> bool:
+    """Całą ostatnią kartę widać bez przewijania."""
+    page, card = w.scroll.conversation, w.scroll.cards[-1]
+    top = card.mapTo(page.viewport(), QPoint(0, 0)).y()
+    return 0 <= top and top + card.height() <= page.viewport().height()
+
+
+@pytest.mark.parametrize("paragraphs, width", [(1, 340), (4, 340), (7, 500)])
+def test_the_whole_answer_is_seen_and_the_window_widens_only_when_height_is_not_enough(make, paragraphs, width):
+    w = make()
+    answered(w, 1, "Pierwsze", answer=words(9))   # wcześniejsza długa odpowiedź nie powiększa okna następnej
+    answered(w, 2, "Drugie", answer=words(paragraphs))
+    w.open_scroll(CONVERSATION)
+    assert w.scroll.width() == width   # od razu, bez skoku po otwarciu
+    settle(w, 20)
+    assert w.scroll.width() == width == w.ribbon.width() and seen(w)
+    room = w._layout_of(geometry.START, all_room=True).scroll_max
+    if width > geometry.WIDTH:
+        assert w.scroll.answer_height(w.scroll.cards[-1], geometry.WIDTH) > room
+
+
+def test_an_answer_longer_than_the_screen_takes_all_the_room_and_scrolls(make):
+    w = make()
+    answered(w, 1, "Co teraz?", answer=words(30))
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    assert (w.scroll.width(), w.scroll.height()) == (geometry.SIZES[-1][0], w.layout.scroll_max)
+    assert w.scroll.conversation.verticalScrollBar().maximum() > 0
+
+
+def test_window_stands_still_while_the_answer_is_written_and_steps_back_for_the_next_question(make):
+    w = make()
+    started(w, 1, "Co teraz?")
+    w.open_scroll(CONVERSATION)
+    text, sizes = words(7), set()
+    for at in range(0, len(text), 150):
+        w.handle_event(AnswerDelta(1, text[at:at + 150]))
+        w.scroll.cards[-1]._render_answer()
+        settle(w)
+        sizes.add((w.scroll.width(), w.scroll.height() > START[1]))
+    assert sizes == {(START[0], False)}
+    w.handle_event(TurnFinished(1, text))
+    settle(w, 20)
+    assert w.scroll.width() > START[0] and seen(w)
+    started(w, 2, "A potem?")
+    settle(w, 20)
+    assert w.scroll.width() == START[0] and w.scroll.height() <= START[1]
+
+
+def test_minus_always_makes_the_fitted_window_smaller_and_plus_brings_it_back(make):
+    for paragraphs in (1, 4, 7, 30):
+        w = make()
+        answered(w, 1, "Co teraz?", answer=words(paragraphs))
+        w.open_scroll(CONVERSATION)
+        settle(w, 20)
+        fitted = w.scroll.width(), w.scroll.height()
+        w.scroll.smaller.click()
+        settle(w, 20)
+        assert w.scroll.height() < fitted[1] and w.scroll.width() <= fitted[0]
+        while w.scroll.bigger.isEnabled():
+            w.scroll.bigger.click()
+        settle(w, 20)
+        assert (w.scroll.width(), w.scroll.height()) == fitted
+
+
+def test_size_picked_before_this_version_is_kept_and_no_choice_means_fitted(tmp_path):
+    path = tmp_path / "ui.json"
+    assert UiSettings.load(path).size == geometry.FITTED
+    path.write_text(json.dumps({"size": 2}), encoding="utf-8")
+    settings = UiSettings.load(path)
+    assert settings.size == 2 and settings.save(path) and UiSettings.load(path).size == 2
+
+
+def test_consent_card_over_a_long_answer_is_whole_and_nothing_jumps(make):
+    w = make()
+    started(w, 1, "Ustaw kraj")
+    w.open_scroll(CONVERSATION)
+    w.handle_event(ProposalShown(1, tuple(f"Nadam przywilej numer {i}, który daje jeden punkt miesięcznie" for i in range(4))))
+    w.handle_event(TurnFinished(1, words(7)))
+    settle(w, 20)
+    row, sizes = w.ribbon.proposal, set()
+    for _ in range(6):
+        w._sync_ribbon()
+        settle(w)
+        sizes.add((w.scroll.geometry().getRect(), w.ribbon.geometry().getRect()))
+        assert row.isVisible() and row.height() == row.layout().totalHeightForWidth(w.ribbon.width())
+    assert len(sizes) == 1 and w.scroll.y() >= 0 and w.scroll.geometry().bottom() < w.ribbon.y()
+
+
+def top_line(w) -> str:
+    """Pierwsza linijka tekstu na górze widoku."""
+    view = w.scroll.conversation.viewport()
+    for card in w.scroll.cards:
+        at = card.body.mapFromGlobal(view.mapToGlobal(QPoint(40, 6)))
+        if 0 <= at.y() < card.body.height():
+            cursor = card.body.cursorForPosition(at)
+            return f"{card.turn_id}: {cursor.block().text()[:40]} +{cursor.positionInBlock() // 40}"
+    return ""
+
+
+def test_reading_an_earlier_answer_is_not_disturbed_when_the_new_one_is_ready(make):
+    w = make()
+    for turn in (1, 2, 3):
+        answered(w, turn, f"Pytanie {turn}", answer=words(8))
+    started(w, 4, "A teraz?")
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    bar = w.scroll.conversation.verticalScrollBar()
+    bar.setValue(w.scroll.cards[2].y() + 300)     # gracz wraca do odpowiedzi 3
+    settle(w, 20)
+    reading, window = top_line(w), w.scroll.geometry().getRect()
+    assert reading.startswith("3: ")
+    w.handle_event(TurnFinished(4, words(7)))
+    settle(w, 20)
+    assert top_line(w) == reading and w.scroll.geometry().getRect() == window
+    bar.setValue(w.scroll.cards[3].y() - 20)      # zjeżdża do nowej
+    settle(w, 20)
+    assert w.scroll.width() > START[0] and seen(w)
+    bar.setValue(w.scroll.cards[2].y())           # i znów w górę: okno zostaje
+    settle(w, 20)
+    assert w.scroll.width() > START[0]
+
+
+def test_going_up_and_back_down_while_waiting_still_fits_the_answer(make):
+    w = make()
+    answered(w, 1, "Pierwsze", answer=words(8))
+    started(w, 2, "Drugie")
+    w.open_scroll(CONVERSATION)
+    w.scroll.allow_quick(False)
+    settle(w, 20)
+    page = w.scroll.conversation
+    bar, card = page.verticalScrollBar(), w.scroll.cards[-1]
+    bar.setValue(0)
+    bar.setValue(bar.maximum())
+    assert card.mapTo(page.viewport(), QPoint(0, 0)).y() > page.viewport().height() // 2   # krótka karta na samym dole
+    w.handle_event(TurnFinished(2, words(7)))
+    settle(w, 20)
+    assert w.scroll.width() > START[0] and seen(w)
+
+
+def test_removed_card_does_not_leave_the_window_small(make):
+    w = make()
+    started(w, 1, "Co teraz?")
+    w.open_scroll(CONVERSATION)
+    w.submit("Do usunięcia")
+    w.scroll.cards[-1].meta_link.click()
+    w.handle_event(TurnFinished(1, words(7)))
+    settle(w, 20)
+    assert len(w.scroll.cards) == 1 and w.scroll.width() > START[0] and seen(w)
+
+
+def test_failed_consent_brings_the_reasons_back(make):
+    w = make()
+    answered(w, 1, "Ustaw kraj", answer=words(5), lines=("Nadam przywilej",))
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    before = w.scroll.geometry().getRect()
+    w.ribbon.proposal._enable(True)
+    w.ribbon.proposal.do.click()
+    w.handle_event(TurnStarted(2, "Zrób to"))
+    w.handle_event(TurnFailed(2, "Najpierw zatrzymaj grę."))
+    settle(w, 20)
+    assert w.proposal is not None and w.scroll.width() == before[2] and w.scroll.shown is w.scroll.cards[0]
+    assert w.scroll.height() > START[1] - w.ribbon.proposal.height()
+
+
+def test_answer_after_a_new_campaign_is_noticed_fits_too(make):
+    w = make()
+    answered(w, 1, "Stara kampania", answer=words(3))
+    w.open_scroll(CONVERSATION)
+    started(w, 2, "Co teraz?")
+    w.handle_event(ConversationReset("Wczytałeś inną kampanię, zaczynam nową rozmowę."))
+    w.handle_event(TurnFinished(2, words(7)))
+    settle(w, 20)
+    assert w.scroll.width() > START[0]
+
+
+def test_hint_and_a_longer_question_do_not_change_the_width(make):
+    for paragraphs in range(1, 9):
+        w = make()
+        answered(w, 1, "Co teraz?", answer=words(paragraphs))
+        w.open_scroll(CONVERSATION)
+        settle(w, 20)
+        width = w.scroll.width()
+        w.scroll.show_hint("Napisz pytanie")
+        w.scroll.field.setPlainText("raz\ndwa\ntrzy")
+        w._sync_ribbon()
+        settle(w, 20)
+        assert w.scroll.width() == width == w.ribbon.width(), paragraphs
+
+
+def test_consent_card_is_never_cut_and_the_bar_stays_put_when_the_size_changes(make):
+    w = make()
+    answered(w, 1, "Ustaw kraj", answer=words(3), lines=tuple(
+        f"Nadam przywilej numer {i}, który co miesiąc daje jeden punkt" for i in range(5)))
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    row, bottom = w.ribbon.proposal, w.ribbon.geometry().bottom()
+    for button in [w.scroll.smaller] * 5 + [w.scroll.bigger] * 5:
+        button.click()
+        settle(w, 20)
+        assert row.height() == row.layout().totalHeightForWidth(w.ribbon.width())
+        assert w.ribbon.geometry().bottom() == bottom
+
+
+def test_bar_is_narrow_again_when_the_conversation_closes(make):
+    w = make()
+    answered(w, 1, "Co teraz?", answer=words(30))
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    assert w.ribbon.width() > geometry.WIDTH
+    w.close_scroll()
+    settle(w, 20)
+    assert w.ribbon.width() == geometry.WIDTH
+
+
+def test_long_words_above_the_bar_leave_the_buttons_on_a_small_screen(make):
+    w = make()
+    w.game_client = (0, 0, 1280, 720)
+    said = "Najpierw zajmij ziemię stanów. " * 48
+    started(w)
+    w.handle_event(Spoken(1, said))
+    w.handle_event(TurnFinished(1, words(3)))
+    settle(w, 20)
+    assert w.scroll.cards[-1].said == said and w.ribbon.heard.label.text().endswith("…")
+    assert w.ribbon.geometry().bottom() < 720
+
+
+def test_last_plus_says_that_it_fits_the_window(make):
+    w = make()
+    w.open_scroll(CONVERSATION)
+    for _ in geometry.SIZES:
+        w.scroll.smaller.click()
+    assert w.scroll.bigger.toolTip() == texts.BIGGER
+    while w.ui_settings.size < geometry.FITTED - 1:
+        w.scroll.bigger.click()
+    assert w.scroll.bigger.toolTip() == w.scroll.bigger.accessibleName() == texts.FIT_WINDOW
