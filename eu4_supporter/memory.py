@@ -253,6 +253,8 @@ class CampaignMemory:
         if book is None:
             book = self._continued(status) or Book(uuid.uuid4().hex[:12])
             book.key = key
+        if date_key(status.date) < date_key(book.last_date):   # starszy zapis: wojna, która w nim trwa, nie jest nowa
+            book.plans.items = [replace(item, wars=None) for item in book.plans.items]
         before, went_back = self.book, date_key(status.date) < date_key(self._date)
         known = before is not None and bool(before.key and book.key)
         changed = before is not None and before.id != book.id and (

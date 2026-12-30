@@ -5,19 +5,21 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel
 
 from tests.supporter.overlay import (  # noqa: F401 - qapp i make to fixtury
     answered, line_text, make, qapp, settle, started,
 )
 
 from eu4_supporter.contracts import (  # noqa: E402
-    ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, Reminder, TurnFinished,
+    ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, Reminder, StatusChanged, TurnFinished,
 )
 from eu4_supporter.ui import texts  # noqa: E402
 from eu4_supporter.ui.main_window import HOTKEY_STOP  # noqa: E402
-from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
+from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS  # noqa: E402
 from eu4_supporter.ui.settings import UiSettings  # noqa: E402
 from eu4_supporter.ui.widgets import NoteRow  # noqa: E402
 
@@ -188,6 +190,12 @@ def test_plans_have_their_own_list_and_every_one_can_go(make):
     assert w.control.calls[-1] == ("remember", "plan-1")
 
 
+def in_talk(w) -> int:
+    lay = w.scroll.turns_lay
+    return sum("Granad" in found.text() for i in range(lay.count()) if (item := lay.itemAt(i).widget()) is not None
+               for found in item.findChildren(QLabel) if item not in w.scroll.cards)
+
+
 def test_a_reminder_is_shown_over_the_last_answer_and_said_aloud(make):
     w = make()
     answered(w)
@@ -197,6 +205,39 @@ def test_a_reminder_is_shown_over_the_last_answer_and_said_aloud(make):
     assert w.speaker.said[-1] == text
     w.line.current().on_click()
     assert w.line.current_slot() != "reminder"
+
+
+@pytest.mark.parametrize("page", [CONVERSATION, SETTINGS])
+def test_a_reminder_is_seen_also_with_the_window_open(make, page):
+    w = make()
+    answered(w)
+    w.open_scroll(page)
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    settle(w)
+    assert w.ribbon.heard.isVisible() and "Granad" in w.ribbon.heard.label.text() and in_talk(w) == 1
+
+
+def test_a_reminder_waits_in_the_talk_when_the_bar_is_folded_or_asks_for_consent(make):
+    w = make()
+    answered(w)
+    w.fold()
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    assert w.line.get("reminder") is None and in_talk(w) == 1 and w.ribbon.seal.unread
+    w = make()
+    answered(w, lines=("Edykt w Krakowie",))
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    assert w.line.get("reminder") is None and w.ribbon.proposal.isVisible() and in_talk(w) == 1
+
+
+def test_a_reminder_gives_way_to_the_next_question_and_shows_itself_while_spoken(make):
+    w = make()
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    w._show_speech()                                             # głośnik ruszył, a odpowiedzi jeszcze nie było
+    assert w.line.current_slot() == "speech" and "Granad" in w.ribbon.heard.label.text() and not w.ribbon.memory.isVisible()
+    w.handle_event(Reminder("Masz już 900 punktów."))
+    assert w.line.get("reminder").full == "Przypominam: Wojna z Granadą.\nMasz już 900 punktów."
+    w.submit("Co z tą Granadą?")
+    assert w.line.get("reminder") is None and w.line.get("speech") is None
 
 
 def test_a_reminder_never_talks_over_an_answer_or_the_player(make):
@@ -232,6 +273,29 @@ def test_a_taken_stop_key_is_said_before_it_is_needed_and_can_be_changed(make):
     w._sync_hotkeys()
     assert w.hotkeys.on[HOTKEY_STOP] == ("K", False) and w.current.stop_button.text() == "Zatrzymaj (Ctrl+Shift+K)"
     assert UiSettings.load().stop_key == "K"
+
+
+def test_trying_a_taken_letter_keeps_the_old_key_working(make):
+    from tests.supporter.test_voice import Hotkeys
+    w = make()
+    w.hotkeys = Hotkeys(taken=("Q",))
+    started(w, 1, "Co wybrać?")
+    w._sync_hotkeys()
+    w.open_settings("stop_key")
+    w.scroll.settings_view.stop_key.start()
+    press(w, Qt.Key.Key_Q)
+    assert w.hotkeys.on[HOTKEY_STOP] == ("X", False)
+
+
+def test_a_taken_key_is_said_when_the_game_connects_and_stays_in_settings(make):
+    from tests.supporter.test_voice import Hotkeys
+    w = make(StatusChanged("no_game", "Włącz EU4."))
+    w.hotkeys, w._stop_key_checked = Hotkeys(taken=("X",)), False
+    w._sync_hotkeys()
+    assert "zajęty" not in line_text(w)                          # bez gry i tak nie ma czego zatrzymywać
+    w.handle_event(StatusChanged("ready", "Gotowy."))
+    assert "Ctrl+Shift+X jest zajęty" in line_text(w)
+    assert w.scroll.settings_view.stop_key.name.text() == texts.STOP_KEY_DEAD.format(key="X")
 
 
 def test_escape_keeps_the_old_key(make):

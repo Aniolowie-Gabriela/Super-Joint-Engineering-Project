@@ -182,3 +182,57 @@ def test_a_low_score_with_a_note_becomes_a_proposal() -> None:
             {"turn": 2, "score": 5, "note": "super"}, {"turn": 3, "score": 1, "note": ""}, {"turn": 0, "score": None, "note": "ogólne"}]
     found = tomllib.loads(rules.proposals(rows))["zasada"]
     assert [(z["tresc"], z["zatwierdzona"]) for z in found] == [('Nie "trzy" naraz bo spada', False)]
+
+
+SLIDERS = "Army Maintenance {}%, Fort Maintenance 100%"
+
+
+def test_after_loading_a_threshold_from_a_window_is_dropped_or_marked_as_old() -> None:
+    game = Campaign()
+    game.read(wojny="brak", suwaki_budżetu=SLIDERS.format(100), ziemie_korony="19%")
+    game.shown()
+    game.read("1455.1.1", run="g2", wojny="wojna 1 (wynik +0%)")
+    shown = game.shown(full=True)
+    assert "Żołd" not in shown and shown.count("sprzed wczytania gry: sprawdź") == 1 and "Ziemia korony 19%" in shown
+    game.read("1455.2.1", run="g2", wojny="wojna 1 (wynik +0%)", ziemie_korony="18%")
+    assert "sprzed wczytania" not in game.shown(full=True)
+
+
+def test_the_games_own_alert_does_not_come_and_go_with_the_threshold() -> None:
+    game = Campaign()
+    game.read(ziemie_korony="25%", **reminders(LOW))
+    assert LOW in game.shown()
+    game.read("1445.2.1", ziemie_korony="19%", **reminders(LOW))
+    assert "Low Crownland" not in (shown := game.shown(full=True)) and "Ziemia korony 19%" in shown
+    game.read("1446.1.1", run="g2", **reminders(LOW))                 # po wczytaniu gry nikt jeszcze nie otworzył okna
+    assert "Low Crownland" not in game.shown(full=True)
+
+
+@pytest.mark.parametrize("values", [["16%", "21%", "26%"], ["16%", "26%"]])
+def test_a_threshold_that_is_over_is_said_also_after_a_slow_way_back(values: list[str]) -> None:
+    game = Campaign()
+    for month, value in enumerate(values, 1):
+        game.read(f"1445.{month}.1", ziemie_korony=value)
+        shown = game.shown()
+    assert "| zniknął |" in shown
+
+
+def test_the_players_choice_outlives_a_war_and_an_earlier_save() -> None:
+    game = Campaign()
+    game.read(wojny="brak", suwaki_budżetu=SLIDERS.format(100))
+    game.shown()
+    game.alerts.apply([AlertMark(1, "gracz tak chce", "Tak ma być, wiem o tym")], "Tak ma być, wiem o tym.")
+    game.read("1446.1.1", wojny="wojna 1 (wynik +0%)", suwaki_budżetu=SLIDERS.format(100))
+    assert "Żołd" not in game.shown(full=True)
+    game.read("1447.1.1", wojny="brak", suwaki_budżetu=SLIDERS.format(100))
+    assert "Żołd" not in game.shown() and "gracz tak chce" in game.shown(full=True)
+    game.read("1444.12.1", run="g2", wojny="brak", suwaki_budżetu=SLIDERS.format(100))
+    assert "Żołd" not in game.shown() and "gracz tak chce" in game.shown(full=True)
+
+
+def test_spending_points_does_not_make_the_technology_alert_come_back() -> None:
+    game = Campaign()
+    for month, points in enumerate(("510", "410", "505"), 1):
+        game.read(f"1445.{month}.1", technologia="ADM 4, DIP 3, MIL 3", punkty_ADM=points)
+        shown = game.shown()
+        assert "zniknął" not in shown and "wrócił" not in shown

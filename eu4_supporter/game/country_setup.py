@@ -86,6 +86,7 @@ CAP_OVERVIEW = 240
 EXPENSES_PL = {"interest": "odsetki od pożyczek", "fort maintenance": "utrzymanie fortów"}
 """Expenses the budget line names; each is a row of the economy view (measured 1.37.5, English UI)."""
 CAP_BRIEF = 70
+NO_MAP = "Nie odczytałem: przypomnienia gry i wojny (nie widać teraz mapy gry)."
 NEW_PRIVILEGES = 6         # tooltips of privileges not named yet per read: ~1.3 s of the player's mouse each, once per privilege
 NEW_ALERTS, NEW_ALERTS_BRIEF = 5, 2   # tooltips of new alert icons per read (up to 12 steps each, once per icon)
 CAP_SETUP = 200
@@ -621,6 +622,9 @@ class CountrySetup:
                 if isinstance(result, BaseException):
                     raise result
             top, alerts, diplomacy, wars = got
+            if not top and None not in (alerts, wars):   # the map is not up: no icons now does not mean no reminders
+                alerts = wars = None
+                missing.append(NO_MAP)
             await self.p._name_alerts(run, alerts or [], NEW_ALERTS_BRIEF)
             self._saw_country(top or {}, None, None, None)
             lines = [self._topbar_line(top or {}), *([self._wars_line(wars)] if wars is not None else []),
@@ -777,6 +781,9 @@ class CountrySetup:
                 if isinstance(result, BaseException):
                     raise result
             (_, top), (_, seen_alerts), (_, events), (_, diplomacy), (_, wars), (_, outliner) = first
+            if not top and None not in (seen_alerts, wars):
+                seen_alerts = wars = None
+                notes.append(NO_MAP)
             top, alerts, events = top or {}, seen_alerts or [], events or []
             await self.p._name_alerts(run, alerts, NEW_ALERTS)
             advisors: list[tuple[int, str]] | None = None
@@ -842,7 +849,8 @@ class CountrySetup:
                 lines.append("Lista po prawej: " + ("; ".join(outliner) or "pusta") + ".")
             lines.append("Wydarzenia: " + ("; ".join(self._event_line(e) for e in events) if events else "brak") + ".")
             lines.append("Ustawienia (są tu zawsze, także gdy nie mają teraz znaczenia):")
-            lines.append(self._alerts_line(alerts))
+            if seen_alerts is not None:
+                lines.append(self._alerts_line(alerts))
             if advisors is not None:
                 lines.append(self._advisors_line(advisors))
             lines.append(self._rivals_line(self._rivals_of(diplomacy, tag), alerts))
@@ -1113,6 +1121,9 @@ class CountrySetup:
         first line of an icon's tooltip (recordings of 2026-12-27), so each is hovered once and remembered."""
         estates, crown, actions = await self._read_estates(run)
         known, left = self.p.seen.granted, NEW_PRIVILEGES
+        now = {estate.name: estate.has for estate in estates}
+        for key in [key for key in known if key[1] != now.get(key[0], key[1])]:
+            del known[key]   # a privilege came or went: another one with the same icon may stand in its place
         for estate in estates:
             if not estate.has:
                 continue

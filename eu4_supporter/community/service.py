@@ -61,7 +61,7 @@ from eu4_supporter.community.verify import (
 )
 from eu4_supporter.community.verify_models import VerifyModelError
 from eu4_supporter.knowledge.general import FOLLOW_UP_ARROW, short_title
-from eu4_supporter.knowledge.store import STATUS_CORRECTED, KnowledgeBase, KnowledgeError, Note
+from eu4_supporter.knowledge.store import SHELF_ADVICE, STATUS_CORRECTED, KnowledgeBase, KnowledgeError, Note
 from eu4_supporter.knowledge.version import GAME_VERSION, canonical_version
 
 log = logging.getLogger("eu4_supporter.community.service")
@@ -158,6 +158,7 @@ class CommunityService:
         self._verify_tasks: set[asyncio.Task[Any]] = set()
         self._verifying: set[str] = set()
         self._verify_lock: asyncio.Lock | None = None
+        self.verify_usd = 0.0   # koszt sprawdzeń od startu, do podsumowań
 
     # ------------------------------------------------------------------ pamięć
 
@@ -580,7 +581,11 @@ class CommunityService:
         try:
             note = to_note(result, question, tag, topics=list(topics) if topics else detect_topics(question),
                            game_year=game_year)
-            saved = self.kb.save(**{**note, "title": self._own_title(note["title"], note["question"], about)})
+            old = next((n for n in self.kb.notes() if n.shelf == SHELF_ADVICE and n.asked_in == note["asked_in"]
+                        and normalize_question(n.question) == normalize_question(note["question"])
+                        and set(n.countries) == {t for t in note["tags"] if t.isupper()}), None)
+            # ta sama rada zapytana od nowa ma inny tytuł od badacza: zastępuje starą, a nie staje obok niej
+            saved = self.kb.save(**{**note, "title": old.title if old else self._own_title(note["title"], note["question"], about)})
         except (CommunityError, KnowledgeError, OSError) as exc:
             log.warning("Nie zapisałem rady graczy jako notatki: %s", exc)
             return None, False
@@ -630,10 +635,12 @@ class CommunityService:
                     log.info("Bez sprawdzania w plikach gry: %s", exc)
                     return None
                 except VerifyModelError as exc:
+                    self.verify_usd += exc.usage.usd
                     await asyncio.to_thread(self.usage.record_verification, exc.usage.calls, exc.usage.tokens,
                                             exc.usage.usd)
                     log.warning("Sprawdzanie notatki %s w plikach gry: %s", note_id, exc)
                     return None
+                self.verify_usd += report.usage.usd
                 await asyncio.to_thread(self.usage.record_verification, report.usage.calls, report.usage.tokens,
                                         report.usage.usd)
                 updated = await asyncio.to_thread(apply_report, self.kb, note, report, today=self._now().date())

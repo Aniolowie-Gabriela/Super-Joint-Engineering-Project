@@ -122,6 +122,7 @@ KEY_STORE_FAILED = "Nie mogę zapisać klucza w Windows. Uruchom Supportera pono
 # --- ustawienia
 READ_ALOUD = "Czytaj odpowiedzi na głos"
 STOP_KEY = "Zatrzymywanie: Ctrl+Shift+{key}"
+STOP_KEY_DEAD = "Zatrzymywanie: Ctrl+Shift+{key} nie działa, zajął go inny program"
 STOP_KEY_CHANGE = "Zmień"
 STOP_KEY_PRESS = "Naciśnij literę dla nowego skrótu Ctrl+Shift+…"
 STOP_KEY_BUSY = "Ctrl+Shift+{key} jest zajęty. Naciśnij inną literę."

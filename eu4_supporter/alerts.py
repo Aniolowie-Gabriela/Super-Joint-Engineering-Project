@@ -12,13 +12,14 @@ from dataclasses import dataclass, replace
 
 from eu4_supporter.agent.marks import AlertMark
 from eu4_supporter.campaign import date_key
-from eu4_supporter.rules import GAME, Checked
+from eu4_supporter.rules import GAME, Checked, rules
 
 NEW, WORSE, BACK, GONE = "nowy", "gorszy", "wrócił", "zniknął"
 TOLD, WANTED = "omówiony", "gracz tak chce"
 OPEN = "trwa, nieomówiony"
 MAX_KEPT = 80
 MAX_HOW = 240
+BEFORE_LOADING = " (sprzed wczytania gry: sprawdź, czy to aktualne)"
 
 HEAD = ("[Alerty tej kampanii. Stan nadał program. Obowiązuje tylko ta, najnowsza lista.")
 
@@ -39,6 +40,7 @@ class Watch:
     ended: str | None = None       # od kiedy go nie ma
     how: str = ""                  # co się zmieniło, gdy ostatnio znikał
     before: str = ""               # kiedy trwał poprzednio
+    asleep: bool = False           # teraz nieważny (żołd w pokoju, gdy trwa wojna), ale słowa gracza mają przetrwać
 
     @property
     def status(self) -> str:
@@ -72,13 +74,22 @@ class AlertLog:
             source = item.key.partition(":")[0]
             sign = signs.pop(item.key, None)
             if sign is None:
+                if item.asleep:
+                    kept.append(item)
+                    continue
                 if source in checked.dropped and item.ended is None:
+                    if item.wanted:
+                        kept.append(replace(item, asleep=True))
                     continue
                 if source in checked.known and item.ended is None:
                     told = item.told or bool(item.wanted) or item.event != NEW   # o czym model nie wiedział, tego nie rozlicza
                     item = replace(item, ended=date or "?", event=GONE if told else "", how=changes[:MAX_HOW])
+                elif source != GAME and item.ended is None and item.run != run and not item.text.endswith(BEFORE_LOADING):
+                    item = replace(item, text=item.text + BEFORE_LOADING)   # okna z tą wartością nikt jeszcze nie otworzył
                 kept.append(item)
                 continue
+            if item.asleep:
+                item = replace(item, asleep=False)
             if item.ended is not None:
                 if not sign.over:
                     kept.append(item)
@@ -112,11 +123,16 @@ class AlertLog:
                 if item.ended and date_key(item.ended) > now:
                     item = replace(item, ended=None, event="", how="")
                 found.append(item)
+            elif item.wanted:   # jak ustalenia: gracz dalej tego chce
+                found.append(replace(item, since=date, ended=None, event="", how="", asleep=True))
         self.items = found
 
     def for_model(self, *, full: bool) -> tuple[str, list[int]]:
         """Lista do pytania i numery alertów, które model na niej zobaczy. ``full``: pytanie o całość, nowa rozmowa."""
-        current = [item for item in self.items if item.over and (item.ended is None or item.event == GONE)]
+        opened = {item.key.partition(":")[0] for item in self.items if item.ended is None and not item.asleep}
+        covered = {f"{GAME}:{title}" for rule in rules() if rule.id in opened for title in rule.replaces}   # próg mówi to samo dokładniej
+        current = [item for item in self.items if (item.event == GONE if item.ended else item.over)
+                   and not item.asleep and item.key not in covered]
         shown = [item for item in current if full or not item.quiet]
         shown.sort(key=lambda item: (item.key.startswith(f"{GAME}:"), item.quiet, not item.event, item.nr))
         hidden = len(current) - len(shown)

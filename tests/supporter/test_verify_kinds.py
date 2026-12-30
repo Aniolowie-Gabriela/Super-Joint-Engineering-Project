@@ -13,7 +13,7 @@ from eu4_supporter.community.verify import GameFileSnippets, NoteVerifier
 from eu4_supporter.contracts import TurnFinished, TurnStarted
 from eu4_supporter.game.files import GameFiles
 from eu4_supporter.knowledge import KnowledgeTools
-from eu4_supporter.knowledge.store import SHELF_FACTS, STATUS_ADVICE, STATUS_VERIFIED
+from eu4_supporter.knowledge.store import SHELF_FACTS, STATUS_ADVICE, STATUS_UNCHECKED, STATUS_VERIFIED
 from eu4_supporter.talk_log import TalkLog
 from tests.supporter.test_verify import (
     CLAIMS, CONTRADICTING, QUESTION, TODAY, FakeModel, claim, game_dir, grounded, make_kb, make_service, make_verifier,
@@ -132,3 +132,27 @@ def test_facts_shelf_is_unchanged_by_advice(tmp_path, game_dir) -> None:
     kb = make_kb(tmp_path)
     save_advice(kb, "- Poproś Orlean o małżeństwo.")
     assert not [n for n in kb.notes() if n.shelf == SHELF_FACTS]
+
+
+async def test_advice_in_the_same_line_as_the_state_stays(tmp_path, game_dir) -> None:
+    kb = make_kb(tmp_path)
+    note_id = save_advice(kb, "- Nie atakuj Granady pierwszego dnia, bo macie rozejm: najpierw ustaw flotę w cieśninie.")
+    model = FakeModel([claim(1, "Nie atakuj Granady pierwszego dnia", "Nie atakuj Granady od razu.", "porada", []),
+                       claim(2, "macie rozejm", "Trwa rozejm z Granadą.", "stan", []),
+                       claim(3, "najpierw ustaw flotę w cieśninie", "Najpierw flota w cieśninie.", "porada", [])])
+    note = await make_service(tmp_path, kb, make_verifier(model, game_dir)).verify_note(note_id)
+    assert note.body == "- Nie atakuj Granady pierwszego dnia: najpierw ustaw flotę w cieśninie."
+
+
+async def test_the_cost_of_checking_is_counted_and_old_checks_are_done_again(tmp_path, game_dir) -> None:
+    from eu4_supporter.community.__main__ import notes_to_verify
+    kb = make_kb(tmp_path)
+    service = make_service(tmp_path, kb, make_verifier(FakeModel([MARRIAGE, {**CLAIMS[1], "id": 3}], []), game_dir))
+    note_id = save_advice(kb, "- Poproś Orlean o małżeństwo.\n- Decyzja wymaga stabilności co najmniej 1.")
+    assert notes_to_verify(service, None) == [note_id]
+    note = await service.verify_note(note_id)
+    assert service.verify_usd == pytest.approx(note.verification["usd"], abs=1e-5) and service.verify_usd > 0
+    assert notes_to_verify(service, None) == []
+    kb.apply_verification(note_id, expected_body=note.body, status=STATUS_UNCHECKED,
+                          verification={"claims": [{"claim": "x", "verdict": "nie do sprawdzenia"}]})
+    assert notes_to_verify(service, None) == [note_id]

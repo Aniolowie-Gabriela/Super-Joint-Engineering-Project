@@ -255,6 +255,9 @@ _NOTE_START = re.compile(r"^[ \t]*Notatka[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re
 _NOTE_COUNTRY = re.compile(r"^[ \t]*Dotyczy[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 
 
+_EVERYONE = re.compile(r"ka[żz]d|wszys|all\b|every|any\b", re.IGNORECASE)
+
+
 def split_note(text: str) -> tuple[str, ResearchNote | None]:
     """Odcina od odpowiedzi część „Notatka: …” (``prompt.NOTE_RULES``). Bez niej zostaje sama odpowiedź."""
     start = _NOTE_START.search(text)
@@ -264,7 +267,9 @@ def split_note(text: str) -> tuple[str, ResearchNote | None]:
     country = None
     if found := _NOTE_COUNTRY.search(body):
         value = found[1].strip(" .\"")
-        country = value if re.fullmatch(r"[A-Z][A-Z0-9]{2}", value) else ""
+        tags = set(re.findall(r"\b[A-Z][A-Z0-9]{2}\b", value))   # „CAS (Kastylia)”
+        # dla wszystkich tylko wtedy, gdy badacz tak napisał; niejasne zostaje przy kraju gracza
+        country = "" if _EVERYONE.match(value) else tags.pop() if len(tags) == 1 else None
         body = body[:found.start()] + body[found.end():]
     body = body.strip()
     return text[:start.start()].strip() or body, ResearchNote(start[1].strip(), country, body)

@@ -294,7 +294,8 @@ class Agent:
             self.memory.publish()
         for text in said:
             tester.record("reminder", text=text, date=status.date)
-            self.sink(Reminder(text))
+        if said:
+            self.sink(Reminder(" ".join(said)))
 
     async def _plan(self, turn_id: int, args: dict[str, Any], book: Book | None) -> ToolOutcome:
         tag, truces = str(args.get("country") or "").upper(), {}
@@ -448,14 +449,14 @@ class Agent:
 
             remember(history, asked, last_text or answer or "(bez odpowiedzi)")   # pustego tekstu API nie przyjmie
             del before[:told]
-            if plans_shown and self._book is shown:
+            if finished and plans_shown and self._book is shown:
                 shown.plans.seen(plans_shown)
                 self.memory.publish()
             if self.memory is not None:
                 for line in self.memory.apply(turn_id, question, marks, book):
                     self._note(turn_id, f"PAMIĘĆ: {line}")
             if self.history is history and (self.memory is None or self.memory.switches == self._switches):
-                self._keep_advice(turn_id, last_text, question, status, shown, alerts_shown)
+                self._keep_advice(turn_id, last_text, question, status, shown, alerts_shown if finished else ())
                 self._all_alerts = False
             if draft:
                 calls = tuple(draft.values())
@@ -827,8 +828,17 @@ def api_tool(spec: ToolSpec) -> dict[str, Any]:
 
 
 def without_reminders(text: str) -> str:
-    """Przypomnienia gry idą osobno, ze stanem (``AlertLog``). Druga, goła lista zachęcałaby do odhaczania."""
-    return "\n".join(line for line in text.split("\n") if not line.startswith("Przypomnienia gry ("))
+    """Przypomnienia gry idą osobno, ze stanem (``AlertLog``). Druga, goła lista zachęcałaby do odhaczania. Zostaje
+    tylko to, że lista jest niepełna."""
+    lines = []
+    for line in text.split("\n"):
+        if line.startswith("Przypomnienia gry ("):
+            _, unnamed, rest = line.partition(" Nazw ")
+            if not unnamed:
+                continue
+            line = f"Przypomnienia gry:{unnamed}{rest}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def asked_text(date: str | None, question: str, notes: Sequence[str] = ()) -> str:

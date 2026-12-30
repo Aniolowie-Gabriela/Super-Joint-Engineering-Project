@@ -17,6 +17,10 @@ from eu4_supporter.config import data_dir, replace_file
 FILE = "alerty.json"
 SIGNED = re.compile(r"right-click to (?:dismiss|disable)", re.IGNORECASE)
 MAX_TRIES = 2
+VARIABLE = ((re.compile(r"^.+ is ending in … months"), "The current age is ending in … months"),
+            (re.compile(r"^.+ Can Be Selected"), "Church aspect Can Be Selected"))
+"""Titles the game fills in (localisation ``$AGENAME$``, ``$ASPECT_LONG$``): kept without the filling, or the name learned
+in the first age would come back in every later one."""
 
 log = logging.getLogger("eu4_supporter.game.alerts")
 
@@ -40,7 +44,7 @@ class AlertNames:
         log.warning("alert icon %s: no tooltip (try %d)", icon, self._tries[icon])
 
     def learn(self, icon: str, title: str, tooltip: str) -> None:
-        title = re.sub(r"\d+", "…", title).strip()   # „ending in 5 months” is not the name
+        title = _general(title)
         if not title or self._load().get(icon) == title:
             return
         self._session[icon] = title
@@ -63,5 +67,12 @@ class AlertNames:
                 saved = json.loads((data_dir() / FILE).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 saved = {}
-            self._kept = {str(k): v for k, v in saved.items() if isinstance(v, str) and v} if isinstance(saved, dict) else {}
+            self._kept = {str(k): _general(v) for k, v in saved.items() if isinstance(v, str) and v} if isinstance(saved, dict) else {}
         return self._kept
+
+
+def _general(title: str) -> str:
+    title = re.sub(r"\d+", "…", title).strip()   # „ending in 5 months” is not the name
+    for filled, name in VARIABLE:
+        title = filled.sub(name, title)
+    return title

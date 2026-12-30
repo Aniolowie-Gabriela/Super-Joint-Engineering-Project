@@ -225,6 +225,7 @@ class MainWindow(QObject):
         self.hotkey_ask_taken = False
         self.hotkey_stop_taken = False
         self._stop_key_checked = False
+        self.saying = "answer"                    # co Supporter mówi: "answer" albo "reminder"
         self.hotkey_voice_taken = False
         self.voice = voice                # None: bez pytań głosem (testy)
         self.speaker = speaker
@@ -693,6 +694,7 @@ class MainWindow(QObject):
         if e.code != "no_input":
             self.no_input_timer.stop()
         self._sync_status_views()
+        self._sync_hotkeys()   # po „Połączyłem się”, żeby nie zakryło ono wieści o zajętym skrócie
 
     def _sync_status_views(self) -> None:
         code = self.status_code
@@ -821,6 +823,7 @@ class MainWindow(QObject):
         self.turn_failed = False
         self.line.clear("error")
         self.line.clear("answer")
+        self.line.clear("reminder")   # gracz już je widział, a teraz czeka na odpowiedź
         if self.status_code == "no_input" and not self.no_input_card_done:
             self.no_input_card_done = True
             self._sync_status_views()
@@ -1147,13 +1150,15 @@ class MainWindow(QObject):
         ribbon, width, msg = self.ribbon, self._compute_layout().width, self.line.current()
         consent_wanted = self._consent_wanted()
         text = link = tip = memory = undo = ""
-        if consent_wanted or self.folded or self.scroll_open:
-            pass   # w rozmowie i tak to wszystko widać
+        slot = self.line.current_slot()
+        reminds = slot == "reminder" or slot == "speech" and self.saying == "reminder"
+        if consent_wanted or self.folded or self.scroll_open and not reminds:
+            pass   # w rozmowie i tak to wszystko widać, tylko przypomnienie przychodzi samo
         elif self._heard_wanted():
             text, link, tip = texts.HEARD.format(text=self.heard_text), texts.FIX_HEARD, texts.FIX_HEARD_TIP
         elif msg is not None and msg.full and not self.line_collapsed:
             text = msg.full
-            if self.line.current_slot() in ("answer", "speech"):
+            if self.answer_card is not None and (slot == "answer" or slot == "speech" and self.saying == "answer"):
                 memory, can_undo = self.answer_card.memory
                 undo = texts.UNDO if can_undo else ""
         ribbon.proposal.show_proposal(self.proposal if consent_wanted else None, width)
@@ -1779,12 +1784,13 @@ class MainWindow(QObject):
         if not self.hotkeys.available:
             return
         active = self.foreground_ok and not self.user_hidden
-        if active and not self._stop_key_checked:   # działa tylko w czasie pracy, a wtedy na wybieranie skrótu jest za późno
+        if active and self.status_code == "ready" and not self._stop_key_checked:   # działa tylko w czasie pracy, a wtedy na wybieranie skrótu jest za późno
             self._stop_key_checked = True
             self.hotkey_stop_taken = not self._stop_key_free(self.ui_settings.stop_key)
             if self.hotkey_stop_taken:
                 self.line.set("confirm", LineMessage(texts.STOP_KEY_TAKEN.format(key=self.ui_settings.stop_key), suffix=" ›",
-                                                     on_click=lambda: self.open_settings("stop_key")), timeout_ms=4 * CONFIRM_MS)
+                                                     on_click=lambda: self.open_settings("stop_key"), pinned=True),
+                              timeout_ms=4 * CONFIRM_MS)
             self._show_stop_key()
         if active:
             if not self.hotkeys.is_registered(HOTKEY_ASK) and not self.hotkey_ask_taken:
@@ -1821,6 +1827,7 @@ class MainWindow(QObject):
 
     def _show_stop_key(self) -> None:
         self.ribbon.line.stop.setToolTip(texts.STOP_TIP.format(key=self._stop_hint()) if self._stop_hint() else "")
+        self.scroll.settings_view.stop_key.set_key(self.ui_settings.stop_key, taken=self.hotkey_stop_taken)
         if self.current is not None:
             self.current.set_stop_hint(self._stop_hint())
 
@@ -1828,12 +1835,13 @@ class MainWindow(QObject):
         row = self.scroll.settings_view.stop_key
         if not valid_stop_key(key) or self.hotkeys.available and not self._stop_key_free(key):
             row.busy(key)
+            self._sync_hotkeys()   # próba zdjęła dotychczasowy skrót, a Supporter może właśnie pracować
             return
         self.hotkey_stop_taken = False
         self.ui_settings.stop_key = key
-        row.set_key(key, saved=True)
         self._save_ui_settings()
         self._show_stop_key()
+        row.set_key(key, saved=True)
         self._sync_hotkeys()
 
     def _on_hotkey(self, hotkey_id: int) -> None:
@@ -2017,22 +2025,37 @@ class MainWindow(QObject):
             return
         card.said = e.text
         if self._reads_aloud() and not self.stopping and not self.voice_state and card is self.current:
+            self.saying = "answer"
             self.speaker.say(e.text)
 
     def _on_reminder(self, e: Reminder) -> None:
-        """Program sam przypomina: linia zostaje na dłużej, bo gracz właśnie patrzy na mapę, a nie na nas."""
+        """Program sam przypomina, i to raz, więc zdanie zostaje też w rozmowie. Nad paskiem stoi dłużej niż odpowiedź, bo
+        gracz właśnie patrzy na mapę, a nie na nas."""
         text = texts.with_dates(e.text_pl)
-        self.line.set("reminder", LineMessage(texts.HIDE_REMINDER, on_click=lambda: self.line.clear("reminder"), flash=True, full=text),
-                      timeout_ms=REMINDER_MS)
+        self.scroll.add_separator(text, follow=False)
+        if self.folded or self.proposal is not None:   # zwinięty pasek i pytanie o zgodę zostają, jak są
+            self.ribbon.seal.set_unread(True)
+        else:
+            if self.line_collapsed:
+                self.line.clear("answer")   # przeczytana odpowiedź nie wraca razem z przypomnieniem
+            before = self.line.get("reminder")
+            self.line.set("reminder", LineMessage(texts.HIDE_REMINDER, on_click=self._hide_reminder, flash=True, pinned=True,
+                                                  full=f"{before.full}\n{text}" if before else text), timeout_ms=REMINDER_MS)
         if self._reads_aloud() and not self.voice_state and not self.busy and not self.speaking:
+            self.saying = "reminder"
             self.speaker.say(text)
+
+    def _hide_reminder(self) -> None:
+        self.line.clear("reminder")
+        if self.saying == "reminder":
+            self.hush()
 
     def _reads_aloud(self) -> bool:
         return self.speaker is not None and self.voice_ready and self.ui_settings.read_aloud
 
     def _show_speech(self) -> None:
         """Linia w czasie mówienia: to samo co przy odpowiedzi, ale z „Ucisz”."""
-        answer = self.line.get("answer") or LineMessage(
+        answer = self.line.get(self.saying) or LineMessage(
             texts.SPEAKING, on_click=lambda: self.open_scroll(CONVERSATION))
         self.line.set("speech", LineMessage(answer.text, link=texts.HUSH, on_link=self.hush, pinned=True,
                                             on_click=answer.on_click, full=answer.full))
@@ -2041,6 +2064,7 @@ class MainWindow(QObject):
     def hush(self) -> None:
         if self.speaker is not None:
             self.speaker.stop()
+        self.saying = "answer"
         if self.line.get("speech") is not None:
             self.line.clear("speech")
             self._sync_hotkeys()

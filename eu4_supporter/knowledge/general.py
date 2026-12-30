@@ -33,20 +33,30 @@ def _plain(number: str) -> str:
     return digits.rstrip("0").rstrip(".") if "." in digits else digits
 
 
+_IF = re.compile(r"\b(?:gdy|gdyby|jeśli|jeżeli|kiedy|dopóki)\b[^.:;]*$", re.IGNORECASE)
+_REGION = re.compile(r"edykt|prowincj", re.IGNORECASE)
+
+
+def _about_now(line: str) -> bool:
+    """Czy linijka mówi, co ten gracz ma teraz. „Gdy masz już trzech sojuszników” to warunek, więc zasada, a „w tym
+    stanie” przy edykcie to miejsce na mapie."""
+    return any(not _IF.search(line[:found.start()]) and not (found[0].casefold() == "w tym stanie" and _REGION.search(line))
+               for found in _NOW.finditer(line))
+
+
 def _telling(found: re.Match[str]) -> bool:
-    """Czy ta liczba może wskazywać jedną kampanię. „30%” i „5 lat” stoją i w stanie gry, i w każdej zasadzie."""
+    """Czy ta liczba może wskazywać jedną kampanię. „30%”, „100%” i „0,1” stoją i w stanie gry, i w każdej zasadzie,
+    więc liczą się dopiero trzy cyfry znaczące (przy kwocie dwie)."""
     value = _plain(found[0])
-    if "." in value:
-        return True
-    if re.fullmatch(r"1[4-8]\d\d", value):
+    if re.fullmatch(r"1[4-8]\d\d|999", value):
         return False
-    return len(value) >= 3 or bool(found["money"]) and len(value) >= 2
+    return len(value.replace(".", "").strip("0")) >= (2 if found["money"] else 3)
 
 
 def from_one_campaign(line: str, state: str = "") -> bool:
     """Czy linijka mówi o jednej kampanii: o dacie, dokładnej kwocie, liczbie ze stanu gry (``state``)
     albo o tym, co ten gracz już ma."""
-    if _DATE.search(_START.sub("", line)) or _ODD_MONEY.search(line) or _NOW.search(line):
+    if _DATE.search(_START.sub("", line)) or _ODD_MONEY.search(line) or _about_now(line):
         return True
     seen = _numbers(state) if state else set()
     return any(_plain(found[0]) in seen and _telling(found) for found in _NUMBER.finditer(line))

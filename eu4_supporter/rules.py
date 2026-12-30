@@ -134,34 +134,30 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
     known, dropped = set(), set()
     wars = now.get(WARS)
     reminders = {english(name): name for name in _names(now[REMINDERS].value)} if REMINDERS in now else {}
-    replaced: set[str] = set()
     for rule in rules():
-        seen = now.get(rule.field)
-        if rule.when and wars is None or seen is None:
+        if rule.when and wars is None:
             continue
         war = wars is not None and wars.value != NOTHING
         if not rule.applies(war=war, war_near=war_near, reminders=reminders):
             dropped.add(rule.id)
             continue
+        if (seen := now.get(rule.field)) is None:
+            continue
         values = measure(rule, seen.value, date)
-        if rule.points:
-            values = {kind: v for kind, v in values.items()
-                      if (have := now.get(f"punkty {kind}")) and (number(have.value) or 0) >= rule.points}
         if seen.nr:
             known.add(rule.id)
         old = "" if rule.field in fresh else f" (wartość z odczytu nr {seen.nr}, {seen.date or 'data nieznana'}: sprawdź ją)"
         for subject, value in values.items():
             if rule.normal(value) and not rule.over(value):
                 continue
+            points = now.get(f"punkty {subject}") if rule.points else None
+            over = rule.over(value) and (not rule.points or points is not None and (number(points.value) or 0) >= rule.points)
             said = rule.text.format(wartosc=_plain(value), co=subject)
             signs.append(Sign(rule.id, subject, f"{said}{old}. Skutek: {rule.effect}. Co zrobić: {rule.action}",
-                              rule.level(value), rule.worse_by, rule.over(value)))
-            if rule.over(value):
-                replaced.update(rule.replaces)
+                              rule.level(value), rule.worse_by, over))
     if REMINDERS in fresh:
         known.add(GAME)
-        signs += [Sign(GAME, title, name) for title, name in reminders.items()
-                  if title not in replaced and not only_possible(title)]
+        signs += [Sign(GAME, title, name) for title, name in reminders.items() if not only_possible(title)]
     return Checked(signs, frozenset(known), frozenset(dropped))
 
 

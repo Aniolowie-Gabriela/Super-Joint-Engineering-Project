@@ -740,6 +740,23 @@ async def test_the_state_for_every_question_opens_no_window(fake: SetupTongs) ->
     assert set(out.values) <= set(FIELDS) and "ziemie korony" not in out.values
 
 
+async def test_a_screen_without_the_map_does_not_say_that_nothing_is_wrong(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.alerts()
+    fake.close("topbar")
+    for out in (await run_procs(fake)._setup().brief(), await run_procs(fake)._setup().overview()):
+        assert "przypomnienia gry" not in out.values and "wojny" not in out.values
+        assert "Nie odczytałem: przypomnienia gry i wojny" in text(out) and "Przypomnienia gry: brak" not in text(out)
+
+
+async def test_a_privilege_that_came_and_went_is_read_again(fake: SetupTongs) -> None:
+    game, procs = Game(fake), run_procs(fake)
+    for count, granted in ((1, ["Strong Duchies"]), (0, []), (1, ["Right of Counsel"])):
+        game.estates[1] |= {"privileges": count, "granted": granted}
+        out = await procs._setup().overview()
+    assert "Right of Counsel" in out.values["przywileje"] and "Strong Duchies" not in out.values["przywileje"]
+
+
 async def test_the_look_between_questions_only_reads(fake: SetupTongs) -> None:
     game = Game(fake)
     game.alert_frames = [43, 77]                              # 77: an icon without a name, never hovered here

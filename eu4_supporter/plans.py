@@ -21,7 +21,10 @@ from eu4_supporter.state import NOTHING, number
 
 PLAN_TOOL = "campaign_plan"
 DATE, VALUE, ALERT, ALERT_GONE, TRUCE = CONDITIONS = ("data", "wartość", "alert się pojawi", "alert zniknie", "koniec rozejmu")
+ENDINGS = (ALERT_GONE, TRUCE)
 WAR, PEACE = "wybuch wojny", "koniec wojny"
+YEARS = {DATE: 2, TRUCE: 16}
+"""Po tylu latach plan bez podanego końca wygasa, inaczej po 10. Rozejm po pokoju za 100% trwa 15 lat."""
 MAX_ACTIVE = 10
 MAX_KEPT = 60
 MIN_GOAL, MAX_GOAL, MAX_WHY = 8, 120, 240
@@ -120,7 +123,7 @@ class PlanLog:
             return "Bez adresów, nawiasów i znaczników."
         others = [item for item in self.items if item.active and item is not old]
         if same := next((item for item in others if _same_goal(item.goal, goal)), None):
-            return f"Plan nr {same.nr} ma już ten cel („{same.goal}”). Zmień go: podaj nr {same.nr}."
+            return f"Plan nr {same.nr} ma już ten cel („{same.goal}”). Zmień go: podaj nr {same.nr}. Jeśli to inny cel, nazwij go wyraźnie inaczej."
         if len(others) >= MAX_ACTIVE:
             return f"Jest już {MAX_ACTIVE} czynnych planów. Zmień albo usuń któryś z nich."
         found = self._condition(args, now, date, set(known_alerts))
@@ -134,7 +137,7 @@ class PlanLog:
             return "until to data w grze późniejsza niż dziś i niż warunek, np. „1450.1”."
         if until is None:
             start = date_key(found["what"] if found["kind"] == DATE else date)
-            until = f"{start[0] + (2 if found['kind'] == DATE else 10)}.{start[1]}.1" if len(start) == 3 else ""
+            until = f"{start[0] + YEARS.get(found['kind'], 10)}.{start[1]}.1" if len(start) == 3 else ""
         war = bool(args.get("war"))
         event = str(args.get("until_event") or "") or (WAR if war else "")
         new = Plan(old.nr if old else self.next_nr, goal, why, **found, war=war, aloud=aloud, loss=loss, until=until,
@@ -210,17 +213,28 @@ class PlanLog:
 
     def _checked(self, item: Plan, values: Mapping[str, str], wars: int | None, date: str | None, run: str | None) -> Plan:
         if item.until_event and wars is not None:
-            if item.wars is not None and (wars > item.wars if item.until_event == WAR else wars < item.wars):
+            # plan przygotowania wojny kończy dopiero ta, która wybuchnie po jego terminie, a nie każda cudza po drodze
+            if item.wars is not None and (wars > item.wars and (bool(item.fired) or not item.war) if item.until_event == WAR else wars < item.wars):
                 return replace(item, ended=date or "?")
             if item.wars is None or wars != item.wars:   # wojna, na którą nie czekamy, przesuwa punkt odniesienia
                 item = replace(item, wars=wars)
         if item.until and date and date_key(date) >= date_key(item.until):
             return replace(item, ended=date)
+        if item.made is None and item.kind in ENDINGS and self._lasts(item, values):
+            item = replace(item, made=date)
         if item.fired or not self._met(item, values, date):
             return item
         return replace(item, fired=date or "?", run=run)
 
+    @staticmethod
+    def _lasts(item: Plan, values: Mapping[str, str]) -> bool:
+        """Czy trwa to, na czego koniec plan czeka."""
+        return values.get(truce_key(item.what)) == "tak" if item.kind == TRUCE else \
+            item.what.casefold() in {rules.english(name).casefold() for name in _names(values.get(rules.REMINDERS, NOTHING))}
+
     def _met(self, item: Plan, values: Mapping[str, str], date: str | None) -> bool:
+        if item.kind in ENDINGS and item.made is None:
+            return False
         if item.kind == DATE:
             return bool(date) and date_key(date) >= date_key(item.what)
         if item.kind == VALUE:
@@ -246,6 +260,8 @@ class PlanLog:
                 item = replace(item, ended="", wars=None)
             if date_key(item.fired) > now:
                 item = replace(item, fired="", seen=False, said=False)
+            if item.kind in ENDINGS and date_key(item.made) > now:
+                item = replace(item, made=None)   # w tym zapisie rozejmu albo alertu może jeszcze nie być: czekamy, aż się zacznie
             found.append(item)
         self.items = found
 
@@ -276,8 +292,8 @@ class PlanLog:
 
     def seen(self, numbers: Iterable[int]) -> None:
         """Odpowiedź się udała, więc te plany model już dostał. Plan odpala się raz."""
-        numbers = set(numbers)
-        self.items = [replace(item, seen=True) if item.nr in numbers else item for item in self.items]
+        numbers = set(numbers)   # plan przesunięty w tej odpowiedzi ma ten sam numer, ale znów czeka
+        self.items = [replace(item, seen=True) if item.nr in numbers and item.fired else item for item in self.items]
 
 
 def truce_key(tag: str) -> str:
@@ -306,8 +322,9 @@ def _day(text: Any) -> str | None:
 
 
 def _same_goal(one: str, other: str) -> bool:
+    """Jeden cel ma wszystkie słowa drugiego. „Galery przed wojną z Granadą” i „piechota przed wojną z Granadą” to dwa etapy."""
     a, b = set(tokenize(one)), set(tokenize(other))
-    return bool(a and b) and len(a & b) >= 0.6 * max(len(a), len(b))
+    return bool(a and b) and (a <= b or b <= a) and len(a & b) >= 0.6 * max(len(a), len(b))
 
 
 def _plain(value: float | None) -> str:

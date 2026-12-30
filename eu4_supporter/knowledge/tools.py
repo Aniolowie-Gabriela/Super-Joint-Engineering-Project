@@ -10,7 +10,7 @@ from eu4_supporter import tester
 from eu4_supporter.contracts import ToolOutcome, ToolSpec
 from eu4_supporter.knowledge.general import MAX_SHORT_TITLE, good_title, without_campaign
 from eu4_supporter.knowledge.store import (
-    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MIN_TITLE, KnowledgeBase, KnowledgeError,
+    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MAX_TITLE, MIN_TITLE, KnowledgeBase, KnowledgeError,
 )
 
 OPEN_TOOL = "knowledge_open"
@@ -63,7 +63,7 @@ KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
         input_schema={
             "type": "object",
             "properties": {
-                "title": {"type": "string", "minLength": MIN_TITLE, "maxLength": MAX_SHORT_TITLE},
+                "title": {"type": "string", "minLength": MIN_TITLE, "maxLength": MAX_TITLE},
                 "kind": KIND_SCHEMA,
                 "body": {"type": "string", "minLength": 1, "maxLength": MAX_BODY},
                 "tags": {
@@ -167,7 +167,7 @@ class KnowledgeTools:
         if any(str(args[name]).lstrip().startswith("Gracz ") for name in ("title", "body")):
             # notatki obowiązują we wszystkich kampaniach, a to są słowa z jednej
             return ToolOutcome(_text("Nie zapisano: to ustalenie z graczem, a nie wiedza o grze."), is_error=True)
-        if not good_title(str(args["title"])):
+        if not good_title(str(args["title"])) and self.kb.find_by_title(str(args["title"])) is None:   # starą poprawia się pod jej tytułem
             return ToolOutcome(_text("Nie zapisano: tytuł ma być krótki, pełny i bez dat ani kwot z tej kampanii."),
                                is_error=True)
         _, state = without_campaign(str(args["body"]), self._state)

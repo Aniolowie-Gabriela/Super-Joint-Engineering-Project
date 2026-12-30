@@ -535,3 +535,10 @@ async def test_a_failed_answer_leaves_the_alerts_new():
     for turn in (1, 2):
         await agent.ask(turn, "Mogę wziąć kredyt?")
     assert "alert nr 1 | PRÓG | nowy" in texts(model.seen[-1][-1])[-2]
+
+
+def test_the_model_knows_that_the_list_of_reminders_is_not_whole():
+    whole = "Kraj: złoto 5.\nPrzypomnienia gry (2): Za mało rywali (Too few rivals); Kończy się rozejm (Truce will expire)."
+    assert loop_mod.without_reminders(whole) == "Kraj: złoto 5."
+    assert loop_mod.without_reminders(f"{whole} Nazw 3 nie odczytałem, poda je game_alerts.").endswith(
+        "\nPrzypomnienia gry: Nazw 3 nie odczytałem, poda je game_alerts.")

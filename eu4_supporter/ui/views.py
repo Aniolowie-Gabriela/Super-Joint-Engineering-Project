@@ -69,9 +69,9 @@ class StopKeyRow(QWidget):
         self.waiting = False
         self.set_key("X")
 
-    def set_key(self, key: str, saved: bool = False) -> None:
-        self._key, self.waiting = key, False
-        self.name.setText((texts.STOP_KEY_SAVED if saved else texts.STOP_KEY).format(key=key))
+    def set_key(self, key: str, *, saved: bool = False, taken: bool = False) -> None:
+        self._key, self._taken, self.waiting = key, taken, False
+        self.name.setText((texts.STOP_KEY_SAVED if saved else texts.STOP_KEY_DEAD if taken else texts.STOP_KEY).format(key=key))
         self.change.show()
 
     def start(self) -> None:
@@ -88,14 +88,14 @@ class StopKeyRow(QWidget):
         if not self.waiting:
             super().keyPressEvent(event)
         elif event.key() == Qt.Key.Key_Escape:
-            self.set_key(self._key)
+            self.set_key(self._key, taken=self._taken)
         elif Qt.Key.Key_A <= event.key() <= Qt.Key.Key_Z:   # z Ctrl+Shift albo sama litera
             self.chosen.emit(chr(event.key()))
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
         super().focusOutEvent(event)
         if self.waiting:
-            self.set_key(self._key)
+            self.set_key(self._key, taken=self._taken)
 
 
 class SettingsView(QWidget):

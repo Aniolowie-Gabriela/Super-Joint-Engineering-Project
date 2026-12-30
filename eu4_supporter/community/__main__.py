@@ -202,7 +202,8 @@ def notes_to_verify(service: CommunityService, note_id: str | None, *, again: bo
         return [note_id] if service.kb.get(note_id) is not None else []
     return [n.id for n in service.kb.notes()
             if n.shelf == SHELF_ADVICE and n.is_current(service.patch)
-            and (again or (n.status == STATUS_UNCHECKED and not n.verification))]
+            and (again or n.status == STATUS_UNCHECKED   # także te sprawdzone dawniej, bez podziału na rodzaje zdań
+                 and all("type" not in claim for claim in n.verification.get("claims") or ()))]
 
 
 async def run_verify(service: CommunityService, ids: Sequence[str]) -> list[str]:

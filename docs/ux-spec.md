@@ -340,8 +340,10 @@ Karta odpowiedzi w turze, od góry:
   do powiedzenia (`Spoken`), a bez nich początek odpowiedzi do 400 znaków. Pod nią linia „Cała odpowiedź ›”: klik
   otwiera zwój na początku tej odpowiedzi (bez fokusu). Po 30 s zostaje mały pasek ze złotą kropką.
 - **Przypomnienie** (`Reminder`): program sam sprawdza plany i progi co kilka sekund, także między pytaniami. Całe zdanie
-  stoi nad paskiem przez 60 s albo do „Schowaj przypomnienie”; na głos tylko przy włączonym czytaniu i gdy nikt nie mówi,
-  a Supporter nie pracuje. Mówi o tym, co ma termin albo zaraz przepadnie, i o każdej rzeczy raz.
+  stoi nad paskiem przez 60 s (także przy otwartej rozmowie i Ustawieniach), do „Schowaj przypomnienie” albo do następnego
+  pytania, i zostaje w rozmowie. Gdy pasek jest zwinięty albo czeka pytanie o zgodę, jest tylko w rozmowie, a na pieczęci
+  świeci kropka. Na głos tylko przy włączonym czytaniu i gdy nikt nie mówi, a Supporter nie pracuje. Mówi o tym, co ma
+  termin albo zaraz przepadnie, i o każdej rzeczy raz; kilka naraz to jedno przypomnienie.
 - **Zapamiętałem** (`MemoryNote`): zdanie rdzenia bez zmian pod odpowiedzią na pasku i w karcie tury, z linkiem „Cofnij”.
   W rozmowie „Cofnij” ma tylko ostatnia tura; wcześniejsze ustalenia usuwa się w Ustawieniach. Tekst zmienia się
   dopiero, gdy rdzeń odpowie.
@@ -538,10 +540,11 @@ zatrzymuje pracy.
 **Skrót globalny Ctrl+Shift+X = Zatrzymaj** — ta sama mechanika `RegisterHotKey`, ale zarejestrowany tylko, gdy jest co
 przerwać: Supporter pracuje, mówi albo czeka na zgodę (wtedy znaczy „nie”), i tylko przy EU4/Supporterze na pierwszym
 planie. Działa bez myszy i bez fokusu — to wyjście awaryjne, gdy Supporter klika źle albo trzyma mysz. Czy jest
-wolny, sprawdzamy raz, przy pierwszym wejściu do gry. Zajęty: linia „Skrót Ctrl+Shift+X jest zajęty. Zmień go ›”
+wolny, sprawdzamy raz, gdy Supporter połączy się z grą. Zajęty: linia „Skrót Ctrl+Shift+X jest zajęty. Zmień go ›”
 prowadzi do wiersza „Zatrzymywanie: Ctrl+Shift+X · Zmień” w Ustawieniach, a przycisk w karcie tury traci dopisek
 „(Ctrl+Shift+X)”. Po „Zmień” wystarczy nacisnąć literę (z Ctrl+Shift albo bez); zajęta: „Ctrl+Shift+Q jest zajęty. Naciśnij
-inną literę.”, Esc zostawia stary skrót. Litera w `ui.json`, klucz `stop_key`.
+inną literę.”, Esc zostawia stary skrót. Dopóki skrót jest zajęty, wiersz mówi „Zatrzymywanie: Ctrl+Shift+X nie działa,
+zajął go inny program”. Litera w `ui.json`, klucz `stop_key`.
 
 **F8 = pytanie głosem** (stuknięcie albo trzymanie, stan 4a) — `RegisterHotKey` mówi tylko o wciśnięciu, więc puszczenie sprawdzamy
 co 30 ms przez `GetAsyncKeyState`. Zarejestrowany tylko z kluczem OpenAI i tylko wtedy, gdy na pierwszym planie

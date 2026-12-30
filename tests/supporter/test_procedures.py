@@ -5,13 +5,15 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import itertools
+import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import jsonschema
 import pytest
 
-from eu4_supporter.game.alert_names import AlertNames
+from eu4_supporter.config import data_dir
+from eu4_supporter.game.alert_names import FILE, AlertNames
 from eu4_supporter.game.procedures import (
     PROCEDURE_NAMES,
     PROCEDURE_SPECS,
@@ -1767,4 +1769,7 @@ async def test_an_icon_without_a_tooltip_is_not_hovered_forever() -> None:
 def test_a_number_in_the_title_is_not_kept() -> None:
     names = AlertNames()
     names.learn("30", "Age of Discovery is ending in 5 months!", LEARNED)
-    assert AlertNames().get("30") == "Age of Discovery is ending in … months!"
+    assert AlertNames().get("30") == "The current age is ending in … months!"   # nor is the age: the next one has the same icon
+    path = data_dir() / FILE
+    path.write_text(json.dumps({"30": "Age of Discovery is ending in … months!"}), encoding="utf-8")
+    assert AlertNames().get("30") == "The current age is ending in … months!"   # also when it was learned before

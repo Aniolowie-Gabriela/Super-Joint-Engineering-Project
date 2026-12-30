@@ -107,12 +107,13 @@ async def run_harvest(
                                   f"(zużyte {report.searches}).")
             report.skipped += len(questions) - index
             break
+        checked = service.verify_usd
         answer = await service.ask(question, tag, force_fresh=True, topics=[topic], journal=False,
                                    search_budget=max_searches - report.searches, verify="inline", about=about,
                                    game_year=year)
         report.asked += 1
         report.searches += answer.searches
-        report.usd += answer.estimated_usd
+        report.usd += answer.estimated_usd + service.verify_usd - checked   # sprawdzenie bywa droższe niż wyszukiwanie
         if answer.origin == "refused":
             report.stop_reason = answer.text
             report.skipped += len(questions) - index - 1

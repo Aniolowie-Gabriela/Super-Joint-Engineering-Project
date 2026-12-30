@@ -110,9 +110,9 @@ pole = "punkty ADM"
 od = 850
 wraca = 750
 gorzej_o = 100
-alert = "Punkty administracyjne {wartosc}, limit 999"
-na_glos = "Masz już {wartosc} punktów administracyjnych. Powyżej 999 każdy następny przepada, więc wydaj część."
-skutek = "powyżej limitu każdy następny punkt przepada"
+alert = "Punkty administracyjne {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
+na_glos = "Masz już {wartosc} punktów administracyjnych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
+skutek = "po dojściu do limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee, stabilność, rdzenie albo rozwój prowincji"
 
 [[prog]]
@@ -121,9 +121,9 @@ pole = "punkty DIP"
 od = 850
 wraca = 750
 gorzej_o = 100
-alert = "Punkty dyplomatyczne {wartosc}, limit 999"
-na_glos = "Masz już {wartosc} punktów dyplomatycznych. Powyżej 999 każdy następny przepada, więc wydaj część."
-skutek = "powyżej limitu każdy następny punkt przepada"
+alert = "Punkty dyplomatyczne {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
+na_glos = "Masz już {wartosc} punktów dyplomatycznych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
+skutek = "po dojściu do limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee albo rozwój prowincji"
 
 [[prog]]
@@ -132,11 +132,12 @@ pole = "punkty MIL"
 od = 850
 wraca = 750
 gorzej_o = 100
-alert = "Punkty wojskowe {wartosc}, limit 999"
-na_glos = "Masz już {wartosc} punktów wojskowych. Powyżej 999 każdy następny przepada, więc wydaj część."
-skutek = "powyżej limitu każdy następny punkt przepada"
+alert = "Punkty wojskowe {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
+na_glos = "Masz już {wartosc} punktów wojskowych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
+skutek = "po dojściu do limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee, dowódca albo rozwój prowincji"
-# 999: common/defines.lua, POWER_MAX. 85% to propozycja zespołu, nie dane z gry.
+# 999: common/defines.lua, POWER_MAX. To najniższy limit: rośnie, gdy krajowi brakuje instytucji (historia zmian gry,
+# 1.19 i 1.20), a tester miał 1001 punktów. 85% to propozycja zespołu, nie dane z gry.
 
 
 # Przypomnienia gry, które mówią tylko, że coś da się kliknąć. Nie dostają stanu „nowy” ani „nieomówiony”.

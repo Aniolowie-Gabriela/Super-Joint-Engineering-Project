@@ -172,7 +172,15 @@ def test_the_state_is_taken_apart_from_the_recorded_report() -> None:
     values = powtorka.state_values(REPORT)
     assert values["złoto"] == "71" and values["punkty DIP"] == "100" and values["bilans"] == "+1.38"
     assert values["odsetki"] == "0.71" and values["ziemie korony"] == "25%"
-    assert values["rywale"] == "FRA (Francja); DAN (Dania)" and values["przypomnienia gry"].startswith("Mało ziem korony; ")
+    assert values["rywale"] == "FRA (Francja); DAN (Dania)" and values["przypomnienia gry"].startswith("Mało ziem korony (Low Crownland); ")
+
+
+def test_the_thresholds_and_renamed_tools_work_on_old_packs(tmp_path) -> None:
+    values = powtorka.state_values("Budżet (suwaki, 0% = lewo, 100% = prawo): Army Maintenance 100%, Fort Maintenance 50%.\n"
+                                   "Stany: Janissaries: lojalność 40%, wpływ 92%, przywileje 1 / 6.")
+    assert values == {"suwaki budżetu": "Army Maintenance 100%, Fort Maintenance 50%",
+                      "stany": "Janissaries: lojalność 40%, wpływ 92%, przywileje 1 / 6"}
+    assert powtorka._key("game_sejm_issues", {}) == powtorka._key("game_parliament_issues", {})
 
 
 async def test_a_pack_without_any_report_admits_there_is_no_state(pack, tmp_path) -> None:

@@ -175,3 +175,38 @@ def test_facts_from_the_common_folder_hold_for_everyone() -> None:
     assert not country_bound("common/estate_crown_land/00_interactions.txt", "CAS")
     assert country_bound("common/parliament_issues/01_english_parliament_actions.txt", "ENG")
     assert country_bound("events/FlavorGBR.txt", "ENG") and country_bound("missions/Castile.txt", "CAS")
+
+
+@pytest.mark.parametrize("line", [
+    "Kilka miesięcy przed wojną ustaw żołd armii na 100%.", "Autonomia rośnie co miesiąc o 0,1.", "Limit punktów to 999.",
+    "Gdy masz już trzech sojuszników, nie dokładaj czwartego.", "Jeśli stan ma już 90% wpływu, nie dawaj mu przywilejów.",
+    "Gdy Francja jest twoim rywalem, szukaj sojuszu z Burgundią.",
+    "Edykt Encourage Development obniża koszt rozwoju prowincji w tym stanie."])
+def test_a_rule_is_not_the_state_of_a_campaign(line: str) -> None:
+    state = "Kraj: legitymizacja 100, złoto 71,2.\nBudżet (suwaki, 0% = lewo, 100% = prawo). Autonomia +0,1. Punkty 999."
+    assert without_campaign(line, state) == (line, [])
+
+
+@pytest.mark.parametrize("line", ["Masz już Espionage, więc bierz Influence.", "Burgundia odpada, bo jest twoim rywalem.",
+                                  "Austria w tym stanie nie jest jej rywalem.", "Armia ma 23 456 ludzi.", "Wydaj 71 dukatów."])
+def test_what_this_player_has_is_still_left_out(line: str) -> None:
+    assert without_campaign(line, "siła robocza 23 456, złoto 71")[0] == ""
+
+
+@pytest.mark.parametrize(("said", "country"), [("CAS (Kastylia)", "CAS"), ("tylko CAS.", "CAS"), ("Kastylia", None), ("CAS, ARA", None),
+                                               ("każdy", ""), ("Każdy kraj", ""), ("wszyscy", ""), ("all countries", "")])
+def test_only_everyone_makes_the_note_general(said: str, country: str | None) -> None:
+    assert split_note(f"- x\nNotatka: Tytuł\nDotyczy: {said}\n- Rada.")[1].country == country
+
+
+async def test_a_wrong_note_can_be_replaced(tmp_path, kb, clock) -> None:  # noqa: F811
+    note = "- x\nNotatka: {}\nDotyczy: CAS\n- {}"
+    service = make_service(tmp_path, kb, clock, FakeResearcher(advice(note.format("Rywale Kastylii na start", "Weź Burgundię.")),
+                                                               advice(note.format("Kogo wziąć na rywala", "Nie bierz Burgundii."))))
+    first = await service.ask("Kogo na rywali?", "CAS")
+    second = await service.ask("Kogo na rywali?", "CAS", force_fresh=True)
+    assert first.note_id == second.note_id and "Nie bierz" in kb.get(first.note_id).body   # od nowa zapytana, inny tytuł
+    long = "Kogo Kastylia powinna wziąć na rywala na początku gry, żeby nie zostać sama przeciw Francji (CAS, 1444)"
+    kb.save(title=long, kind="jak_w_grze", body="Źle.", tags=[], sources=[], confidence="do sprawdzenia")
+    saved = KnowledgeTools(kb).call("knowledge_save", {"title": long, "kind": "jak_w_grze", "body": "Dobrze.", "tags": [], "confidence": "do sprawdzenia"})
+    assert not saved.is_error and kb.find_by_title(long).body == "Dobrze."

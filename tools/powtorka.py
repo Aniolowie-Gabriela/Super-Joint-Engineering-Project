@@ -156,9 +156,23 @@ def load(path: Path) -> Recording:
 
 # ----------------------------------------------------------------------- gra z nagrania
 
+RENAMED = {"game_sejm_issues": "game_parliament_issues", "game_sejm_debate": "game_parliament_debate"}
+"""Nazwy narzędzi z paczek nagranych przed zmianą nazwy."""
+OLD_TITLES = {"Brak debaty w Sejmie": "No Debate in Parliament", "Za mało miejsc w Sejmie": "Too few Seats in Parliament",
+              "Możesz zwołać zgromadzenie stanów": "You can summon a Diet"}
+
+
+def _with_english(names: str) -> str:
+    """Dawne raporty miały same polskie nazwy przypomnień, a program rozpoznaje je po tytule z gry."""
+    from eu4_supporter.game.procedures import ALERT_FRAMES, ALERT_TITLES_PL, _alert_key
+    titles = {ALERT_TITLES_PL[key]: title.rstrip(".") for title in ALERT_FRAMES.values() if (key := _alert_key(title)) in ALERT_TITLES_PL}
+    titles |= OLD_TITLES
+    return "; ".join(f"{name} ({titles[name]})" if name in titles else name for name in names.split("; "))
+
+
 def _key(tool: str, args: dict[str, Any]) -> tuple[str, str]:
     said = {k: str(v).casefold() for k, v in args.items() if k not in IGNORED_ARGS}
-    return tool, json.dumps(said, sort_keys=True, ensure_ascii=False)
+    return RENAMED.get(tool, tool), json.dumps(said, sort_keys=True, ensure_ascii=False)
 
 
 def state_values(text: str) -> dict[str, str]:
@@ -173,7 +187,11 @@ def state_values(text: str) -> dict[str, str]:
                     key, _, value = piece.rpartition(" ")
                     found[f"punkty {key}" if key in ("ADM", "DIP", "MIL") else key] = value
         elif name.startswith("Przypomnienia gry ("):
-            found["przypomnienia gry"] = rest
+            found["przypomnienia gry"] = _with_english(rest)
+        elif name.startswith("Budżet (suwaki"):
+            found["suwaki budżetu"] = rest
+        elif name in ("Stany", "Stany (Estates)"):
+            found["stany"] = rest
         elif name == "Rywale":
             found["rywale"] = rest.partition("; wolne miejsca")[0].replace("), ", "); ")
         elif name == "Wojny":

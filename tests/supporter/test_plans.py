@@ -6,6 +6,7 @@ import pytest
 
 from eu4_supporter import memory as memory_mod
 from eu4_supporter import rules
+from eu4_supporter.config import MAX_AGENT_STEPS
 from eu4_supporter.contracts import MemoryEntry, MemoryNote, ModelError, Reminder, ToolOutcome, ToolUse, TurnFailed
 from eu4_supporter.plans import MAX_ACTIVE, PLAN_SPEC, PLAN_TOOL, PlanLog
 from tests.supporter.test_agent_long_talk import Bridge, make, said, texts
@@ -108,6 +109,12 @@ def test_no_two_plans_for_one_goal_and_at_most_ten(game: Game) -> None:
     assert game.plan(nr=3, remove=True) == "" and game.plan(goal="Pokój z Francją", when="data", date="1450.1") == ""
 
 
+def test_steps_towards_one_war_are_separate_goals(game: Game) -> None:
+    for goal in ("Zbudować galery przed wojną z Granadą", "Zebrać piechotę przed wojną z Granadą", "Przygotować wojnę z Francją"):
+        assert game.plan(goal=goal, when="data", date="1447.9") == "", goal
+    assert "Plan nr 3 ma już ten cel" in game.plan(goal="Wojna z Francją", when="data", date="1448.9")
+
+
 def test_only_a_deadline_or_a_loss_is_said_aloud_and_once(game: Game) -> None:
     assert "Na głos idzie tylko to" in game.plan(when="wartość", field="złoto", at_least=400, aloud=True)
     assert game.plan(when="data", date="1447.9", aloud=True) == ""
@@ -151,9 +158,35 @@ def test_a_war_already_going_on_is_not_the_one_we_wait_for(game: Game) -> None:
     assert not game.log.war_near
 
 
+def test_someone_elses_war_before_the_date_does_not_end_a_war_plan(game: Game) -> None:
+    game.plan(when="data", date="1447.9", war=True, aloud=True)
+    game.read("1446.6.1", times=3, wojny="wojna 1 (wynik +0%)")
+    game.read("1447.1.1", times=3, wojny="brak")
+    assert game.read("1447.9.1", times=2) and game.log.war_near
+
+
+def test_a_truce_plan_outlives_the_longest_truce(game: Game) -> None:
+    game.now["rozejm GRA"] = "tak"
+    game.plan(goal="Atak na Granadę", when="koniec rozejmu", country="GRA")
+    game.read("1459.12.1")
+    assert len(game.log.active) == 1
+    game.read("1460.1.1", **{"rozejm GRA": "nie"})
+    assert game.log.items[0].fired
+
+
+def test_a_save_from_before_the_truce_does_not_end_it(game: Game) -> None:
+    game.now["rozejm GRA"] = "tak"
+    game.plan(goal="Atak na Granadę", when="koniec rozejmu", country="GRA", aloud=True)
+    game.plan(goal="Wybór nowego rywala", when="alert zniknie", alert="Too few rivals", aloud=True, loss="Mniej punktów.")
+    for date in ("1444.12.1", "1445.1.1", "1445.6.1"):   # także w dniu założenia planu: ta gra toczy się inaczej
+        assert game.read(date, times=2, **{"rozejm GRA": "nie", rules.REMINDERS: "brak"}) == []
+    game.read("1446.1.1", times=2, **{"rozejm GRA": "tak", rules.REMINDERS: RIVALS})
+    assert len(game.read("1451.1.1", times=2, **{"rozejm GRA": "nie", rules.REMINDERS: "brak"})) == 2
+
+
 def test_points_about_to_be_lost_are_said_once_until_they_are_spent(game: Game) -> None:
     assert game.read("1450.1.1", times=2, punkty_ADM="860") == \
-        ["Masz już 860 punktów administracyjnych. Powyżej 999 każdy następny przepada, więc wydaj część."]
+        ["Masz już 860 punktów administracyjnych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."]
     assert game.read("1450.2.1", punkty_ADM="800") == [] == game.read("1450.3.1", punkty_ADM="870")   # nie wróciło do normy
     game.read("1450.4.1", punkty_ADM="300")
     assert len(game.read("1452.4.1", punkty_ADM="855")) == 1
@@ -273,3 +306,51 @@ async def test_a_near_war_turns_the_peace_rules_off(world: World) -> None:
     agent.bridge.now = status(date="1450.9.4")
     await agent.ask(2, "Co teraz?")
     assert "Żołd armii 0%, a wojna jest w planie" in said(model)
+
+
+async def test_a_plan_moved_to_a_later_date_waits_again(world: World) -> None:
+    agent, _, events = talk(world, call(**PLAN), text_turn("Czekaj."), call(**{**PLAN, "nr": 1, "date": "1451.9"}), text_turn("Dobrze."))
+    await agent.ask(1, "Kiedy uderzyć na Granadę?")
+    agent.bridge.now = status(date="1450.9.4")
+    await agent.ask(2, "Przesuń to o rok.")
+    assert [entry.text_pl for entry in world.shown.entries] == ["Wojna z Granadą, od 1451.9.1"]
+    agent.bridge.now = status(date="1451.9.4")
+    await agent.follow_campaign(agent.bridge.now)
+    await agent.look(agent.bridge.now)
+    assert len([e for e in events if isinstance(e, Reminder)]) == 1
+
+
+async def test_everything_from_one_look_is_one_reminder(world: World) -> None:
+    agent, _, events = talk(world, call(**PLAN), text_turn("Czekaj."))
+    await agent.ask(1, "Kiedy uderzyć na Granadę?")
+    agent.bridge.now, agent.bridge.values = status(date="1450.9.4"), {**Watched.values, "punkty ADM": "900", "punkty MIL": "880"}
+    await agent.follow_campaign(agent.bridge.now)
+    await agent.look(agent.bridge.now)
+    said, = [e.text_pl for e in events if isinstance(e, Reminder)]
+    assert "Wojna z Granadą" in said and "900 punktów administracyjnych" in said and "880 punktów wojskowych" in said
+
+
+async def test_an_answer_that_ran_out_of_steps_uses_no_plan_up(world: World) -> None:
+    agent, _, events = talk(world, call(**PLAN), text_turn("Czekaj."), *(tool_turn(ToolUse(f"t{n}", "tongs_player", {})) for n in range(MAX_AGENT_STEPS + 3)))
+    await agent.ask(1, "Kiedy uderzyć na Granadę?")
+    agent.bridge.now = status(date="1450.9.4")
+    await agent.ask(2, "Co teraz?")
+    assert "zbyt wielu kroków" in events[-1].answer_markdown
+    plan, = world.memory.book.plans.active
+    assert plan.fired and not plan.seen
+
+
+async def test_an_old_war_in_an_earlier_save_does_not_end_the_plan(world: World) -> None:
+    world.save(date="1450.5.1")
+    agent, _, _ = talk(world, call(**{**PLAN, "war": True}), text_turn("Czekaj."), text_turn("Ruszaj."))
+    await agent.ask(1, "Kiedy uderzyć na Granadę?")
+    agent.bridge.now = status(date="1452.1.1")
+    await agent.follow_campaign(agent.bridge.now)
+    for _ in range(2):
+        await agent.look(agent.bridge.now)
+    agent.bridge.now, agent.bridge.values = status(date="1450.12.1", session=2), {**Watched.values, "wojny": "wojna 1 (wynik +5%)"}
+    world.save(date="1450.12.1", name="stary.eu4")
+    for _ in range(3):
+        await agent.follow_campaign(agent.bridge.now)
+        await agent.look(agent.bridge.now)
+    assert len(world.memory.book.plans.active) == 1
