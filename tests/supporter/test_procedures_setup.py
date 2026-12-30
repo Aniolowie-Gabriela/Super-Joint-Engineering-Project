@@ -631,7 +631,8 @@ async def test_overview_unknown_alert_and_shield_that_only_toggles(fake: SetupTo
     game.alerts()
     out = await run_procs(fake).call("game_country_overview", {})
     assert not out.is_error, text(out)
-    assert "nieznany alert (ikona 77)" in text(out)
+    assert "Przypomnienia gry (1): bez nazw. Nazw 1 nie odczytałem, poda je game_alerts." in text(out)
+    assert "przypomnienia gry" in out.values and "77" not in out.values["przypomnienia gry"]
     assert "Sejm" not in text(out)             # a country without a Sejm: not a word about it
     assert [a["selector"] for a in calls_named(fake, "tongs_ui_click")][:2] == ["topbar/player_shield"] * 2
 

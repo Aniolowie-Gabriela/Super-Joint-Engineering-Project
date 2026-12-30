@@ -80,8 +80,9 @@ from eu4_supporter.game.procedures import (
 
 # --------------------------------------------------------------------------- limits
 
-CAP_OVERVIEW = 160
-CAP_BRIEF = 40
+CAP_OVERVIEW = 220
+CAP_BRIEF = 70
+NEW_ALERTS, NEW_ALERTS_BRIEF = 5, 2   # tooltips of new alert icons per read (up to 12 steps each, once per icon)
 CAP_SETUP = 200
 MAX_SCROLLS = 12          # list scroll clicks while bringing one row into view
 SLIDER_TOLERANCE = 5.0    # % between the wanted and the read knob position
@@ -600,6 +601,7 @@ class CountrySetup:
                 if isinstance(result, BaseException):
                     raise result
             top, alerts, diplomacy, wars = got
+            await self.p._name_alerts(run, alerts or [], NEW_ALERTS_BRIEF)
             self._saw_country(top or {}, None, None, None)
             lines = [self._topbar_line(top or {}), *([self._wars_line(wars)] if wars is not None else []),
                      self._rivals_line(self._rivals_of(diplomacy, tag), alerts or []),
@@ -735,6 +737,7 @@ class CountrySetup:
                     raise result
             (_, top), (_, seen_alerts), (_, events), (_, diplomacy), (_, wars), (_, outliner) = first
             top, alerts, events = top or {}, seen_alerts or [], events or []
+            await self.p._name_alerts(run, alerts, NEW_ALERTS)
             advisors: list[tuple[int, str]] | None = None
             estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None
             sliders: list[Slider] | None = None
@@ -882,13 +885,13 @@ class CountrySetup:
     def _alerts_line(self, alerts: list[_Alert]) -> str:
         if not alerts:
             return "Przypomnienia gry: brak."
-        return f"Przypomnienia gry ({len(alerts)}): " + "; ".join(map(self._alert_pl, alerts)) + "."
+        unnamed = sum(not a.known_title for a in alerts)
+        return (f"Przypomnienia gry ({len(alerts)}): " + ("; ".join(self._alert_names(alerts)) or "bez nazw") + "."
+                + (f" Nazw {unnamed} nie odczytałem, poda je game_alerts." if unnamed else ""))
 
-    def _alert_pl(self, alert: _Alert) -> str:
-        if title := alert.known_title:
-            return self.p._title_pl(title) or title
-        icon = alert.frame if alert.sprite.lower() == ALERT_ICONS and alert.frame is not None else alert.sprite or "?"
-        return f"nieznany alert (ikona {icon})"
+    def _alert_names(self, alerts: Iterable[_Alert]) -> list[str]:
+        """An icon without a name says nothing to the model, so it is only counted (``_alerts_line``)."""
+        return [self.p._title_pl(a.known_title) or a.known_title for a in alerts if a.known_title]
 
     @staticmethod
     def _wars_line(wars: list[str]) -> str:
@@ -928,7 +931,7 @@ class CountrySetup:
         for key, name in (*TOPBAR_FIELDS, ("text_corruption", "korupcja"), *((k, f"punkty {pl}") for k, pl in POWER_FIELDS)):
             put(name, top.get(key.lower(), ("", False))[0])
         put("legitymizacja", top["text_leg"][0] if top.get("text_leg", ("", False))[1] else None)
-        many("przypomnienia gry", None if alerts is None else [self._alert_pl(a) for a in alerts])
+        many("przypomnienia gry", None if alerts is None else self._alert_names(alerts))
         many("wojny", None if wars is None else [f"wojna {n} (wynik {score})" for n, score in enumerate(wars, 1)])
         many("rywale", None if (rivals := self._rivals_of(diplomacy, tag)) is None else map(self._named_tag, rivals))
         if diplomacy is not None:

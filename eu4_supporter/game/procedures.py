@@ -42,6 +42,7 @@ import jsonschema
 
 from eu4_supporter.contracts import Changed, PlannedCall, ToolOutcome, ToolSpec
 from eu4_supporter.game import input_guard, ui_reader
+from eu4_supporter.game.alert_names import AlertNames
 from eu4_supporter.game.setup_specs import KEEP_OPEN_SCHEMA, SETUP_NAMES, SETUP_SPECS
 
 if TYPE_CHECKING:
@@ -210,6 +211,8 @@ ALERT_FRAMES: dict[int, str] = {
     50: "No Debate in Sejm.",
     51: "Too few Seats in Sejm.",
     11: "You can build province improvements",  # measured live 2026-12-10 (e2e)
+    14: "National Decisions Available",         # from the tester's recordings, 2026-12-29
+    37: "Too many diplomatic relations",
     64: "Low Crownland",
     65: "Your Corruption is growing",
     110: "You can Seize land",
@@ -232,6 +235,8 @@ ALERT_TITLES_PL: dict[str, str] = {
     "you can sell titles": "Możesz sprzedawać tytuły",
     "low crownland": "Mało ziem korony",
     "you can build province improvements": "Możesz budować ulepszenia w prowincjach",
+    "national decisions available": "Dostępne decyzje narodowe",
+    "too many diplomatic relations": "Za dużo relacji dyplomatycznych",
 }
 PRIORITY_PL = {"low": "niska", "medium": "średnia", "high": "wysoka", "?": "nieznana"}
 ALERT_DISMISS_HINT = "right-click to dismiss"
@@ -1307,18 +1312,23 @@ class _Alert:
     sprite: str
     frame: int | None
     point: tuple[int, int] | None
+    learned: str = ""               # the title read once from its tooltip (alert_names)
 
     @property
     def selector(self) -> str:
         return ALERT_WINDOW.format(i=self.index)
 
     @property
+    def icon(self) -> str:
+        """What tells this alert from the others: the number in the common sprite, else the sprite's name."""
+        return str(self.frame) if self.sprite.lower() == ALERT_ICONS and self.frame is not None else self.sprite or "?"
+
+    @property
     def known_title(self) -> str:
-        """The title measured for this icon, or ""."""
+        """The title measured for this icon or learned from its tooltip, or ""."""
         sprite = self.sprite.lower()
-        if sprite == ALERT_ICONS and self.frame is not None:
-            return ALERT_FRAMES.get(self.frame, "")
-        return ALERT_SPRITES.get(sprite, "")
+        measured = ALERT_FRAMES.get(self.frame, "") if sprite == ALERT_ICONS and self.frame is not None else ALERT_SPRITES.get(sprite, "")
+        return measured or self.learned
 
     def icon_pl(self) -> str:
         return f"ikona {self.sprite or '?'}" + (f" nr {self.frame}" if self.frame is not None else "")
@@ -1409,6 +1419,7 @@ class GameProcedures:
         self.names: dict[str, str] = {}             # tag -> the game's name, from the rival list
         self.seen = Seen()
         self.general_cost = 50.0  # military points; the game's dialog corrects it (some privileges change it)
+        self.alert_names = AlertNames()
 
     def new_run(self, run: str | None) -> None:
         """Called with every status. Another campaign, save or start of the game: what was read before is about
@@ -2743,7 +2754,21 @@ class GameProcedures:
             if answer.get("error") in ("not_found", "not_visible"):
                 return []
             raise _Fail("Nie mogę odczytać alertów gry.", f"ui_tree {ALERTS}: {_error_of(answer)}")
-        return _parse_alerts(answer.get("widgets") or ())
+        alerts = _parse_alerts(answer.get("widgets") or ())
+        for alert in alerts:
+            alert.learned = self.alert_names.get(alert.icon)
+        return alerts
+
+    async def _name_alerts(self, run: _Run, alerts: Iterable[_Alert], limit: int) -> None:
+        """Reads the tooltips of icons without a name, a few at a time: each takes the player's mouse for ~1 s."""
+        for alert in [a for a in alerts if not a.known_title and self.alert_names.wanted(a.icon)][:limit]:
+            try:
+                await self._alert_tooltip(run, alert)
+            except _RegistryBroken:
+                raise
+            except _Fail as f:
+                self.alert_names.failed(alert.icon)
+                log.info("alert icon %s: %s", alert.icon, f.message_pl)
 
     async def _alert(self, run: _Run, index: int) -> tuple[_Alert, list[_Alert]]:
         alerts = await self._read_alerts(run)
@@ -2774,10 +2799,15 @@ class GameProcedures:
         for _ in range(ALERT_TOOLTIP_TRIES):
             text = await run.hover_text(point)
             if not text:
-                return ""
+                break
             if not MAP_TOOLTIP.search(text):
+                if not alert.known_title:
+                    self.alert_names.learn(alert.icon, _split_tooltip(text, "")[0], text)
+                    alert.learned = self.alert_names.get(alert.icon)
                 return text
             log.info("alert %s: map tooltip instead of the alert's, ignored: %.60s", alert.index, text)
+        if not alert.known_title:
+            self.alert_names.failed(alert.icon)
         return ""
 
     @staticmethod

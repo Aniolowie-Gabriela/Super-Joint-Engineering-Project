@@ -11,6 +11,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from eu4_supporter.game.alert_names import AlertNames
 from eu4_supporter.game.procedures import (
     PROCEDURE_NAMES,
     PROCEDURE_SPECS,
@@ -1731,3 +1732,39 @@ async def test_camera_off_the_map_after_the_jump_shows_the_target_again() -> Non
     outcome = await procedures(fake).call("game_army_move", {"army": "Armia z Kraków", "province_id": SANDOMIERZ})
     assert not outcome.is_error, text(outcome)
     assert jumps == [SANDOMIERZ, SANDOMIERZ] and orders == [(960, 540, "Sandomierz")]
+
+
+LEARNED = "Looming Disaster\n--------------\nAt least one major disaster is about to happen.\nShift Right-click to disable"
+
+
+async def test_a_new_alert_icon_is_named_once_from_its_tooltip() -> None:
+    fake = FakeTongs()
+    topbar(fake)
+    alerts_bar(fake, [("", "GFX_alerticons", 17, LEARNED), ("", "GFX_alert_tech_innovativeness", None, "Innovativeness is decreasing")])
+    procs = procedures(fake)
+    out = await procs._setup().brief()
+    assert "Przypomnienia gry (2): Looming Disaster; Innovativeness is decreasing." in text(out)
+    hovers = fake.count("tongs_move")
+    assert "Looming Disaster" in text(await procs._setup().brief()) and fake.count("tongs_move") == hovers
+    # po ponownym włączeniu: tylko nazwa z całej podpowiedzi, bo sam tytuł mógł być cudzy
+    again = procedures(fake)
+    assert again.alert_names.get("17") == "Looming Disaster" and again.alert_names.get("GFX_alert_tech_innovativeness") == ""
+
+
+async def test_an_icon_without_a_tooltip_is_not_hovered_forever() -> None:
+    fake = FakeTongs()
+    topbar(fake)
+    alerts_bar(fake, [("", "GFX_alerticons", 99, None)])
+    procs = procedures(fake)
+    for _ in range(3):
+        out = await procs._setup().brief()
+    moved = fake.count("tongs_move")
+    assert "Nazw 1 nie odczytałem" in text(out)
+    await procs._setup().brief()
+    assert fake.count("tongs_move") == moved
+
+
+def test_a_number_in_the_title_is_not_kept() -> None:
+    names = AlertNames()
+    names.learn("30", "Age of Discovery is ending in 5 months!", LEARNED)
+    assert AlertNames().get("30") == "Age of Discovery is ending in … months!"
