@@ -767,9 +767,9 @@ async def run_in_lanes(uses: Sequence[ToolUse], run: Callable[[ToolUse], Awaitab
 
 
 ON_DEMAND = frozenset({
-    "tongs_state", "tongs_player", "tongs_units", "tongs_selection", "tongs_cursor", "tongs_ui_find",
+    "tongs_units", "tongs_selection", "tongs_cursor", "tongs_ui_find",
     "tongs_province_open", "tongs_province_goto", "tongs_map_mode", "tongs_scroll",
-    "game_alert_open", "game_sejm_issues", "knowledge_save",
+    "game_alerts", "game_alert_open", "game_parliament_issues", "knowledge_save",
 })
 """Rzadkie narzędzia, których opis model wczytuje dopiero, gdy ich potrzebuje: tester użył z nich dwóch, po razie, a
 wszystkie razem zajmują ok. 5 tys. tokenów w każdym kroku. Nie ma tu narzędzi, które ustawiają coś w grze, ani

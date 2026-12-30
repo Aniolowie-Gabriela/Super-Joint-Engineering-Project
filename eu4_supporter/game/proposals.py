@@ -233,7 +233,7 @@ def _lasts(privilege: Privilege) -> str:
 
 def _crown(seen: Seen, action: str) -> Draft:
     if seen.crown is None:
-        raise _unread("ziemie korony", "game_estates")
+        raise _unread("ziemie korony", "game_country_overview")
     estates, share, actions = seen.crown
     act = next((a for a in actions if a.key == action), None)
     if act is None or not act.enabled or share is None:

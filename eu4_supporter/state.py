@@ -21,10 +21,10 @@ HISTORY_TOOL = "campaign_history"
 
 WINDOW_FIELDS = ("bilans", "ziemie korony")
 """Najważniejsze pola, których gra nie pokazuje bez otwierania okna gracza."""
-LISTS = ("rywale", "sojusze", "małżeństwa", "poddani", "wojny", "doradcy", "przypomnienia gry")
+LISTS = ("rywale", "sojusze", "małżeństwa", "poddani", "wojny", "doradcy", "przywileje", "przypomnienia gry")
 """Pola z listą rozdzieloną średnikami: pokazujemy, co doszło i co zniknęło."""
 FIELDS = (
-    "złoto", "bilans", "dochody", "wydatki", "odsetki", "utrzymanie fortów", "technologia", "siła robocza", "stabilność", "prestiż", "legitymizacja", "korupcja",
+    "złoto", "bilans", "dochody", "wydatki", "odsetki", "pożyczki", "utrzymanie fortów", "technologia", "siła robocza", "stabilność", "prestiż", "legitymizacja", "korupcja",
     "punkty ADM", "punkty DIP", "punkty MIL", "ziemie korony", "stany", "suwaki budżetu", *LISTS,
 )
 JUMPS = {"złoto": 50, "siła robocza": 1000, "punkty ADM": 50, "punkty DIP": 50, "punkty MIL": 50, "prestiż": 10,

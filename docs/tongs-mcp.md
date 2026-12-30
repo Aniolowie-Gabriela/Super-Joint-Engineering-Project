@@ -38,6 +38,8 @@ Zainstalowany Tongs MCP 0.37.0 zgłosił 39 narzędzi przez `tools/list`. Poniż
 
 Supporter nie daje modelowi żadnego narzędzia, które klika w grze bez pytania. Narzędzia z listy `CONSENT_TOOLS` (`eu4_supporter/game/bridge.py`) mają rodzaj `propose`: wywołane przez model niczego nie wysyłają do Tongs, tylko zapisują propozycję. Zmianę wykonuje osobna droga, `perform`, po zgodzie gracza. Zasady i listę okien opisuje [mapa interfejsu](ui-map-1.37.md).
 
+Model nie dostaje też odczytów, które program robi sam przy każdym pytaniu (`tongs_state`, `tongs_player`, `game_estates`): data, kraj gracza, jego stany i ziemia korony stoją przy pytaniu. Każde narzędzie mówi w opisie, kiedy go użyć i kiedy nie; dla `tongs_*` dopisuje to `TONGS_USE` w `eu4_supporter/game/bridge.py`.
+
 ## Jak klient podłącza odczyt
 
 Klient podłączony bezpośrednio do Tongs może uruchomić przez standardowe wejście i wyjście (stdio) interpreter `%LOCALAPPDATA%\AtlasEU4\tongs-mcp\Scripts\python.exe` z argumentami `-I -m tongs_mcp`. Po inicjalizacji MCP klient może pobrać katalog przez `tools/list`, również przy zamkniętej grze. Odczyt na żywo wymaga działającego EU4 z włączoną wtyczką Tongs.

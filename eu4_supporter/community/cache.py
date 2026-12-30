@@ -103,6 +103,8 @@ SYNONYMS = {
     "union": "uni", "openin": "otwarc", "zaczac": "otwarc", "zaczyn": "otwarc", "estat": "stan", "stanow": "stan", "advis": "doradc",
     "missi": "misj", "lithu": "litw", "allian": "sojusz", "ottom": "osman",
     # wymagania / utworzenie: „Jakie warunki, żeby utworzyć X?” = „Jak założyć X? Jakie wymagania?”
+    # parlament i Sejm to jedno; sejmik stanów (Diet) to co innego
+    "parlam": "sejm", "parl": "sejm", "diet": "sejmik",
     "warunk": "wymag", "wymog": "wymag", "requir": "wymag",
     "utworz": "zaloz", "stworz": "zaloz", "formow": "zaloz", "sform": "zaloz", "form": "zaloz",
     "formin": "zaloz", "format": "zaloz", "creat": "zaloz",
@@ -119,7 +121,7 @@ COUNTRY_WORDS = {
 
 TOPIC_STEMS = {
     "rywal": "rywale", "ide": "idee", "otwarc": "otwarcie", "uni": "unie", "rzeczp": "rzeczpospolita",
-    "sejm": "sejm", "stan": "stany", "doradc": "doradcy", "sojusz": "sojusze", "misj": "misje",
+    "sejm": "sejm", "sejmik": "stany", "stan": "stany", "doradc": "doradcy", "sojusz": "sojusze", "misj": "misje",
     "wojn": "wojna", "war": "wojna",
 }
 """Rdzeń (po ``SYNONYMS``) -> tag tematu notatki."""

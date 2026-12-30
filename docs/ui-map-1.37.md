@@ -115,7 +115,11 @@ Co otwiera lewy klik:
 
 Wrogowie: `enemies_box/countrydiplomacyview_shielditem[i]/shield` (flaga).
 
-## Sejm (Rzeczpospolita)
+## Parlament (w Rzeczypospolitej Sejm)
+
+Program mówi „parlament (Parliament)” o oknie z debatami i mandatami, a „sejmik stanów (Diet)” o akcji ziem korony
+„Summon the Diet”. To dwie różne rzeczy. Gra wstawia do alertów własną nazwę parlamentu kraju („No Debate in $NAME$”).
+
 
 - `parliament_window`: `title` „Polish Sejm”, `num_seats` „Seats (2)”,
   `seats_listbox/seat_entry[i]/province`.
@@ -127,7 +131,11 @@ Wrogowie: `enemies_box/countrydiplomacyview_shielditem[i]/shield` (flaga).
   „Grant Army Commissions”: to żądanie prowincji za poparcie.
 - Zamknięcie: `parliament_window/close_button` („Close”).
 
-## Stany i ziemie korony
+## Stany (Estates) i ziemie korony (Crown Land)
+
+Nazwę nadanego przywileju podaje tylko podpowiedź nad jego ikoną: `estate_item[i]/privileges_list/
+estate_privilege_item[k]/privilege_button`, pierwsza linijka („Religious State”). Ikony są wspólne dla wielu przywilejów,
+więc raport o kraju najeżdża na każdą raz i pamięta nazwę (najwyżej 6 nowych na odczyt, każda zabiera mysz na ok. 1,3 s).
 
 `countryestatesview`:
 - Stany: `estates_listbox/estate_gridbox_proxy/estate_items_gridbox/estate_item[i]/`
@@ -344,7 +352,7 @@ wydarzenie „The Agenda of the Diet”. Po każdej zostały tylko okna HUD (+ `
   podani już są rywalami: odpowiedź z `tongs_country` w 0,04–0,07 s, bez okien. Wcześniej 7–7,5 s
   klikania, a gdy zakładka Dyplomacja pamiętała obcy kraj i nie było alertu 43 — błąd, choć gra
   znała rywali.
-- `game_sejm_issues` w trakcie debaty podaje też `current_issue_effect` („Gain 50 Administrative
+- `game_parliament_issues` w trakcie debaty podaje też `current_issue_effect` („Gain 50 Administrative
   Power. And for the next 10 years: Technology Cost: -5.0%”). Szanse 0%/0% potwierdzone `game_ui_read`.
 - `game_crown_land sell_titles` (wykonane): złoto 46 → 337 (`topbar/text_gold`), ziemie korony
   30% → 20%, lojalność +10. `seize_land` (wykonane): 20% → 25%, Clergy i Burghers -20 lojalności,
@@ -352,7 +360,7 @@ wydarzenie „The Agenda of the Diet”. Po każdej zostały tylko okna HUD (+ `
 - `game_estate_privilege_grant` Clergy „Clerical Advisory Council”: 0/6 → 1/6, wpływ 23% → 28%, 13,9 s.
 - `game_budget_set`: RoC 100 → 50 → 100, misjonarze 100 → 0 → 100; gałki sprawdzone osobnym
   odczytem `sliderbutton` (x 588 przy torze 462/276 = 50%). 6,1–7,6 s.
-- Sekwencja „Ustaw kraj” (overview → rival_candidates → sejm_issues → estates → budget_set bez
+- Sekwencja „Ustaw kraj” (overview → rival_candidates → parliament_issues → estates → budget_set bez
   zmiany → close_windows): 24 s narzędzi. Overview sam podaje rywali, stany i suwaki, więc
   kolejne odczyty to głównie powtórki.
 
@@ -459,12 +467,12 @@ dostawały po 3 próby na każdą ikonę.
 | `game_advisors_fill`, jeden doradca, widok zamknięty na starcie | — | 4,6 |
 | `game_advisors_fill` po overview z `keep_open`, jeden doradca | — | 4,8 |
 | `game_advisors_fill`, wszystkie miejsca zajęte | — | 1,7 |
-| `game_sejm_issues` (debata trwa) | 6,9 | 3,2–3,4 |
+| `game_parliament_issues` (debata trwa) | 6,9 | 3,2–3,4 |
 | `game_estates` | 9,6 | 1,5–2,1 |
 | `game_budget_set` (suwak już na miejscu) | 9,2 | 1,0–1,5 |
 | `game_close_windows` | 0,4 (nic otwartego) | 1,4 (zamyka widok z `keep_open`) |
 
-Cały ciąg overview → advisors_fill → sejm_issues → estates → budget_set → close_windows:
+Cały ciąg overview → advisors_fill → parliament_issues → estates → budget_set → close_windows:
 21,9 s (pierwsza wersja, z jednym zatrudnieniem) i 13,8 s (wersja końcowa, bez wolnych miejsc);
 z jednym zatrudnieniem ok. 17 s. Przed zmianami ten sam ciąg kosztował ok. 60 s.
 
@@ -472,7 +480,7 @@ z jednym zatrudnieniem ok. 17 s. Przed zmianami ten sam ciąg kosztował ok. 60 
 
 Model może zmianę tylko zaproponować: `TongsGameBridge.plan` układa zdanie z ostatnich odczytów i niczego
 nie wysyła do gry, a `perform` klika dopiero po zgodzie gracza. Lista: `CONSENT_TOOLS` w `bridge.py`.
-Nigdy w tej liście: `game_advisors_fill`, `game_sejm_debate` (początku debaty nikt nie zmierzył), dyplomacja,
+Nigdy w tej liście: `game_advisors_fill`, `game_parliament_debate` (początku debaty nikt nie zmierzył), dyplomacja,
 marsze, odrzucanie alertów, opcje wydarzeń, wolne kliknięcia i klawisze.
 
 Zasady procedur, które coś zmieniają:
@@ -546,3 +554,13 @@ Do zmierzenia (na osobnym zapisie, bo edykt blokuje się na 12 miesięcy):
 
 Do zmierzenia przy okazji: `game_general_recruit`, `game_rivals_set` i `game_estate_privilege_grant` z nowym
 sprawdzaniem okien, oraz zatrudnienie doradcy na zajęte miejsce.
+
+## Pożyczki (Loans): z plików interfejsu i nagrań, niezmierzone na żywo
+
+- `countryeconomyview/repay_loan` otwiera listę pożyczek („Click here to show a window with your loans”), niczego nie spłaca.
+- Lista: `countryeconomyview/countryeconomyview_repayloan` z wierszami `countryeconomyview_loanrepayitem`:
+  `loan_amount_interest` („172¤ with interest 4%.”), `loan_expire` („Expires at 1449.11.11”) i `pay_button`, który spłaca:
+  program nigdy go nie klika. Powrót: `back_button`.
+- Gdy lista się nie otworzy: podpowiedź nad `countryeconomyview/repay_all_loans` („Repay 4 loans. … This will cost 722¤”);
+  bez pieniędzy na spłatę mówi tylko, że gracza nie stać.
+- Raport otwiera listę tylko wtedy, gdy odsetki w budżecie są większe od zera.

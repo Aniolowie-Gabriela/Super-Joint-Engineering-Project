@@ -58,14 +58,13 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         name="game_country_overview",
         kind="read",
         description=(
-            "One compact report of the player's country, in a few seconds. First what is going on: gold, manpower, "
-            "stability, prestige, legitimacy (or its equivalent), corruption, ADM/DIP/MIL points, diplomats and "
-            "merchants; income, expenses and balance; wars with their war score; the outliner (sieges, battles, "
-            "armies, ...); open events. Then the settings, listed whether they matter now or not: the game's "
-            "reminders (alerts), advisors, rivals, estates (loyalty, influence, privileges, crown land), budget "
-            "sliders (positions in %), generals, the Sejm if there is one. It opens the country view briefly and closes it again (keep_open: "
-            "leaves it open for the next step). It already gives the estates and the budget sliders: do not read "
-            "them again."
+            "The full report on the player's country, read fresh: gold, points, stability, balance with fort costs, "
+            "interest and loans; wars and sieges; armies; open events; advisors, rivals, treaties; estates with the "
+            "names of their privileges and the crown land; budget sliders (positions in %), generals, technology, "
+            "the parliament if there is one. Use it when the player asks about the whole (where to start, what else, "
+            "what went wrong, how am I doing) and the report is not with his question yet, or after he has changed "
+            "several things. Do not use it for one number that stands in the game state, nor twice in one answer. It "
+            "opens the country view for a second or two and closes it again (keep_open: leaves it open)."
         ),
         input_schema=_obj({"keep_open": KEEP_OPEN_SCHEMA}, []),
     ),
@@ -73,8 +72,9 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         name="game_rival_candidates",
         kind="read",
         description=(
-            "Lists the countries we may choose as rivals: tag, name, opinion of us, their army and navy compared "
-            "to ours, plus our current rivals. Needs a free rival slot (the game shows the list only from one)."
+            "The countries we may choose as rivals: tag, name, opinion of us, army and navy compared to ours, plus "
+            "our rivals now. Use it when the player asks whom to pick as a rival. Do not use it when no rival slot "
+            "is free: the game shows the list only then."
         ),
         input_schema=_obj({}, []),
     ),
@@ -92,20 +92,22 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         }, ["tags"]),
     ),
     ToolSpec(
-        name="game_sejm_issues",
+        name="game_parliament_issues",
         kind="read",
         description=(
-            "Reads the Sejm (parliament): seats, the issue now debated (if any) and the issues that can be put "
-            "to debate with their effects. Opens it through its alert; answers plainly when the country has no "
-            "Sejm or the game gives no way in."
+            "The parliament (Parliament; Sejm in Poland): seats, the issue now debated and the issues that can be "
+            "debated, with their effects. Use it when the player asks which debate to start or how the debate goes. "
+            "Do not use it for the estates' diet (Summon the Diet, game_crown_land): that is another thing. It opens "
+            "the parliament through its reminder and says plainly when the country has none or the game gives no way "
+            "in."
         ),
         input_schema=_obj({}, []),
     ),
     ToolSpec(
-        name="game_sejm_debate",
+        name="game_parliament_debate",
         kind="act",
         description=(
-            "Starts a Sejm debate on one issue (English name as in game_sejm_issues, or a unique part of it) and "
+            "Starts a parliament debate on one issue (English name as in game_parliament_issues, or a unique part of it) and "
             "checks that it is now the debated issue. Refuses when a debate already runs."
         ),
         input_schema=_obj({
@@ -126,8 +128,11 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         name="game_estate_privileges",
         kind="read",
         description=(
-            "Lists one estate's privileges: title, modifiers, effects, the change of loyalty, influence, crown land "
-            "share (landshare: negative = the crown loses land) and max absolutism, and whether it can be granted."
+            "All privileges one estate can get: title, modifiers, effects, the change of loyalty, influence, crown "
+            "land (negative: the crown loses land) and maximum absolutism, and whether it can be granted now. Use it "
+            "when the player asks which privilege to give or you want to recommend one: then add up the crown land "
+            "of everything you recommend. Do not use it to see which privileges an estate already has: the country "
+            "report names them."
         ),
         input_schema=_obj({"estate": ESTATE_SCHEMA, "keep_open": KEEP_OPEN_SCHEMA}, ["estate"]),
     ),
@@ -186,9 +191,11 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         name="game_edicts",
         kind="read",
         description=(
-            "The player's states: the edict set in each, since when, whether it can be changed yet, and the edicts on "
-            "offer. With `state` also the game's exact cost there. If it fails, do not repeat it: ask the player to "
-            "open the edicts himself."
+            "The player's states: the edict set in each, since when, whether it can be changed yet, and the "
+            "edicts on offer. With `state` also the exact cost there. Use it when the player asks about edicts, "
+            "develops provinces (Encourage Development makes it cheaper), spreads an institution or converts. Do not "
+            "use it otherwise: it opens a window for a dozen seconds. If it fails, do not repeat it: ask the player "
+            "to open the edicts himself."
         ),
         input_schema=_obj({
             "state": {"type": "string", "minLength": 2, "description": "State name as in the game, e.g. \"Wielkopolska\"."},

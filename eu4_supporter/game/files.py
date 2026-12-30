@@ -53,17 +53,15 @@ SEARCH_SPEC = ToolSpec(
     name=SEARCH_TOOL,
     kind="read",
     description=(
-        "Search the text files of the installed EU4 game (the game's own data, not the running "
-        "campaign): common/ (buildings, ideas, governments, modifiers, static_modifiers, defines, "
-        "estates, policies, ...), events/, decisions/, missions/, history/ (countries, provinces; only with "
-        "path_prefix \"history\"), "
-        "localisation/ (English only unless path_prefix names another language file), map/ and "
-        "interface/. Use it to find exact costs, modifiers, triggers, conditions and effects instead "
-        "of guessing, and to map ids to names: English localisation lines look like "
-        'KEY:0 "Name" (e.g. "marketplace" under common/buildings, "PROV262:" or "POL:" under localisation/). '
-        "Case-insensitive substring match; set regex=true for a Python regular expression. Returns "
-        "'path:line: text' lines, spread over the matching files when there are too many; then read the surrounding block with game_file_read. "
-        "Narrow with path_prefix (e.g. \"events/\", \"common/buildings\") - whole-game searches are slow."
+        "Searches the text files of the installed EU4 (the rules of the game, not the running campaign): common/ "
+        "(buildings, ideas, governments, static_modifiers, defines, estates, policies, ...), events/, decisions/, "
+        "missions/, history/ (only with path_prefix \"history\"), localisation/ (English), map/ and interface/. Use it "
+        "for an exact cost, modifier, condition or effect that the answer rests on, instead of guessing, and to turn "
+        "an id into a name (localisation lines look like KEY:0 \"Name\", e.g. \"PROV262:\" or \"POL:\"). Do not use it for "
+        "the state of a country, for opinions about what is worth it, or when a note labelled \"[fakt z plików gry]\" "
+        "already has the answer. Case-insensitive text; regex=true for a Python regular expression. Always narrow "
+        "with path_prefix (\"events/\", \"common/buildings\"): a search through the whole game is slow. Returns "
+        "'path:line: text'; read the block around a line with game_file_read."
     ),
     input_schema={
         "type": "object",
@@ -97,11 +95,10 @@ READ_SPEC = ToolSpec(
     name=READ_TOOL,
     kind="read",
     description=(
-        "Read lines of one text file of the installed EU4 game by its relative path, as returned by "
-        "game_files_search (e.g. \"common/buildings/00_buildings.txt\"). Lines come numbered; "
-        f"read at most {MAX_READ_LINES} lines per call and continue with start_line. Use it to see a "
-        "whole definition (a building, an event with its options, a decision with its trigger) once "
-        "search found where it starts."
+        "Reads numbered lines of one text file of the installed EU4 by its relative path. Use it to see a whole "
+        "definition (a building, an event with its options, a decision with its conditions) after game_files_search "
+        "found the line where it starts. Do not use it to look through a file from the top: search for the name first. "
+        f"At most {MAX_READ_LINES} lines per call; continue with start_line."
     ),
     input_schema={
         "type": "object",

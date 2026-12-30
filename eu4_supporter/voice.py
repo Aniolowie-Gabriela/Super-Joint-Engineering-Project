@@ -43,7 +43,7 @@ HINT = "Pytanie gracza o grę Europa Universalis IV, po polsku, z angielskimi na
 KEYWORDS = (
     *(name.replace("_", " ") for _slot, (_pl, names) in ADVISORS.items() for name in names),
     "EU4", "event", "Reddit", "Rzeczpospolita", "Zakon Krzyżacki", "Osmanie", "Mazowsze", "Moskwa", "Kastylia",
-    "sejm", "rywal", "unia personalna", "grupa idei", "przywilej", "dyscyplina", "morale", "dukaty",
+    "parlament", "sejmik stanów", "rywal", "unia personalna", "grupa idei", "przywilej", "dyscyplina", "morale", "dukaty",
 )
 """Nazwy, które bez podpowiedzi wychodzą jak „komendant” zamiast „commandant”."""
 

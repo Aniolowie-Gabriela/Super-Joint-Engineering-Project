@@ -14,7 +14,7 @@ from typing import Any
 OVERVIEW = "game_country_overview"
 STATE_TOOLS = frozenset({
     OVERVIEW, "game_advisor_candidates", "game_alerts", "game_edicts", "game_estate_privileges", "game_estates",
-    "game_events", "game_rival_candidates", "game_sejm_issues", "game_tooltip", "game_ui_read", "tongs_country",
+    "game_events", "game_rival_candidates", "game_parliament_issues", "game_tooltip", "game_ui_read", "tongs_country",
     "tongs_province", "tongs_ui_find", "tongs_units",
 })
 """Odczyty stanu gry. Bez plików gry i notatek: to wiedza ogólna, a nie sytuacja tego gracza."""

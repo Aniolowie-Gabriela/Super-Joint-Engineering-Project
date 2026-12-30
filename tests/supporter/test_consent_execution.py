@@ -115,7 +115,7 @@ CASES: dict[str, tuple[tuple[str, dict[str, Any]], dict[str, Any], str, str]] = 
         "Governing Capacity +100), nie cofniesz go przez 10 lat",
         "nadać przywilej Burghers Land Rights stanowi Burghers, korona straci 5 procent ziemi, nie cofniesz go przez 10 lat"),
     "game_crown_land": (
-        ("game_estates", {}), {"action": "sell_titles"},
+        ("game_country_overview", {}), {"action": "sell_titles"},
         "Sprzedać tytuły (10% ziem korony za złoto, kwoty jeszcze nie znam; teraz masz 30% ziem; następnym razem dopiero "
         "za 5 lat; nie da się tego cofnąć)",
         "sprzedać tytuły, czyli oddać 10 procent ziem korony za złoto, kwoty jeszcze nie znam"),
@@ -250,7 +250,7 @@ async def test_the_line_of_a_privilege_hides_no_cost(land: str, effects: str | N
 
 async def test_crown_land_names_the_risk_of_a_revolt_and_the_influence_of_a_diet() -> None:
     scene = Scene()  # loyalty 49%, 50%, 49%: under 30 after a loss of 20 for the first and the last
-    await scene.read("game_estates")
+    await scene.read("game_country_overview")
     call = await scene.plan("game_crown_land", action="seize_land")
     assert call.line_pl == ("Zabrać stanom 5% ziemi (stracą do 20 lojalności, a poniżej 30 grozi bunt; tak nisko mogą spaść: "
                             "Clergy (duchowieństwo), Burghers (mieszczanie); następnym razem dopiero za 5 lat; nie da się tego "
@@ -746,14 +746,13 @@ async def test_a_change_for_one_of_two_estates_of_a_kind_needs_its_full_name() -
     assert [e["privileges"] for e in scene.game.estates] == [0, 1, 1]
 
 
-@pytest.mark.parametrize("look", ["game_estates", "game_country_overview"])
-async def test_a_second_estate_of_a_kind_seen_later_makes_the_kind_unclear(look: str) -> None:
+async def test_a_second_estate_of_a_kind_seen_later_makes_the_kind_unclear() -> None:
     scene = Scene(mil="60")
     names = lambda *new: [e.update(name=n) for e, n in zip(scene.game.estates, new, strict=True)]  # noqa: E731
     names("Brahmins", "Rajputs", "Vaishyas")
     await scene.read("game_estate_privileges", estate="szlachta")
     names("Gurus", "Rajputs", "Nobility")   # the country became Sikh
-    await scene.read(look)
+    await scene.read("game_country_overview")
     wanted = {"privilege": "Land of Commerce"}
     assert "Rajputs, Nobility. Podaj pełną nazwę." in await scene.refused("game_estate_privilege_grant", estate="szlachta", **wanted)
     assert "(estate: Nobility)" in await scene.refused("game_estate_privilege_grant", estate="Nobility", **wanted)
@@ -788,7 +787,7 @@ async def test_a_view_that_stays_open_is_a_success_with_a_word_about_it() -> Non
 
 async def test_a_diet_without_its_event_says_so() -> None:
     scene = Scene()
-    await scene.read("game_estates")
+    await scene.read("game_country_overview")
     call = await scene.plan("game_crown_land", action="summon_diet")
     _nothing_happens(scene)
     out = await scene.bridge.perform(call)

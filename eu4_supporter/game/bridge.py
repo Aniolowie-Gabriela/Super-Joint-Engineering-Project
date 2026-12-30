@@ -60,9 +60,9 @@ EXCLUDED_TOOLS = frozenset({
 # nothing in the country. An allow list, so a new Tongs tool or procedure stays out until someone adds it.
 # No free clicks, keys or text here: any of them could agree to a dialog or pick an event option.
 ADVISOR_TOOLS = frozenset({
-    # state of the game
-    "tongs_state", "tongs_player", "tongs_country", "tongs_province", "tongs_units", "tongs_selection",
-    "tongs_cursor",
+    # other countries, provinces and armies. Not tongs_state, tongs_player and game_estates: the program reads the date,
+    # the player's country, its estates and crown land by itself and puts them with every question (state.py)
+    "tongs_country", "tongs_province", "tongs_units", "tongs_selection", "tongs_cursor",
     # what is on screen, and the game files
     "game_ui_windows", "game_ui_read", "game_tooltip", "game_screenshot", "tongs_ui_find",
     "game_files_search", "game_file_read",
@@ -71,12 +71,29 @@ ADVISOR_TOOLS = frozenset({
     "tongs_map_mode", "tongs_scroll",
     # ready-made reports (they open what they need and close it again)
     "game_events", "game_country_overview", "game_alerts", "game_advisor_candidates", "game_rival_candidates",
-    "game_sejm_issues", "game_estates", "game_estate_privileges", "game_edicts",
+    "game_parliament_issues", "game_estate_privileges", "game_edicts",
 })
+
+# Tongs describes what its commands return, not when a supporter needs them. This goes before its own text.
+TONGS_USE = {
+    "tongs_country": "Use it for ANOTHER country: its size, provinces, rivals, allies, truces and opinion of the player. Do not use "
+                     "it for the player's own country: its state is with the question.",
+    "tongs_province": "Use it when the advice is about one province (owner, cores, development). Do not use it for a list of "
+                      "provinces one by one: ask only for those the answer rests on.",
+    "tongs_units": "Use it to compare armies or to find where one stands. Do not use it to order anything.",
+    "tongs_selection": "Use it when the player says \"this province\". Do not use it for provinces he names.",
+    "tongs_cursor": "Use it when the player says \"here\" or \"this\" about something under his mouse. Do not use it otherwise.",
+    "tongs_ui_find": "Use it for a click_point or a sprite that game_ui_read does not show. Do not use it to read texts.",
+    "tongs_scroll": "Use it to bring the next rows of a list on screen. Do not use it on the map.",
+    "tongs_province_open": "Use it when the player is to click in a province's window, or to read it. Do not use it for facts "
+                           "tongs_province gives without opening anything.",
+    "tongs_province_goto": "Use it when the player asks where a place is. Do not use it unasked: it moves his camera.",
+    "tongs_map_mode": "Use it when the player asks to see something on the map (trade, religion). Do not use it unasked.",
+}
 
 # What the model may only propose (owner's decision 2026-12-27): ``plan`` turns the call into a sentence for the
 # player, ``perform`` runs it after his yes, and ``call`` always refuses it. Left out on purpose:
-# game_advisors_fill (spends nearly all the gold), game_sejm_debate (its start was never measured), diplomacy,
+# game_advisors_fill (spends nearly all the gold), game_parliament_debate (its start was never measured), diplomacy,
 # marches, dismissing alerts, event options, free clicks and keys.
 CONSENT_TOOLS = frozenset({
     "game_budget_set", "game_advisor_hire", "game_rivals_set", "game_estate_privilege_grant", "game_crown_land",
@@ -118,11 +135,9 @@ SCREENSHOT_SPEC = ToolSpec(
     name=SCREENSHOT_TOOL,
     kind="read",
     description=(
-        "Take a screenshot of the EU4 game window (works while it is covered) and see it as a JPEG "
-        "image, scaled to at most 1568 px on the long side. Use it to see what the player sees: open "
-        "windows, the map, tooltips, dialogs. Prefer the typed reads (tongs_state, tongs_province, "
-        "tongs_country, tongs_ui_find...) for exact numbers; the answer says how to convert image "
-        "pixels to click coordinates."
+        "A picture of the game window as the player sees it (works while the window is covered). Use it when the "
+        "player asks what you see, or when no other read shows the thing (the map, a picture). Do not use it for "
+        "numbers and texts: the typed reads give them exactly."
     ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
 )
@@ -130,18 +145,17 @@ UI_READ_SPEC = ToolSpec(
     name=UI_READ_TOOL,
     kind="read",
     description=(
-        "Read the game's interface as short plain lines, one per useful widget: buttons (with their "
-        "text, [wyłączony] when disabled), texts, edit boxes and check boxes; icons, backgrounds, rects "
-        "and map icons are left out. Each line starts with the widget kind and the widget's FULL path, "
-        "which is a selector you can pass to game_ui_read and game_tooltip. Widgets of one place share a line: "
-        "'tekst topbar/: text_gold \"58\", text_ADM \"42\"'; there the selector is the path before the colon "
-        "plus the name (topbar/text_gold). A row of a list (path ending in "
-        "[n]) with one button is one line: the button, then the row's texts after ' — '. Without a "
-        "selector it reads every open window (long); pass a window or part of one, e.g. \"topbar\" "
-        "for gold, manpower, stability, monarch points and envoys, \"countrycourtview\", "
-        "\"countrydiplomacyview//diploaction_list\", \"DefaultConfirm\". A selector is a path from a "
-        "window or from // (anywhere); names take * and ?, filters: [2], [type=button], [text~=...] (contains), "
-        "[enabled], [disabled]. Use game_ui_windows first to see which windows are open."
+        "Reads an open game window as short lines, one per widget: buttons (with [wyłączony] when disabled), texts, "
+        "edit boxes and check boxes. Use it for a window the player has open or one you have just opened. Do not use "
+        "it for what stands in the game state with the question, or when a ready-made report covers the matter "
+        "(advisors, rivals, privileges, edicts). Pass a window or a part of one as the selector (\"countrycourtview\", "
+        "\"countrydiplomacyview//diploaction_list\", \"DefaultConfirm\"); without it every open window is read, which is "
+        "long. Each line starts with the kind and the FULL path of the widget, and that path is a selector for "
+        "game_ui_read and game_tooltip. Widgets of one place share a line: 'tekst topbar/: text_gold \"58\", text_ADM "
+        "\"42\"'; there the selector is the path before the colon plus the name (topbar/text_gold). A list row (path "
+        "ending in [n]) with one button is one line: the button, then the texts of the row after ' — '. In a "
+        "selector // means anywhere below, names take * and ?, filters are [2], [type=button], [text~=...] "
+        "(contains), [enabled], [disabled]."
     ),
     input_schema={
         "type": "object",
@@ -173,11 +187,11 @@ UI_WINDOWS_SPEC = ToolSpec(
     name=UI_WINDOWS_TOOL,
     kind="read",
     description=(
-        "Names of the game's open top-level windows (e.g. topbar, outliner, countryview, "
-        "countrycourtview, provinceview, DefaultConfirm, menu), without map icons, and the current "
-        "tooltip text when one is shown. Only windows actually on screen: the game keeps closed views "
-        "in its widget tree, so it checks them with the pointer (\"(niepewne)\": the player's mouse "
-        "had it, unsure). Cheap: use it to see what is open before game_ui_read."
+        "The names of the windows now on screen (topbar, outliner, countryview, countrycourtview, provinceview, "
+        "DefaultConfirm, menu, ...) and the tooltip text when one is shown. Use it first when the player asks about "
+        "something he has open (\"which one do I pick?\") and there is no event. Do not use it before a ready-made "
+        "report: those open what they need. \"(niepewne)\" after a name: the player's mouse was in the way, so it is "
+        "not sure."
     ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
 )
@@ -185,10 +199,11 @@ TOOLTIP_SPEC = ToolSpec(
     name=TOOLTIP_TOOL,
     kind="read",
     description=(
-        "Hover the game's pointer over a widget or a point and return the game's tooltip there (full "
-        "text), e.g. why a button is disabled or what a number is made of. Give `selector` (a widget "
-        "path from game_ui_read) or client pixel `x` and `y`. Answers 'brak podpowiedzi' when the game "
-        "shows none. It moves only the game's pointer, nothing is clicked."
+        "The game's own tooltip for a widget or a point: why a button is disabled, what a number is made of, what an "
+        "effect does. Use it when the answer hangs on exactly that. Do not use it to go through a list one by one: "
+        "the reports list privileges, advisors and rivals with their effects. Give `selector` (a widget path from "
+        "game_ui_read) or client pixels `x` and `y`. It only moves the game's pointer and clicks nothing; \"brak "
+        "podpowiedzi\": the game shows none."
     ),
     input_schema={
         "type": "object",
@@ -204,10 +219,10 @@ EVENTS_SPEC = ToolSpec(
     name=EVENTS_TOOL,
     kind="read",
     description=(
-        "The events now open on the player's screen: title, description, the options as shown (number, text, "
-        "option key, disabled or not) and the event's definition from the game files with what every option "
-        "really does. Match an option to its block by the option key: the block with the same name. Options "
-        "whose trigger fails are not shown in the game. Chooses nothing."
+        "The events now open on the player's screen: title, description, the options as shown (number, text, option "
+        "key, disabled or not) and the definition from the game files with what every option really does. Use it "
+        "whenever the player asks what to pick and an event may be open. Do not use it to choose: it only reads. "
+        "Match an option to its block by the option key; options whose trigger fails are not shown in the game."
     ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
 )
@@ -665,13 +680,14 @@ class TongsGameBridge(GameBridge):
             name = str(_field(tool, "name"))
             if name in EXCLUDED_TOOLS or not name.startswith("tongs_"):
                 continue
+            use = TONGS_USE.get(name, "") if self._read_only else ""
             schema = json.loads(json.dumps(
                 _field(tool, "input_schema", "inputSchema") or {"type": "object", "properties": {}}))
             for own in ("expect_pid", "expect_start_ms"):   # the model never sees the process id: see PLUMBING
                 (schema.get("properties") or {}).pop(own, None)
             specs.append(ToolSpec(
                 name=name,
-                description=str(_field(tool, "description") or "").split("\n\nWith expect_pid")[0],
+                description="\n".join(filter(None, (use, str(_field(tool, "description") or "").split("\n\nWith expect_pid")[0]))),
                 input_schema=schema,
                 kind=_kind(types.get(name), _field(tool, "annotations")),
             ))

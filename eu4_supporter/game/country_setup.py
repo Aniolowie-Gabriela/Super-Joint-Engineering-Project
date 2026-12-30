@@ -1,7 +1,7 @@
 """Country set-up procedures ("Ustaw kraj"): fixed code, zero model tokens, seconds each.
 
 One fast overview (``game_country_overview``) so the model can plan the whole start in one step,
-then one procedure per start action: rivals, Sejm debate, estates and privileges, crown land
+then one procedure per start action: rivals, parliament debate, estates and privileges, crown land
 actions, budget sliders, a general. Each works only through the bridge's Tongs calls (``_Run``),
 verifies its effect by reading the interface again and closes what it opened. Paths and the
 pitfalls they work around were measured live on EU4 1.37.5 (docs/ui-map-1.37.md):
@@ -23,9 +23,10 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from eu4_supporter.campaign import date_key
 from eu4_supporter.contracts import ToolOutcome
 from eu4_supporter.game.estates import clear_effects, estate_pl, estate_short, meant_estates, unclear_estate
 from eu4_supporter.game.setup_specs import MAX_RIVALS
@@ -38,6 +39,7 @@ from eu4_supporter.game.procedures import (
     TABS_PL,
     VIEWS,
     LEADER_DIALOG,
+    MAP_TOOLTIP,
     MULTI_UNIT,
     POLL_TRIES,
     SINGLE_UNIT,
@@ -84,6 +86,7 @@ CAP_OVERVIEW = 240
 EXPENSES_PL = {"interest": "odsetki od pożyczek", "fort maintenance": "utrzymanie fortów"}
 """Expenses the budget line names; each is a row of the economy view (measured 1.37.5, English UI)."""
 CAP_BRIEF = 70
+NEW_PRIVILEGES = 6         # tooltips of privileges not named yet per read: ~1.3 s of the player's mouse each, once per privilege
 NEW_ALERTS, NEW_ALERTS_BRIEF = 5, 2   # tooltips of new alert icons per read (up to 12 steps each, once per icon)
 CAP_SETUP = 200
 MAX_SCROLLS = 12          # list scroll clicks while bringing one row into view
@@ -110,6 +113,10 @@ SELECT_RIVALS = "countrydiplomacyview/select_rivals_window"
 RIVAL_LIST = SELECT_RIVALS + "/list"
 RIVAL_BACK = SELECT_RIVALS + "/back"
 EXPENSES = "countryeconomyview/expenses_listbox"
+LOANS = "countryeconomyview/countryeconomyview_repayloan"   # the list of loans, inside the economy tab (countryeconomyview.gui)
+LOANS_UNREAD = "są, ale liczby i kwoty nie odczytałem"
+_LOAN = re.compile(r"([\d.,]+)\s*¤ with interest\s*([\d.]+)\s*%")   # CV_ECONOMY_LOAN_AMOUNT_INTEREST, localisation 1.37.5
+_DATE = re.compile(r"\d+\.\d+\.\d+")
 OUTLINER = "outliner"
 WAR_SCORES = "menubar//waroverview_shieldItem*/progress"  # one shield per war, bottom right (menubar.gui)
 OUTLINER_ROWS = 40
@@ -152,10 +159,10 @@ LEADER_TITLE = "confirm new leader"
 
 TREATIES = (("alliance", "sojusze"), ("royal_marriage", "małżeństwa"), ("subjects", "poddani"))
 
-SEJM_FRAMES = {50: "brak debaty", 51: "za mało miejsc w Sejmie"}
+PARLIAMENT_FRAMES = {50: "brak debaty", 51: "za mało miejsc w parlamencie"}
 NO_DEBATE_FRAME = 50
-NO_SEJM_PL = ("Nie mogę otworzyć Sejmu: gra nie pokazuje alertu Sejmu. Albo ten kraj nie ma Sejmu, albo debata "
-              "już trwa (wtedy ten alert znika), a gra nie ma innej drogi do okna Sejmu.")
+NO_PARLIAMENT_PL = ("Nie mogę otworzyć parlamentu: gra nie pokazuje alertu parlamentu. Albo ten kraj nie ma parlamentu, albo debata "
+              "już trwa (wtedy ten alert znika), a gra nie ma innej drogi do okna parlamentu.")
 
 SLIDER_LABELS = {
     "army_maintenance": "army maintenance", "fleet_maintenance": "fleet maintenance",
@@ -170,6 +177,7 @@ SLIDER_PL = {
 
 CROWN_SPRITES = {"sell_titles": "gfx_sale_of_titles", "summon_diet": "gfx_summon_the_diet", "seize_land": "gfx_seize_land"}
 CROWN_PL = {"sell_titles": "sprzedaż tytułów", "summon_diet": "zwołanie sejmiku stanów", "seize_land": "zajęcie ziemi stanów"}
+CROWN_EN = {"sell_titles": "Sale of Titles", "summon_diet": "Summon the Diet", "seize_land": "Seize Land"}
 CROWN_DONE_PL = {"sell_titles": "Sprzedałem tytuły", "summon_diet": "Zwołałem sejmik stanów", "seize_land": "Zająłem ziemię stanów"}
 CROWNLAND_SPRITE = "gfx_crownland"
 # words of each action's DefaultConfirm title (measured "Confirm Seize Land", "Confirm Sale of Titles")
@@ -291,10 +299,20 @@ class Estate:
     privileges: str
     path: str
     visible: bool = True
+    granted: list[str] = field(default_factory=list)   # names of the privileges it has, as far as they are known
+
+    @property
+    def has(self) -> int:
+        """How many privileges it has: "1 / 6"."""
+        number = self.privileges.partition("/")[0].strip()
+        return int(number) if number.isdecimal() else 0
 
     def line(self) -> str:
+        names = ", ".join(self.granted)
+        if self.granted and len(self.granted) < self.has:
+            names += f" i {self.has - len(self.granted)} bez odczytanej nazwy"
         return (f"{estate_pl(self.name)}: lojalność {self.loyalty or '?'}, wpływ {self.influence or '?'}, "
-                f"przywileje {self.privileges or '?'}")
+                f"przywileje {self.privileges or '?'}" + (f" ({names})" if names else ""))
 
 
 def estates_at_risk(estates: Iterable[Estate]) -> list[str]:
@@ -480,10 +498,10 @@ class CountrySetup:
                 return await self.rival_candidates()
             case "game_rivals_set":
                 return await self.rivals_set(list(args["tags"]))
-            case "game_sejm_issues":
-                return await self.sejm_issues()
-            case "game_sejm_debate":
-                return await self.sejm_debate(str(args["issue"]))
+            case "game_parliament_issues":
+                return await self.parliament_issues()
+            case "game_parliament_debate":
+                return await self.parliament_debate(str(args["issue"]))
             case "game_estates":
                 return await self.estates(keep)
             case "game_estate_privileges":
@@ -743,7 +761,7 @@ class CountrySetup:
             advisors: list[tuple[int, str]] | None = None
             estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None
             sliders: list[Slider] | None = None
-            finance = ""
+            finance = loans = ""
             generals: tuple[str, bool] | None = None
             technology: list[tuple[str, str, str]] = []
             view = ""
@@ -756,7 +774,7 @@ class CountrySetup:
                     view = VIEWS.get(current or "", "")
                     readers: dict[str, tuple[str, Callable[[], Awaitable[Any]]]] = {
                         "court": ("doradcy", lambda: self._advisors(run)),
-                        "estates": ("stany", lambda: self._read_estates(run)),
+                        "estates": ("stany", lambda: self._named_estates(run)),
                         "economy": ("gospodarka", lambda: self._economy(run)),
                         "military": ("generałowie", lambda: self._generals(run)),
                         "technology": ("technologia", lambda: self._technology(run)),
@@ -774,7 +792,7 @@ class CountrySetup:
                                 continue  # where the view stands now is not known: keep the last good one
                         view = VIEWS[tab]
                     advisors, estates = got.get("court"), got.get("estates")
-                    finance, sliders = got.get("economy") or ("", None)
+                    finance, loans, sliders = got.get("economy") or ("", "", None)
                     generals = got.get("military")
                     technology = got.get("technology") or []
                     self._saw_country(top, estates, sliders, generals)
@@ -795,6 +813,8 @@ class CountrySetup:
             lines.append(self._topbar_line(top))
             if finance:
                 lines.append(finance)
+            if loans:
+                lines.append(f"Pożyczki: {loans}.")
             if wars is not None:
                 lines.append(self._wars_line(wars))
             if outliner is not None:
@@ -806,8 +826,8 @@ class CountrySetup:
                 lines.append(self._advisors_line(advisors))
             lines.append(self._rivals_line(self._rivals_of(diplomacy, tag), alerts))
             lines += self._treaties_lines(diplomacy, tag)
-            if sejm := self._sejm_line(alerts):
-                lines.append(sejm)
+            if parliament := self._parliament_line(alerts):
+                lines.append(parliament)
             if estates is not None:
                 lines += self._estates_lines(*estates)
             if sliders is not None:
@@ -832,7 +852,7 @@ class CountrySetup:
             elif remaining:
                 lines.append(f"Zostały otwarte okna: {', '.join(remaining)}.")
             outcome = _outcome(lines, "Sprawdziłem stan kraju")
-            outcome.values = self._values(top, seen_alerts, wars, diplomacy, tag, finance, sliders, advisors, estates)
+            outcome.values = self._values(top, seen_alerts, wars, diplomacy, tag, finance, sliders, advisors, estates, loans)
             if technology:
                 outcome.values["technologia"] = ", ".join(f"{kind} {level}" for kind, level, _ in technology)
             return outcome
@@ -926,7 +946,7 @@ class CountrySetup:
     def _values(self, top: Mapping[str, tuple[str, bool]] | None, alerts: list[_Alert] | None, wars: list[str] | None,
                 diplomacy: Mapping[str, Any] | None, tag: str, finance: str = "", sliders: list[Slider] | None = None,
                 advisors: list[tuple[int, str]] | None = None,
-                estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None) -> dict[str, str]:
+                estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None, loans: str = "") -> dict[str, str]:
         """What was read, by the names of ``state.FIELDS``. A part that was not read is left out, never empty."""
         found: dict[str, str] = {}
 
@@ -951,11 +971,14 @@ class CountrySetup:
         for part in finance.rstrip(".").partition(": ")[2].split(", ") if finance else ():
             name, _, value = part.rpartition(" ")
             put("odsetki" if name.startswith("odsetki") else name, value)
+        put("pożyczki", loans)
         if sliders:
             put("suwaki budżetu", ", ".join(f"{s.label} {s.percent:.0f}%" for s in sliders))
         many("doradcy", None if advisors is None else [who for _, who in advisors if _norm(who) not in ("", "no advisor")])
         if estates is not None:
             many("stany", [e.line() for e in estates[0]])
+            if any(e.granted for e in estates[0]) and all(len(e.granted) == e.has for e in estates[0]):   # half a list would look like a loss
+                many("przywileje", [name for e in estates[0] for name in e.granted])
             put("ziemie korony", estates[1])
         return found
 
@@ -983,16 +1006,16 @@ class CountrySetup:
         return line + "."
 
     @staticmethod
-    def _sejm_line(alerts: list[_Alert]) -> str:
-        states = [SEJM_FRAMES[a.frame] for a in alerts
-                  if a.sprite.lower() == ALERT_ICONS and a.frame in SEJM_FRAMES]
+    def _parliament_line(alerts: list[_Alert]) -> str:
+        states = [PARLIAMENT_FRAMES[a.frame] for a in alerts
+                  if a.sprite.lower() == ALERT_ICONS and a.frame in PARLIAMENT_FRAMES]
         if not states:
-            return ""  # most countries have no Sejm: a line about it only invited advice about it
-        if SEJM_FRAMES[NO_DEBATE_FRAME] not in states:
+            return ""  # most countries have no parliament: a line about it only invited advice about it
+        if PARLIAMENT_FRAMES[NO_DEBATE_FRAME] not in states:
             # e2e 2026-12-10: only "Too few seats" while "Fund Expansion of Universities" was debated. The
-            # country has a Sejm (an alert of it is up) and "No Debate" is not: a debate is going on.
-            states.append("debata zapewne trwa (nie ma alertu „brak debaty”; temat podaje game_sejm_issues)")
-        return "Sejm: " + "; ".join(states) + "."
+            # country has a parliament (an alert of it is up) and "No Debate" is not: a debate is going on.
+            states.append("debata zapewne trwa (nie ma alertu „brak debaty”; temat podaje game_parliament_issues)")
+        return "Parlament (Parliament): " + "; ".join(states) + "."
 
     @staticmethod
     def _crown_effect(crown: str | None) -> str:
@@ -1005,11 +1028,12 @@ class CountrySetup:
 
     @staticmethod
     def _estates_lines(estates: list[Estate], crown: str | None, actions: list[CrownAction]) -> list[str]:
-        lines = ["Stany: " + ("; ".join(e.line() for e in estates) or "nie znalazłem") + "."]
-        land = f"Ziemie korony: {crown or '?'}{CountrySetup._crown_effect(crown)}"
+        lines = ["Stany (Estates): " + ("; ".join(e.line() for e in estates) or "nie znalazłem") + "."]
+        land = f"Ziemie korony (Crown Land): {crown or '?'}{CountrySetup._crown_effect(crown)}"
         if actions:
             land += "; akcje: " + ", ".join(
-                f"{CROWN_PL.get(a.key, a.key)} ({'dostępna' if a.enabled else 'niedostępna'})" for a in actions)
+                f"{CROWN_PL.get(a.key, a.key)} ({CROWN_EN.get(a.key, '?')}; {'dostępna' if a.enabled else 'niedostępna'})"
+                for a in actions)
         lines.append(land + ".")
         return lines
 
@@ -1063,6 +1087,30 @@ class CountrySetup:
                                        _index(node), _visible(node)))
         return estates, crown, actions
 
+    async def _named_estates(self, run: _Run) -> tuple[list[Estate], str | None, list[CrownAction]]:
+        """``_read_estates`` with the names of the granted privileges. The view shows them only as icons; the name is the
+        first line of an icon's tooltip (recordings of 2026-12-27), so each is hovered once and remembered."""
+        estates, crown, actions = await self._read_estates(run)
+        known, left = self.p.seen.granted, NEW_PRIVILEGES
+        for estate in estates:
+            if not estate.has:
+                continue
+            nodes = await run.tree(f"{estate.path}/privileges_list", depth=2, every=True)
+            icons = [icon for item in _rows(nodes, "estate_privilege_item")
+                     if (icon := _child(item, "privilege_button")) is not None and _visible(icon)]
+            for number, icon in enumerate(icons[:estate.has]):
+                key = (estate.name, estate.has, number, str(icon.get("sprite") or ""))
+                if key not in known and left and estate.visible and (point := _point(icon)) is not None:
+                    left -= 1
+                    text = await run.hover_text(point)
+                    if text and not MAP_TOOLTIP.search(text):
+                        known[key] = _one_line(text.splitlines()[0], 60)
+                    else:
+                        left = 0   # each miss is three tries with the mouse held: the rest waits for the next report
+                if key in known:
+                    estate.granted.append(known[key])
+        return estates, crown, actions
+
     async def _read_sliders(self, run: _Run) -> list[Slider]:
         """The budget sliders; each belongs to the expense label above it (tree order, measured)."""
         nodes = await self._tree_until(run, EXPENSES, depth=3)
@@ -1088,8 +1136,8 @@ class CountrySetup:
                 label = ""
         return sliders
 
-    async def _economy(self, run: _Run) -> tuple[str, list[Slider]]:
-        """(the budget line, the sliders). The line is extra: without its texts the sliders still count."""
+    async def _economy(self, run: _Run) -> tuple[str, str, list[Slider]]:
+        """(the budget line, the loans, the sliders). The texts are extra: without them the sliders still count."""
         sliders = await self._read_sliders(run)
         nodes = await run.tree(VIEWS["economy"], depth=3, every=True)
         parts = [f"{pl} {text}" for name, pl in (("incomes_total", "dochody"), ("expenses_total", "wydatki"),
@@ -1097,7 +1145,39 @@ class CountrySetup:
         for row in _rows(nodes, "countryeconomyview_listitem"):
             if (name := EXPENSES_PL.get(_norm(_text(_child(row, "name"))))) and (value := _text(_child(row, "value"))):
                 parts.append(f"{name} {value}")
-        return ("Budżet miesięczny: " + ", ".join(parts) + "." if parts else ""), sliders
+        interest = next((number for row in _rows(nodes, "countryeconomyview_listitem")
+                         if _norm(_text(_child(row, "name"))) == "interest"
+                         and (number := parse_number(_text(_child(row, "value")))) is not None), None)
+        try:
+            loans = "" if interest is None else await self._loans(run) if interest else "brak"
+        except _Fail as f:   # an extra: the budget and the sliders are already read
+            run.trace.append(f"loans: {f.detail or f.message_pl}")
+            loans = LOANS_UNREAD
+        return ("Budżet miesięczny: " + ", ".join(parts) + "." if parts else ""), loans, sliders
+
+    async def _loans(self, run: _Run) -> str:
+        """How many loans, how much and when the first is due, from the game's own list ("Click here to show a window
+        with your loans"). It lies inside the economy tab, so it goes with it even when Back fails. Not measured live
+        yet: when the list does not show, the tooltip of the repay button tells the number and the sum, as long as the
+        player can afford them (recording of 2026-12-29)."""
+        await run.click(f"{VIEWS['economy']}/repay_loan", "lista pożyczek", soft=True, retry=False)
+        await run.wait(WAIT_SHORT)
+        nodes = await run.tree(LOANS, depth=4, every=True) if await self._drawn(run, LOANS, tries=POLL_TRIES) else []
+        found = [(float(m[1].replace(",", "")), m[2], _DATE.search(_text(_child(row, "loan_expire"))))
+                 for row in _rows(nodes, "countryeconomyview_loanrepayitem")
+                 if (m := _LOAN.search(_text(_child(row, "loan_amount_interest"))))]
+        if nodes:
+            await run.click(f"{LOANS}/back_button", "zamknij listę pożyczek", soft=True, retry=False)
+            await run.wait(WAIT_SHORT)
+        if found:
+            rates = ", ".join(f"{sum(rate == r for _, r, _ in found)}× {rate}%" for rate in dict.fromkeys(r for _, r, _ in found))
+            due = min((d[0] for *_, d in found if d), key=date_key, default="")
+            return f"{len(found)} na razem {sum(a for a, *_ in found):.0f}¤ ({rates})" + (f", pierwsza do spłaty {due}" if due else "")
+        buttons = await run.find_all(f"{VIEWS['economy']}/repay_all_loans", limit=1)
+        tip = await run.tooltip_at(_point(buttons[0])) if buttons else ""
+        if m := re.search(r"Repay (\d+) loans.*?cost ([\d.,]+)", tip):
+            return f"co najmniej {m[1]}, spłata razem {m[2]}¤"
+        return LOANS_UNREAD
 
     async def _technology(self, run: _Run) -> list[tuple[str, str, str]]:
         """(ADM/DIP/MIL, level, what the next one costs extra) from the technology view."""
@@ -1412,30 +1492,30 @@ class CountrySetup:
             summary += f". Nie ustawiłem: {', '.join(left)}"
         return _outcome(lines, summary)
 
-    # ================================================================ Sejm
+    # ================================================================ parliament
 
     async def _open_parliament(self, run: _Run) -> bool:
-        """The Sejm window, through its alert (the only way in, measured). Returns ``fast``: the game
-        is paused and only the HUD, the country views and the Sejm are up (clicks by point are safe)."""
+        """The parliament window, through its alert (the only way in, measured). Returns ``fast``: the game
+        is paused and only the HUD, the country views and the parliament are up (clicks by point are safe)."""
         roots = await self.p._roots(run)
         if PARLIAMENT not in roots or not await self.p._node_drawn(run, roots[PARLIAMENT]):
             alerts = await self.p._read_alerts(run)
-            alert = next((a for a in alerts if a.sprite.lower() == ALERT_ICONS and a.frame in SEJM_FRAMES), None)
+            alert = next((a for a in alerts if a.sprite.lower() == ALERT_ICONS and a.frame in PARLIAMENT_FRAMES), None)
             if alert is None:
-                raise _Fail(NO_SEJM_PL, "no Sejm alert (frames 50/51)")
+                raise _Fail(NO_PARLIAMENT_PL, "no parliament alert (frames 50/51)")
             await self.p._click_alert(run, alert, "left")
-            self.p.kept = None  # measured 2026-12-10: the Sejm window closes the country view
-            # after our own click the tree tells (measured: a closed Sejm window leaves the tree)
+            self.p.kept = None  # measured 2026-12-10: the parliament window closes the country view
+            # after our own click the tree tells (measured: a closed parliament window leaves the tree)
             if not await self._drawn(run, PARLIAMENT, tries=POLL_TRIES):
-                raise _Fail("Kliknąłem alert Sejmu, ale okno Sejmu się nie otworzyło.", "parliament_window not shown")
+                raise _Fail("Kliknąłem alert parlamentu, ale okno parlamentu się nie otworzyło.", "parliament_window not shown")
             roots[PARLIAMENT] = {}
         return await self.p._fast(run, roots, PARLIAMENT)
 
     async def _issue_list_back(self, run: _Run, point: tuple[int, int] | None, fast: bool) -> None:
-        """Back on the issue list, before the Sejm's Close. Measured 2026-12-10 (1920×1080): the list
-        window's background (579..1343 × 72..1034) lies over the Sejm window's Close button (998..1221 ×
-        992..1038), so a Close by point with the list up lands on the list. Back sits between the Sejm's
-        Reset and Close, so a Back by point after the list went lands on the Sejm's background. Best effort."""
+        """Back on the issue list, before the parliament's Close. Measured 2026-12-10 (1920×1080): the list
+        window's background (579..1343 × 72..1034) lies over the parliament window's Close button (998..1221 ×
+        992..1038), so a Close by point with the list up lands on the list. Back sits between the parliament's
+        Reset and Close, so a Back by point after the list went lands on the parliament's background. Best effort."""
         run.cleanup = True
         try:
             answer = await run.tap(ISSUE_BACK, point, "Wstecz na liście spraw", fast=fast and point is not None)
@@ -1448,8 +1528,8 @@ class CountrySetup:
 
     async def _leave_parliament(self, run: _Run, state: Parliament | None, fast: bool,
                                 listed: tuple[int, int] | None | bool = False) -> list[str]:
-        """Closes the Sejm window with its close button (by point when ``fast``) and checks it went; the
-        slow family close (dialogs and the Sejm only) when it stays. A country view kept open stays.
+        """Closes the parliament window with its close button (by point when ``fast``) and checks it went; the
+        slow family close (dialogs and the parliament only) when it stays. A country view kept open stays.
         ``listed``: the issue list was opened (its Back's point, or True without one): Back first."""
         if listed is not False:
             await self._issue_list_back(run, None if listed is True else listed, fast)
@@ -1457,23 +1537,23 @@ class CountrySetup:
             run.cleanup = True
             try:
                 if fast and state.close_point is not None:
-                    answer = await run.tap(f"{PARLIAMENT}/close_button", state.close_point, "zamknij Sejm", fast=True)
+                    answer = await run.tap(f"{PARLIAMENT}/close_button", state.close_point, "zamknij parlament", fast=True)
                 else:
-                    answer = await run.click(f"{PARLIAMENT}/close_button", "zamknij Sejm", soft=True, retry=False)
+                    answer = await run.click(f"{PARLIAMENT}/close_button", "zamknij parlament", soft=True, retry=False)
                 if answer.get("ok") is True and not await self._drawn(run, PARLIAMENT):
                     return []
             except _RegistryBroken:
                 raise
             except _Fail as f:
-                run.trace.append(f"closing the Sejm: {f.detail or f.message_pl}")
+                run.trace.append(f"closing the parliament: {f.detail or f.message_pl}")
         return await self.p._close_views(run, (CONFIRM, PARLIAMENT))
 
     async def _read_parliament(self, run: _Run) -> Parliament:
         # polled: live 2026-12-10 one read right after the alert click came back empty (1 of 4 runs),
-        # while the Sejm window was up (it closes the country view as it opens)
+        # while the parliament window was up (it closes the country view as it opens)
         nodes = await self._tree_until(run, PARLIAMENT, depth=1)
         if not nodes:
-            raise _Fail("Okno Sejmu zniknęło.", "parliament_window not shown")
+            raise _Fail("Okno parlamentu zniknęło.", "parliament_window not shown")
 
         def shown_text(name: str) -> str:
             node = _named(nodes, name)
@@ -1523,12 +1603,12 @@ class CountrySetup:
         back[:] = [_point(node) if node is not None and _visible(node) else None]
         issues = await self._read_issues(run)
         if not issues:
-            raise _Fail("Lista spraw do debaty w Sejmie jest pusta.", "no new_issue_entry")
+            raise _Fail("Lista spraw do debaty w parlamencie jest pusta.", "no new_issue_entry")
         return issues
 
     @staticmethod
     def _parliament_lines(state: Parliament) -> list[str]:
-        head = f"{state.title or 'Sejm'}: {state.seats or 'liczba miejsc nieznana'}."
+        head = f"{state.title or 'Parlament'}: {state.seats or 'liczba miejsc nieznana'}."
         if state.current:
             head += f" Trwa debata — {state.current}"
             if state.chance_win or state.chance_end:
@@ -1540,7 +1620,7 @@ class CountrySetup:
             head += " Nie ma debaty."
         return [head]
 
-    async def sejm_issues(self) -> ToolOutcome:
+    async def parliament_issues(self) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             issues: list[Issue] = []
             state: Parliament | None = None
@@ -1560,12 +1640,12 @@ class CountrySetup:
                 lines += [f"{i.index}. {i.name} — {i.effect}" for i in issues]
             elif not state.current:
                 lines.append("Gra nie pozwala teraz rozpocząć debaty (przycisk nieaktywny).")
-            lines.append(self._closed_line(remaining, "Okno Sejmu"))
-            return _outcome(lines, "Sprawdziłem Sejm")
+            lines.append(self._closed_line(remaining, "Okno parlamentu"))
+            return _outcome(lines, "Sprawdziłem parlament")
 
         return await self.p._guarded(CAP_SETUP, body)
 
-    async def sejm_debate(self, issue: str) -> ToolOutcome:
+    async def parliament_debate(self, issue: str) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             facts: list[str] = []
             state: Parliament | None = None
@@ -1575,14 +1655,14 @@ class CountrySetup:
                 fast = await self._open_parliament(run)
                 state = await self._read_parliament(run)
                 if state.current:
-                    raise _Fail(f"W Sejmie trwa już debata: {state.current}. Nową można zacząć po jej końcu.",
+                    raise _Fail(f"W parlamencie trwa już debata: {state.current}. Nową można zacząć po jej końcu.",
                                 "current_issue shown")
                 if not state.start_shown or not state.start_enabled:
                     tip = await run.tooltip_at(state.start_point)
                     raise _Fail("Gra nie pozwala teraz rozpocząć debaty" + (f": {tip}" if tip else "."),
                                 "start_issue disabled")
                 issues = await self._open_issue_list(run, state, fast, back)
-                chosen = _pick_by_name(issues, issue, lambda i: i.name, "sprawy w Sejmie")
+                chosen = _pick_by_name(issues, issue, lambda i: i.name, "sprawy w parlamencie")
                 shown: list[int] = []
 
                 async def read() -> list[Issue]:
@@ -1611,18 +1691,18 @@ class CountrySetup:
                     if attempt + 1 < POLL_TRIES:
                         await run.wait(WAIT_OPEN)
                 else:
-                    raise _Fail(f"Wybrałem sprawę „{pick.name}”, ale Sejm nie pokazuje jej jako debaty.",
+                    raise _Fail(f"Wybrałem sprawę „{pick.name}”, ale parlament nie pokazuje jej jako debaty.",
                                 f"current_issue {after.current!r}")
             except _Fail as f:
-                if back and await self._drawn(run, ISSUE_WINDOW):  # the list covers the Sejm's Close
+                if back and await self._drawn(run, ISSUE_WINDOW):  # the list covers the parliament's Close
                     await self._issue_list_back(run, None, False)
                 await self.p._close_views(run, (CONFIRM, PARLIAMENT))
                 return _failure(f.message_pl, f.detail, run, facts)
             remaining = await self._leave_parliament(run, after, fast)
-            lines = [f"Rozpocząłem debatę w Sejmie: {pick.name}.", f"Efekt: {pick.effect}"]
+            lines = [f"Rozpocząłem debatę w parlamencie: {pick.name}.", f"Efekt: {pick.effect}"]
             lines += self._parliament_lines(after) + facts
-            lines.append(self._closed_line(remaining, "Okno Sejmu"))
-            return _outcome(lines, f"Rozpocząłem debatę w Sejmie: {pick.name}")
+            lines.append(self._closed_line(remaining, "Okno parlamentu"))
+            return _outcome(lines, f"Rozpocząłem debatę w parlamencie: {pick.name}")
 
         return await self.p._guarded(CAP_SETUP, body, acts=True)
 

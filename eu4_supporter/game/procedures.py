@@ -208,8 +208,8 @@ ALERT_FRAMES: dict[int, str] = {
     9: "Truce will expire",
     16: "Disputed Succession",
     43: "Too few rivals",
-    50: "No Debate in Sejm.",
-    51: "Too few Seats in Sejm.",
+    50: "No Debate in Parliament.",
+    51: "Too few Seats in Parliament.",
     11: "You can build province improvements",  # measured live 2026-12-10 (e2e)
     14: "National Decisions Available",         # from the tester's recordings, 2026-12-29
     37: "Too many diplomatic relations",
@@ -227,11 +227,11 @@ ALERT_TITLES_PL: dict[str, str] = {
     "disputed succession": "Sporne następstwo tronu",
     "you can convert provinces to catholic": "Możesz nawracać prowincje na katolicyzm",
     "too few rivals": "Za mało rywali",
-    "no debate in sejm": "Brak debaty w Sejmie",
-    "too few seats in sejm": "Za mało miejsc w Sejmie",
+    "no debate in parliament": "Brak debaty w parlamencie",
+    "too few seats in parliament": "Za mało miejsc w parlamencie",
     "your corruption is growing": "Rośnie korupcja",
     "you can seize land": "Możesz zająć ziemię stanów",
-    "you can summon a diet": "Możesz zwołać zgromadzenie stanów",
+    "you can summon a diet": "Możesz zwołać sejmik stanów",
     "you can sell titles": "Możesz sprzedawać tytuły",
     "low crownland": "Mało ziem korony",
     "you can build province improvements": "Możesz budować ulepszenia w prowincjach",
@@ -285,9 +285,10 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_advisor_candidates",
         kind="read",
         description=(
-            "Opens the court, lists the advisor candidates for one slot and closes the view again. Answers "
-            "with each candidate's number, name, skill, effect, hiring price, monthly cost and whether we can "
-            "afford it, plus the advisor now in the slot and the gold. Hires nobody."
+            "The advisor candidates for one slot: number, name, skill, effect, hiring price, monthly cost and "
+            "whether we can afford it, plus the advisor now in the slot and the gold. Use it when the player asks "
+            "whom to hire or you are about to propose an advisor. Do not use it only because a slot is free. Opens "
+            "the court and closes it again; hires nobody."
         ),
         input_schema=_obj({"slot": SLOT_SCHEMA, "keep_open": KEEP_OPEN_SCHEMA}, ["slot"]),
     ),
@@ -349,11 +350,13 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_open_view",
         kind="read",  # opens a tab to read it; changes nothing in the country
         description=(
-            "Opens one tab of the player's country view and leaves it open, so you can read it with game_ui_read "
-            "(the answer names the window to pass as selector) and game_tooltip. It only shows the tab: nothing in "
-            "the country changes. The diplomacy tab shows the country looked at last: check the flag of "
-            "countrydiplomacyview/countryshield. Lists show only the rows on screen (tongs_scroll over the list "
-            "brings the next ones)."
+            "Opens one tab of the player's country view and leaves it open, so that you can read it with "
+            "game_ui_read (the answer names the window) and game_tooltip. Use it for a tab no report covers (ideas, "
+            "missions, government, decisions, trade, religion) or when the player is to click there next. Do not use "
+            "it for gold, points, balance, estates, advisors or rivals: they are in the game state or in a report. "
+            "It changes nothing in the country. The diplomacy tab shows the country looked at last: check the flag "
+            "of countrydiplomacyview/countryshield. Lists show only the rows on screen (tongs_scroll brings the next "
+            "ones)."
         ),
         input_schema=_obj({
             "view": {"type": "string", "enum": list(VIEWS), "description": "The tab to open."},
@@ -363,9 +366,10 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_close_windows",
         kind="read",  # only the interface: dialogs are cancelled, never agreed to; nothing for the journal
         description=(
-            "Closes the country, province and unit views and the confirmation dialogs through their own close "
-            "or cancel buttons (a dialog is cancelled, never accepted), closes the news popups with their OK "
-            "button (never \"Go to\") and gives their texts, and says which windows stay open."
+            "Closes the country, province and unit views, cancels confirmation dialogs (never accepts one) and "
+            "closes news popups with OK, giving their texts. Use it at the end, for windows you opened only to read. "
+            "Do not use it when the player had something of his own open or is about to click in the window: it "
+            "closes everything."
         ),
         input_schema=_obj({}, []),
     ),
@@ -373,11 +377,11 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_alerts",
         kind="read",
         description=(
-            "Lists the alerts shown right of the country's coat of arms (free advisor slot, truce expiring, too "
-            "few rivals, growing corruption, estates, ...): number, priority (low/medium/high), a Polish title "
-            "where known and the game's own English title and tooltip text. They are reminders of what can be "
-            "set, not a list of what matters most. It moves the game's pointer over each "
-            "alert to read it. Use the numbers with game_alert_open."
+            "The game's reminders (icons right of the coat of arms) with their full tooltip texts and numbers: which "
+            "truce ends, which country is unhappy, how many seats are missing. Use it when the answer needs such a "
+            "detail, or for a number to pass to game_alert_open. Do not use it to learn which reminders are up: "
+            "their names stand under the game state. It hovers every icon, which takes the player's mouse for a few "
+            "seconds."
         ),
         input_schema=_obj({}, []),
     ),
@@ -385,9 +389,10 @@ PROCEDURE_SPECS: tuple[ToolSpec, ...] = (
         name="game_alert_open",
         kind="act",
         description=(
-            "Left-clicks one alert, which opens the window where its matter is handled, and answers which "
-            "windows opened; continue with game_ui_read on them. Numbers come from game_alerts and change when "
-            "alerts come or go: list them again if unsure."
+            "Left-clicks one reminder, which opens the window where its matter is handled, and tells which windows "
+            "opened; read them with game_ui_read. Use it when there is no other way into that window. Do not use it "
+            "for a window that game_open_view or a report opens. The numbers come from game_alerts and change when "
+            "reminders come or go."
         ),
         input_schema=_obj({
             "index": {"type": "integer", "minimum": 1, "description": "Alert number from game_alerts."},
@@ -767,7 +772,8 @@ def _lines(text: Any) -> list[str]:
 
 
 def _alert_key(title: str) -> str:
-    return _norm(title).rstrip(".!")
+    """The parliament has its own name in some countries ("No Debate in $NAME$": Sejm)."""
+    return re.sub(r"^(no debate|too few seats) in .*", r"\1 in parliament", _norm(title).rstrip(".!"))
 
 
 class _Fail(Exception):
@@ -1386,6 +1392,8 @@ class Seen:
     advisors: dict[str, tuple[str, list[Candidate]]] = field(default_factory=dict)  # slot -> (who sits there, candidates)
     rivals: tuple[list[str], int, list[RivalCandidate]] | None = None  # (our rivals, free slots, candidates)
     estates: list[str] = field(default_factory=list)                   # all the country has, by the last look at them
+    granted: dict[tuple[str, int, int, str], str] = field(default_factory=dict)
+    """(estate, how many it has, place, icon) -> the name of a granted privilege"""
     privileges: dict[str, tuple[str, list[Privilege], set[int]]] = field(default_factory=dict)
     """folded estate name -> (its name, its privileges, indices of those whose button was really seen)"""
     crown: tuple[list[Estate], str | None, list[CrownAction]] | None = None  # (estates, crown land share, its actions)
@@ -1491,7 +1499,7 @@ class GameProcedures:
             return _told(outcome, change_pl(name, args))
         finally:
             # the numbers are old now: the next proposal needs a fresh read
-            self.seen = Seen(self.seen.run, edicts_failed=self.seen.edicts_failed)
+            self.seen = Seen(self.seen.run, granted=self.seen.granted, edicts_failed=self.seen.edicts_failed)
 
     def _setup(self) -> CountrySetup:
         from eu4_supporter.game.country_setup import CountrySetup  # imports this module: no cycle at load

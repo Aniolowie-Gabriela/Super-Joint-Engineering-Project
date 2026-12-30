@@ -167,3 +167,9 @@ def test_schema_takes_every_thing_named_in_the_description() -> None:
         assert schema_problem({"question": "x", "about": about}, COMMUNITY_SPEC.input_schema) is None
         assert canonical_about(about) is not None
     assert schema_problem({"question": "x", "about": "event flavor"}, COMMUNITY_SPEC.input_schema)
+
+
+def test_a_parliament_is_the_sejm_and_the_diet_belongs_to_the_estates() -> None:
+    from eu4_supporter.community.cache import detect_topics
+    assert detect_topics("Jaka debata w parlamencie?") == detect_topics("Which parliament debate?") == ["sejm"]
+    assert detect_topics("Zwołać sejmik stanów?") == detect_topics("Summon the diet?") == ["stany"]

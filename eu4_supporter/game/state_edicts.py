@@ -66,7 +66,7 @@ EDICT_MONTHS = 12          # defines.lua NEconomy.EDICTS_DURATION_MONTHS
 
 # windows on the left that opening the macro builder would close: a read leaves them alone
 IN_THE_WAY = {PROVINCEVIEW: "okno prowincji", SINGLE_UNIT: "zaznaczoną armię", MULTI_UNIT: "zaznaczone armie",
-              "estate_privileges_window": "okno przywilejów", "parliament_window": "okno Sejmu"}
+              "estate_privileges_window": "okno przywilejów", "parliament_window": "okno parlamentu"}
 HINT_PL = ("Nie powtarzaj tego odczytu. Poproś gracza, żeby sam otworzył w grze okno budowy (klawisz B), potem stany "
            "i kartę edyktów, i dał znać. Dopiero wtedy wywołaj game_edicts jeszcze raz.")
 BY_HAND_PL = "Powiedz graczowi, żeby ustawił edykt sam: okno budowy (klawisz B), stany, karta edyktów."

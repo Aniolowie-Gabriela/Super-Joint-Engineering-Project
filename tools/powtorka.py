@@ -39,7 +39,7 @@ IGNORED_ARGS = ("keep_open", "max_lines")   # nie zmieniają tego, co odczyt mó
 OVERVIEW, STATE, HISTORY = "game_country_overview", "game_state", "campaign_history"
 BRIEF = ("Kraj:", "Wojny:", "Rywale:", "Dyplomacja:", "Przypomnienia gry")
 """Linijki raportu o kraju, które program odczytuje bez otwierania okien."""
-CROWN = re.compile(r"^Ziemie korony: (?:[^→\n]*→ )?([\d.]+%)", re.M)
+CROWN = re.compile(r"^Ziemie korony(?: \(Crown Land\))?: (?:[^→\n]*→ )?([\d.]+%)", re.M)
 """Ziemia korony w odczycie stanów i po zmianie w grze („30% → 35%”)."""
 LISTS = ("[Ustalenia z graczem", "[Lista ustaleń", "[Twoje wcześniejsze rady")
 """Początki bloków, w których program podaje ustalenia i rady."""
@@ -183,7 +183,9 @@ def state_values(text: str) -> dict[str, str]:
             for part in rest.split("; "):
                 key, _, value = part.partition(": ")
                 found[key] = value.replace("), ", "); ")
-        elif name == "Ziemie korony":
+        elif name == "Pożyczki":
+            found["pożyczki"] = rest
+        elif name.startswith("Ziemie korony"):
             found["ziemie korony"] = rest.partition(" ")[0].rstrip(";")
     return {key: value for key, value in found.items() if key in FIELDS}
 

@@ -202,6 +202,8 @@ class Game:
         self.alerts()
         self.balance = {"incomes_total": "8.20", "expenses_total": "7.10", "balance": "+1.10"}
         self.interest = ""
+        self.loans: list[tuple[str, str]] = []   # ("172¤ with interest 4%.", "Expires at 1449.11.11")
+        self.repay_tooltip: str | None = None
         self.forts = ""
         self.tech = {"adm": ("3", "0%"), "dip": ("3", "+10%"), "mil": ("4", "+20%")}
         fake.open(w("outliner", kind="window"))
@@ -373,8 +375,22 @@ class Game:
                 "slider", w("SliderButton", rect={"x": round(knob_x), "y": y, "w": 24, "h": 24}),
                 w("TrackButton", rect={"x": TRACK["x"], "y": y, "w": TRACK["w"], "h": 24}),
                 rect={"x": 435, "y": y, "w": 330, "h": 27}, kind="other"), index=k, kind="window"))
-        return w("countryeconomyview", self.close(), *totals, w("expenses_listbox", *rows, kind="listbox"),
-                 kind="window")
+        repay = w("repay_all_loans", tooltip=self.repay_tooltip)
+        return w("countryeconomyview", self.close(), *totals, w("repay_loan", on_click=self.open_loans), repay,
+                 w("expenses_listbox", *rows, kind="listbox"), kind="window")
+
+    def open_loans(self) -> None:
+        """The game's own list of loans (countryeconomyview.gui), a child of the economy tab."""
+        view = self.fake.window("countryeconomyview")
+        if not self.loans or view is None:
+            return
+        rows = [w("countryeconomyview_loanrepayitem", w("loan_amount_interest", text=amount, kind="text"),
+                  w("loan_expire", text=due, kind="text"), w("pay_button", on_click=lambda: self.loans.clear()),
+                  index=n, kind="window") for n, (amount, due) in enumerate(self.loans, 1)]
+        window = w("countryeconomyview_repayloan", w("title", text=f"Our current {len(rows)} loan(s)", kind="text"),
+                   w("loans_listbox", *rows, kind="listbox"),
+                   w("back_button", on_click=lambda: view["children"].remove(window)), kind="window")
+        view["children"].append(window)
 
     def slider_click(self, x: int, y: int, button: str) -> None:
         if self.tab != "economy" or button != "left":
@@ -395,7 +411,8 @@ class Game:
             # measured 2026-12-10: a granted privilege's icon (privilege_button) lies over its slot's frame,
             # which says enabled; a click on that frame is refused as covered and opens nothing
             slots = [w("estate_privilege_item", w("privilege_frame_button", on_click=lambda: None),
-                       w("privilege_button", kind="button"), index=n, kind="window")
+                       w("privilege_button", kind="button", sprite="GFX_privilege_religious_diplomats",
+                         tooltip=dict(enumerate(e.get("granted", ()), 1)).get(n)), index=n, kind="window")
                      for n in range(1, e["privileges"] + 1)]
             slots.append(w("estate_privilege_item", w("privilege_frame_button", on_click=lambda i=i: self.open_privileges(i)),
                            index=len(slots) + 1, kind="window"))
@@ -494,7 +511,7 @@ class Game:
                          w("DeclineButton", on_click=lambda: self.decline("ConfirmAndNameLeaderDialog")),
                          kind="window"))
 
-    # ---- Sejm
+    # ---- parliament
 
     def open_parliament(self) -> None:
         rows = [w("new_issue_entry", w("name", text=n, kind="text"), w("effect", text=e, kind="text"),
@@ -518,7 +535,7 @@ class Game:
                          select, kind="window"))
 
     def close_parliament(self) -> None:
-        # measured 2026-12-10: the issue list's background lies over the Sejm's Close button
+        # measured 2026-12-10: the issue list's background lies over the parliament's Close button
         if self.fake.hidden_too("parliament_window/select_new_issue_window").get("visible") is False:
             self.fake.close("parliament_window")
 
@@ -547,7 +564,7 @@ def test_setup_specs_are_wired_with_plain_schemas() -> None:
     kinds = {s.name: s.kind for s in SETUP_SPECS}
     assert kinds == {
         "game_country_overview": "read", "game_rival_candidates": "read", "game_rivals_set": "act",
-        "game_sejm_issues": "read", "game_sejm_debate": "act", "game_estates": "read",
+        "game_parliament_issues": "read", "game_parliament_debate": "act", "game_estates": "read",
         "game_estate_privileges": "read", "game_estate_privilege_grant": "act", "game_crown_land": "act",
         "game_budget_set": "act", "game_general_recruit": "act", "game_edicts": "read", "game_edict_set": "act",
     }
@@ -586,7 +603,7 @@ async def test_bad_arguments_are_refused_before_any_call(fake: SetupTongs) -> No
 # --------------------------------------------------------------------------- overview
 
 async def test_overview_reports_everything_and_closes(fake: SetupTongs) -> None:
-    Game(fake)
+    Game(fake).estates[1]["privileges"] = 0   # a granted privilege is hovered for its name: tested below
     fake.countries["POL"]["diplomacy"]["rivals"] = ["DAN"]  # measured: a list of tags
     fake.events.append({"title": "Herald", "options": [{"number": 1, "text": "Fine", "enabled": True}]})
     out = await run_procs(fake).call("game_country_overview", {})
@@ -598,9 +615,9 @@ async def test_overview_reports_everything_and_closes(fake: SetupTongs) -> None:
     assert "Za mało rywali" in body and "Masz wolne miejsce na doradcę" in body
     assert "Rywale: DAN (Dania); wolne miejsca: 2 z 3." in body
     assert "Doradcy: wolne miejsca: DIP, MIL" in body
-    assert "Sejm: brak debaty; za mało miejsc w Sejmie." in body
+    assert "Parlament (Parliament): brak debaty; za mało miejsc w parlamencie." in body
     assert "Clergy (duchowieństwo): lojalność 49%, wpływ 18%, przywileje 0 / 6" in body
-    assert "Ziemie korony: 30%" in body and "zwołanie sejmiku stanów (dostępna)" in body
+    assert "Ziemie korony (Crown Land): 30%" in body and "zwołanie sejmiku stanów (Summon the Diet; dostępna)" in body
     assert "Root Out Corruption 10%" in body and "Army Maintenance 100%" in body
     assert "Generałowie: Army: 0/2; rekrutacja generała (50 MIL): niedostępna." in body
     assert "„Herald” — opcje: 1. Fine" in body
@@ -624,7 +641,50 @@ async def test_overview_puts_what_is_going_on_before_the_settings(fake: SetupTon
     assert "Lista po prawej: [Sieges]; Kraków 61%; Poznań 40%; [Armies]; Armia Koronna 9; [Battles]; Lwów -12%." in body
     settings = body.index("Ustawienia (są tu zawsze")
     assert max(map(body.index, ("bilans", "Wojny:", "Kraków", "Wydarzenia:"))) < settings
-    assert settings < min(map(body.index, ("Przypomnienia gry", "Doradcy:", "Rywale:", "Stany:", "Sejm:", "suwaki")))
+    assert settings < min(map(body.index, ("Przypomnienia gry", "Doradcy:", "Rywale:", "Stany (Estates):", "Parlament (Parliament):", "suwaki")))
+
+
+async def test_overview_names_the_granted_privileges_and_hovers_each_only_once(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.estates[0] |= {"privileges": 2, "granted": ["Religious State\nCan't be revoked until 1454.11.11.", "Religious Diplomats"]}
+    procs = run_procs(fake)
+    out = await procs.call("game_country_overview", {})
+    assert "przywileje 2 / 6 (Religious State, Religious Diplomats)" in text(out), text(out)
+    # the Nobility's privilege gave no tooltip: a list with a gap would look like a privilege taken away
+    assert "przywileje" not in out.values
+    game.estates[1]["granted"] = ["Strong Duchies"]
+    out = await procs.call("game_country_overview", {})
+    assert out.values["przywileje"] == "Religious State; Religious Diplomats; Strong Duchies"
+    fake.calls.clear()
+    await procs.call("game_country_overview", {})
+    assert not [a for a in calls_named(fake, "tongs_ui_find") if a.get("selector") == "ToolTip"]
+
+
+async def test_overview_tells_the_number_and_the_sum_of_the_loans(fake: SetupTongs) -> None:
+    game = Game(fake)
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert "Pożyczki" not in text(out)      # no interest line: nothing known about loans
+    game.interest = "0.00"
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert "Pożyczki: brak." in text(out) and out.values["pożyczki"] == "brak"
+    game.interest = "2.30"
+    game.loans = [("172¤ with interest 4%.", "Expires at 1449.11.11"), ("1,172¤ with interest 1%.", "Expires at 1448.2.1"),
+                  ("172¤ with interest 4%.", "Expires at 1450.1.1")]
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert out.values["pożyczki"] == "3 na razem 1516¤ (2× 4%, 1× 1%), pierwsza do spłaty 1448.2.1", text(out)
+    assert "Army Maintenance 100%" in text(out) and len(game.loans) == 3     # nothing was repaid
+    assert not any("pay_button" in str(a) or "repay_all" in str(a.get("selector")) for a in calls_named(fake, "tongs_ui_click"))
+
+
+async def test_loans_without_the_list_come_from_the_repay_tooltip(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.interest = "2.30"
+    game.repay_tooltip = "Repay 4 loans.\nYou have enough money to repay 4 of your loans. This will cost 722¤"
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert out.values["pożyczki"] == "co najmniej 4, spłata razem 722¤", text(out)
+    game.repay_tooltip = "You don't have enough money to repay any loans."
+    out = await run_procs(fake).call("game_country_overview", {})
+    assert "Pożyczki: są, ale liczby i kwoty nie odczytałem." in text(out)
 
 
 async def test_overview_does_not_claim_peace_or_a_budget_it_did_not_see(fake: SetupTongs) -> None:
@@ -643,20 +703,20 @@ async def test_overview_unknown_alert_and_shield_that_only_toggles(fake: SetupTo
     assert not out.is_error, text(out)
     assert "Przypomnienia gry (1): bez nazw. Nazw 1 nie odczytałem, poda je game_alerts." in text(out)
     assert "przypomnienia gry" in out.values and "77" not in out.values["przypomnienia gry"]
-    assert "Sejm" not in text(out)             # a country without a Sejm: not a word about it
+    assert "arlament" not in text(out)           # a country without a parliament: not a word about it
     assert [a["selector"] for a in calls_named(fake, "tongs_ui_click")][:2] == ["topbar/player_shield"] * 2
 
 
 async def test_overview_infers_a_running_debate(fake: SetupTongs) -> None:
     """e2e 2026-12-10: during a debate the game shows only „Too few Seats”; the overview said just
-    „za mało miejsc w Sejmie”, as if nothing were debated."""
+    „za mało miejsc w parlamencie”, as if nothing were debated."""
     game = Game(fake)
     game.alert_frames = [5, 51]
     game.alerts()
     out = await run_procs(fake).call("game_country_overview", {})
     body = text(out)
     assert not out.is_error, body
-    assert "Sejm: za mało miejsc w Sejmie; debata zapewne trwa" in body
+    assert "Parlament (Parliament): za mało miejsc w parlamencie; debata zapewne trwa" in body
 
 
 async def test_overview_without_country_view_still_reports_the_topbar(fake: SetupTongs) -> None:
@@ -683,7 +743,7 @@ async def test_the_state_for_every_question_opens_no_window(fake: SetupTongs) ->
 async def test_the_whole_report_gives_its_values_too(fake: SetupTongs) -> None:
     Game(fake).trouble()
     out = await run_procs(fake).state(True)
-    assert "Stany:" in text(out) and set(out.values) <= set(FIELDS)
+    assert "Stany (Estates):" in text(out) and set(out.values) <= set(FIELDS)
     assert out.values["bilans"] == "-6.70" and out.values["odsetki"] == "2.60" and out.values["ziemie korony"] == "30%"
     assert out.values["wojny"] == "wojna 1 (wynik -34%)" and "Army Maintenance 100%" in out.values["suwaki budżetu"]
 
@@ -790,47 +850,47 @@ async def test_rivals_already_set_need_no_window_even_with_free_slots(fake: Setu
     assert not calls_named(fake, "tongs_ui_click")
 
 
-# --------------------------------------------------------------------------- Sejm
+# --------------------------------------------------------------------------- parliament
 
-async def test_sejm_issues_and_debate(fake: SetupTongs) -> None:
+async def test_parliament_issues_and_debate(fake: SetupTongs) -> None:
     Game(fake)
     procs = run_procs(fake)
-    out = await procs.call("game_sejm_issues", {})
+    out = await procs.call("game_parliament_issues", {})
     assert not out.is_error, text(out)
     assert "2. Fund Expansion of Universities — Gain 50 Administrative Power. Technology Cost: -5.0%" in text(out)
     assert "7. Quartering of Troops" in text(out) and not fake.window("parliament_window")
-    out = await procs.call("game_sejm_debate", {"issue": "universities"})
+    out = await procs.call("game_parliament_debate", {"issue": "universities"})
     assert not out.is_error, text(out)
-    assert out.summary == "Rozpocząłem debatę w Sejmie: Fund Expansion of Universities"
+    assert out.summary == "Rozpocząłem debatę w parlamencie: Fund Expansion of Universities"
     assert ("Trwa debata — Debated Issue: Fund Expansion of Universities (szansa wygranej 0%, szansa zakończenia 0%). "
             "Efekt po wygranej: Gain 50 Administrative Power. Technology Cost: -5.0%") in text(out)
-    out = await procs.call("game_sejm_debate", {"issue": "Treason Act"})
+    out = await procs.call("game_parliament_debate", {"issue": "Treason Act"})
     assert out.is_error and "trwa już debata" in text(out)
 
 
-async def test_sejm_debate_on_a_hidden_issue_uses_its_visible_rank(fake: SetupTongs) -> None:
+async def test_parliament_debate_on_a_hidden_issue_uses_its_visible_rank(fake: SetupTongs) -> None:
     Game(fake)
-    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Quartering of Troops"})
+    out = await run_procs(fake).call("game_parliament_debate", {"issue": "Quartering of Troops"})
     assert not out.is_error, text(out)
     clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
     assert "parliament_window/select_new_issue_window/list/new_issue_entry[5]/select_button" in clicks  # 7th row, 5th shown
 
 
-async def test_sejm_debate_never_agrees_to_a_dialog_nobody_measured(fake: SetupTongs) -> None:
+async def test_parliament_debate_never_agrees_to_a_dialog_nobody_measured(fake: SetupTongs) -> None:
     game = Game(fake)
     game.debate = lambda name: game.confirm("Confirm Something", "Are you sure?", lambda: pytest.fail("never agree"))
-    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Treason Act"})
+    out = await run_procs(fake).call("game_parliament_debate", {"issue": "Treason Act"})
     assert out.is_error and "nieznane okno potwierdzenia" in text(out) and not fake.window("DefaultConfirm")
 
 
-async def test_sejm_ambiguous_issue_and_no_sejm(fake: SetupTongs) -> None:
+async def test_parliament_ambiguous_issue_and_no_parliament(fake: SetupTongs) -> None:
     game = Game(fake)
-    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Fund Expansion"})
+    out = await run_procs(fake).call("game_parliament_debate", {"issue": "Fund Expansion"})
     assert out.is_error and "Kilka pozycji pasuje" in text(out)
     game.alert_frames = [5]
     game.alerts()
-    out = await run_procs(fake).call("game_sejm_issues", {})
-    assert out.is_error and "ten kraj nie ma Sejmu" in text(out)
+    out = await run_procs(fake).call("game_parliament_issues", {})
+    assert out.is_error and "ten kraj nie ma parlamentu" in text(out)
 
 
 # --------------------------------------------------------------------------- estates
@@ -840,7 +900,7 @@ async def test_estates_read(fake: SetupTongs) -> None:
     out = await run_procs(fake).call("game_estates", {})
     assert not out.is_error, text(out)
     assert "- Burghers (mieszczanie): lojalność 49%, wpływ 14%, przywileje 0 / 6" in text(out)
-    assert "sprzedaż tytułów (dostępna)" in text(out)
+    assert "sprzedaż tytułów (Sale of Titles; dostępna)" in text(out)
 
 
 async def test_estate_privileges_scrolls_with_the_wheel(fake: SetupTongs) -> None:
@@ -1180,12 +1240,12 @@ async def test_a_tab_key_that_does_not_take_falls_back_to_the_tab_button(fake: S
     assert "countryview/countryview_tabs/tab_estates" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
 
 
-async def test_sejm_closes_its_window_by_point_when_paused(fake: SetupTongs) -> None:
+async def test_parliament_closes_its_window_by_point_when_paused(fake: SetupTongs) -> None:
     game = Game(fake)
     with_keys(game)
-    out = await run_procs(fake).call("game_sejm_issues", {})
+    out = await run_procs(fake).call("game_parliament_issues", {})
     assert not out.is_error, text(out)
-    assert not fake.window("parliament_window") and "Okno Sejmu zamknąłem" in text(out)
+    assert not fake.window("parliament_window") and "Okno parlamentu zamknąłem" in text(out)
     # Start Debate, the list's Back and the close button by point; no widget click at all
     assert not calls_named(fake, "tongs_ui_click")
     assert len(calls_named(fake, "tongs_click_point")) == 4  # the alert, Start Debate, Back, Close
@@ -1194,35 +1254,35 @@ async def test_sejm_closes_its_window_by_point_when_paused(fake: SetupTongs) -> 
     game.open_parliament()  # already up: no alert click
     back, close = (fake.hidden_too(f"parliament_window/{p}")["click_point"]
                    for p in ("select_new_issue_window/back", "close_button"))
-    out = await run_procs(fake).call("game_sejm_issues", {})
+    out = await run_procs(fake).call("game_parliament_issues", {})
     assert not out.is_error and not fake.window("parliament_window"), text(out)
     points = [(a["x"], a["y"]) for a in calls_named(fake, "tongs_click_point")]
     # Start Debate, Back (the list lies over Close, measured), Close
     assert points[1:] == [(back["x"], back["y"]), (close["x"], close["y"])], points
 
 
-async def test_sejm_without_pause_closes_with_its_close_button(fake: SetupTongs) -> None:
+async def test_parliament_without_pause_closes_with_its_close_button(fake: SetupTongs) -> None:
     game = Game(fake)
-    out = await run_procs(fake).call("game_sejm_issues", {})
+    out = await run_procs(fake).call("game_parliament_issues", {})
     assert not out.is_error, text(out)
     clicks = [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
     assert clicks[-2:] == ["parliament_window/select_new_issue_window/back", "parliament_window/close_button"]
-    assert not fake.window("parliament_window") and "Okno Sejmu zamknąłem" in text(out)
+    assert not fake.window("parliament_window") and "Okno parlamentu zamknąłem" in text(out)
 
 
-async def test_sejm_during_a_debate_closes_without_back(fake: SetupTongs) -> None:
+async def test_parliament_during_a_debate_closes_without_back(fake: SetupTongs) -> None:
     game = Game(fake)
     game.current_issue = "Fund Expansion of Universities"
     with_keys(game)
-    out = await run_procs(fake).call("game_sejm_issues", {})
+    out = await run_procs(fake).call("game_parliament_issues", {})
     assert not out.is_error and "Trwa debata" in text(out), text(out)
     assert len(calls_named(fake, "tongs_click_point")) == 2  # the alert, Close: no list, no Back
     assert not fake.window("parliament_window")
 
 
-async def test_sejm_debate_failing_with_the_list_up_leaves_through_back(fake: SetupTongs) -> None:
+async def test_parliament_debate_failing_with_the_list_up_leaves_through_back(fake: SetupTongs) -> None:
     Game(fake)
-    out = await run_procs(fake).call("game_sejm_debate", {"issue": "Fund Expansion"})  # two issues match
+    out = await run_procs(fake).call("game_parliament_debate", {"issue": "Fund Expansion"})  # two issues match
     assert out.is_error and "Kilka pozycji pasuje" in text(out)
     assert "parliament_window/select_new_issue_window/back" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
     assert not fake.window("parliament_window")
@@ -1299,7 +1359,7 @@ async def test_privileges_show_the_crown_land_thresholds(fake: SetupTongs) -> No
     Game(fake)
     for name, args in (("game_estate_privileges", {"estate": "Clergy"}), ("game_estates", {})):
         body = text(await run_procs(fake).call(name, args))
-        assert "Ziemie korony: 30%" in body, body
+        assert "30%" in body, body
         assert "poniżej 20%: podatki -15%, autonomia prowincji +0.1 miesięcznie" in body
 
 

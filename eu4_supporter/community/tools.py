@@ -41,12 +41,14 @@ COMMUNITY_SPEC = ToolSpec(
     name=COMMUNITY_TOOL,
     kind="read",
     description=(
-        "Asks what experienced EU4 players recommend (Reddit r/eu4, the EU4 wiki, the Paradox forum) through "
-        "a web search, and answers with short advice in Polish plus sources. Answers are cached and saved as "
-        "notes automatically, so do not save them with knowledge_save. Ask, in Polish or English, about the decision "
-        "the player really faces: name what is already chosen or done and what the choice is between. The country's "
-        "state that you have read in this answer goes along by itself (screenshots do not), so read what the decision "
-        "depends on first and do not retell it. Pass the player's country tag, and about whenever the question is about "
+        "Asks what experienced EU4 players recommend (Reddit r/eu4, the EU4 wiki, the Paradox forum) through a web search, and "
+        "answers with short advice in Polish plus sources. Use it when the decision hangs on strategy or experience and "
+        "none of your notes covers it: whom to ally, what to grant, which idea group, when to go to war. Do not use it for "
+        "exact numbers and conditions (game files), for the state of the campaign (the game), or for a small event nobody "
+        "writes about. The answers are saved as notes by themselves, so do not save them with knowledge_save. Ask, in Polish or "
+        "English, about the decision the player really faces: name what is already chosen or done and what the choice is "
+        "between. The country's state that you have read in this answer goes along by itself (screenshots do not), so read "
+        "what the decision depends on first and do not retell it. Pass the player's country tag, and about whenever the question is about "
         "one thing in the game: a later question about the same thing, up to about ten game years away, then comes from "
         "memory at once and for free. about only labels the question, it does not replace it. about is "
         "kind:id with the id from the game files: event:flavor_pol.5 (name the event's title and options in the "

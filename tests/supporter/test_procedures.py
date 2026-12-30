@@ -396,7 +396,7 @@ def court(fake: FakeTongs, occupants: tuple[str, str, str] = ("No Advisor",) * 3
 # --------------------------------------------------------------------------- specs and adapter
 
 READ_ONLY = {"game_advisor_candidates", "game_close_windows", "game_alerts", "game_country_overview",
-             "game_rival_candidates", "game_sejm_issues", "game_estates", "game_estate_privileges", "game_open_view",
+             "game_rival_candidates", "game_parliament_issues", "game_estates", "game_estate_privileges", "game_open_view",
              "game_edicts"}
 
 

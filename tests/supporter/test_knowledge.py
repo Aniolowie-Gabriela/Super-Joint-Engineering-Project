@@ -446,9 +446,32 @@ def test_prompt_follows_the_question_and_plants_no_topic():
 def test_prompt_explains_to_a_new_player():
     flat = " ".join(SYSTEM_PROMPT.split())
     assert "Gracz dopiero uczy się" in flat and "zna interfejs i podstawy" not in flat
-    for part in ("Dlaczego:", "Ile to kosztuje", "Kiedy wybrałbyś inaczej", "przy pierwszym użyciu w rozmowie", "wytłumacz",
+    for part in ("Co zrobić albo co wybrać", "Dlaczego:", "Ile to kosztuje", "przy pierwszym użyciu w rozmowie", "wytłumacz",
                  "Mechanizmu nie zgaduj"):
         assert part in flat, part
+
+
+def test_prompt_asks_for_a_fresh_look_when_the_player_asks_what_is_missing():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    whole = flat[flat.index("- Pyta, co jeszcze zostało"):flat.index("- Lista kontrolna")]
+    assert "co zrobił źle" in whole and "świeżym raporcie o kraju" in whole and "game_country_overview" in whole
+    checks = flat[flat.index("- Lista kontrolna"):flat.index("- Pyta o fakt")]
+    assert "doświadczenie dobrego gracza, a nie zasady gry" in checks    # one player's opinion: the state of the game wins
+    for part in ("Crown Land", "Seize Land", "Summon the Diet", "Encourage Development", "żołd armii na 0%"):
+        assert part in checks, part
+    assert "Przekroczony PRÓG to powód" in flat
+
+
+def test_one_thing_has_one_name():
+    from pathlib import Path
+
+    import eu4_supporter
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert "parlament (Parliament, w Polsce Sejm)" in flat and "sejmik stanów (Diet)" in flat
+    root = Path(eu4_supporter.__file__).parent
+    for path in root.rglob("*.py"):
+        said = path.read_text(encoding="utf-8")
+        assert "zgromadzenie stanów" not in said and "game_sejm" not in said, path
 
 
 def test_prompt_sets_things_only_on_command_and_with_consent():
@@ -456,7 +479,7 @@ def test_prompt_sets_things_only_on_command_and_with_consent():
     section = flat[flat.index("Gdy gracz każe ci coś ustawić:"):flat.index("Co mówisz na głos:")]
     for part in ("Tylko po wyraźnym poleceniu", "zapisuje propozycję", "sam o nią nie pytaj", "Mów „ustawię”, nie „ustawiłem”"):
         assert part in section, part
-    for topic in ("edykt", "doradc", "rywal", "przywilej", "Sejm", "generał", "suwak"):   # lista wracałaby w radach
+    for topic in ("edykt", "doradc", "rywal", "przywilej", "parlament", "generał", "suwak"):   # lista wracałaby w radach
         assert topic not in section, topic
 
 

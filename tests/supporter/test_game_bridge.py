@@ -147,7 +147,7 @@ CHANGES_THE_GAME = {
     "tongs_ui_click", "tongs_click_point", "tongs_key", "tongs_text", "tongs_move", "tongs_event_choose",
     "tongs_unit_drill", "tongs_unit_split", "tongs_unit_merge", "tongs_pause", "tongs_resume", "tongs_speed",
     "game_advisors_fill", "game_diplomatic_action", "game_army_move", "game_armies_move", "game_alert_dismiss",
-    "game_sejm_debate",
+    "game_parliament_debate",
 }
 # What it may propose: the player agrees first (test_consent_execution.py).
 PROPOSED = {
@@ -165,7 +165,10 @@ async def test_the_model_gets_tools_that_look_and_proposals(game: Path) -> None:
     # "read" tools run at once, without a pause or a "changed in the game" entry; never one that changes the game
     assert {s.name: s.kind for s in specs} == {n: "propose" if n in PROPOSED else "read" for n in names}
     # a new procedure has to be put on one side or the other
-    assert {s.name for s in PROCEDURE_SPECS} <= names | CHANGES_THE_GAME
+    assert {s.name for s in PROCEDURE_SPECS} - names - CHANGES_THE_GAME == {"game_estates"}   # its part of the report replaced it
+    assert not names & {"tongs_state", "tongs_player", "game_estates"}   # the program reads all this by itself
+    for spec in specs:   # when to use it and when not
+        assert spec.kind == "propose" or "Use it" in spec.description and "Do not use it" in spec.description, spec.name
 
 
 async def test_proposals_say_so_and_take_only_what_the_player_agrees_to(game: Path) -> None:
