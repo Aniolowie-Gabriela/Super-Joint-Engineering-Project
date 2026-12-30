@@ -25,6 +25,7 @@ from eu4_supporter.config import data_dir, replace_file
 from eu4_supporter.consent import consent
 from eu4_supporter.contracts import GameStatus, MemoryChanged, MemoryEntry, MemoryNote, SupporterEvent
 from eu4_supporter.knowledge.search import fold
+from eu4_supporter.state import Read, StateLog
 
 log = logging.getLogger("eu4_supporter.memory")
 
@@ -108,6 +109,12 @@ class Book:
     last_date: str | None = None
     next_nr: int = 1
     entries: list[Entry] = field(default_factory=list)
+    state: StateLog = field(default_factory=StateLog)
+
+    @property
+    def worth_keeping(self) -> bool:
+        """Same odczyty nie są warte pliku: każde zajrzenie do gry na próbę zostawiałoby po sobie nową kampanię."""
+        return bool(self.entries)
 
 
 @dataclass(frozen=True)
@@ -181,7 +188,7 @@ class CampaignMemory:
 
     def keep_date(self) -> None:
         """Po tej dacie poznamy jutro kampanię, której nie da się poznać po zapisie gry."""
-        if self.book and self.book.entries and self.book.last_date != self._date:
+        if self.book and self.book.worth_keeping and self.book.last_date != self._date:
             self._write(self.book)
 
     async def _enter(self, status: GameStatus) -> bool:
@@ -205,7 +212,7 @@ class CampaignMemory:
         self._removed.clear()
         self._writing.clear()
         self.live = True
-        if book.entries:
+        if book.worth_keeping:
             self._bind_run()
         self.publish()
         return changed
@@ -264,9 +271,10 @@ class CampaignMemory:
         book, target = self.book, self._by_key(key)
         assert book is not None
         mine = [entry for entry in book.entries if entry.run == self._run]
+        reads = [read for read in book.state.reads if read.run == self._run]
         if target is None and len(mine) == len(book.entries):
             book.key = key
-            if book.entries:
+            if book.worth_keeping:
                 self._write(book)
             return False
         mistaken = book.key is not None
@@ -276,6 +284,8 @@ class CampaignMemory:
             target.entries.append(replace(entry, nr=target.next_nr))
             target.next_nr += 1
         book.entries = [entry for entry in book.entries if entry not in mine]
+        target.state.take(reads)
+        book.state = StateLog([read for read in book.state.reads if read.run != self._run], book.state.next_nr)
         self.book = target
         self._undo.clear()
         self._removed.clear()
@@ -299,8 +309,11 @@ class CampaignMemory:
             raw = json.loads(self._path(book_id).read_text(encoding="utf-8"))
             entries = [Entry(int(e["nr"]), str(e["text"]), str(e.get("quote", "")), e.get("date"), e.get("run"))
                        for e in raw["entries"]]
+            reads = [Read(int(r["nr"]), r.get("date"), str(r["at"]), r.get("run"), str(r["source"]), dict(r["values"]))
+                     for r in raw.get("reads", ())]
             return Book(book_id, raw.get("key"), str(raw.get("tag", "")), str(raw.get("country", "")), raw.get("last_date"),
-                        max([int(raw.get("next_nr", 1)), *(e.nr + 1 for e in entries)]), entries)
+                        max([int(raw.get("next_nr", 1)), *(e.nr + 1 for e in entries)]), entries,
+                        StateLog(reads, int(raw.get("next_read", 1))))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -345,7 +358,10 @@ class CampaignMemory:
         try:
             if book is self.book:
                 book.tag, book.last_date = self._tag or book.tag, self._date or book.last_date
-            self._dump(self._path(book.id), {**asdict(book)})
+            self._dump(self._path(book.id), {
+                "id": book.id, "key": book.key, "tag": book.tag, "country": book.country, "last_date": book.last_date,
+                "next_nr": book.next_nr, "entries": [asdict(entry) for entry in book.entries],
+                "next_read": book.state.next_nr, "reads": [asdict(read) for read in book.state.reads]})
             if book is self.book:
                 self._bind_run()
             return True
@@ -354,6 +370,11 @@ class CampaignMemory:
             return False
 
     # ------------------------------------------------------------------ zmiany
+
+    def keep_state(self, book: Book) -> None:
+        """Odczyty trafiają do pliku dopiero przy odpowiedzi, a nie przy każdym z nich."""
+        if book.worth_keeping:
+            self._write(book)
 
     def apply(self, turn_id: int, question: str, marks: Iterable[Mark], book: Book | None) -> list[str]:
         """Zapisuje ustalenia z jednej odpowiedzi. ``book``: pamięć z początku tury (None: nie było widać kampanii).

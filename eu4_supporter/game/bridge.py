@@ -1046,6 +1046,13 @@ class TongsGameBridge(GameBridge):
             return GameStatus("menu", MSG_MENU)
         return GameStatus("ok", MSG_OK, date, tag, name, paused, run)
 
+    async def state(self, whole: bool) -> ToolOutcome:
+        try:
+            return await self._procedures.state(whole)
+        except Exception as e:
+            log.exception("Reading the state failed")
+            return error_outcome(f"The state could not be read ({type(e).__name__}).")
+
     async def _player_for(self, run: str | None, date: str | None) -> tuple[str | None, str | None]:
         """The player's country, asked once a day of one run: two campaigns can stand on the same date."""
         if date is not None and self._player is not None and self._player[:2] == (run, date):

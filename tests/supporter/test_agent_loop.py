@@ -46,6 +46,9 @@ class FakeBridge:
     async def status(self) -> GameStatus:
         return GameStatus("ok", "", date="1444.11.11", player_tag="POL", player_name="Polska", paused=False)
 
+    async def state(self, whole: bool) -> ToolOutcome:
+        return ToolOutcome([{"type": "text", "text": "Kraj: złoto 120."}], values={"złoto": "120"})
+
     async def pause_for_agent(self) -> bool:
         self.pause_calls += 1
         self.paused = True

@@ -26,7 +26,7 @@ class Game:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.paused = False
-        self.state = dict(code="ok", message="", run="1-1", tag="POL")
+        self.world = dict(code="ok", message="", run="1-1", tag="POL")
         self.pause_works = True
         self.outcomes: dict[str, ToolOutcome | Exception] = {}
         self.block: asyncio.Event | None = None
@@ -54,8 +54,11 @@ class Game:
         return outcome
 
     async def status(self) -> GameStatus:
-        s = self.state
+        s = self.world
         return GameStatus(s["code"], s["message"], "1450.1.1", s["tag"], "Polska", self.paused, s["run"])
+
+    async def state(self, whole: bool) -> ToolOutcome:
+        return ToolOutcome([{"type": "text", "text": "Kraj: złoto 120."}], values={"złoto": "120"})
 
     async def pause_for_agent(self) -> bool:
         self.log.append("pause")
@@ -192,7 +195,7 @@ async def test_the_same_thing_twice_is_one_change_and_five_is_the_limit():
     (dict(run="1-2", code="menu", message="Wczytaj grę."), loop_mod.OTHER_GAME)])
 async def test_another_game_was_loaded(state, message):
     agent, game, _, events = await proposed("hire")
-    game.state.update(state)
+    game.world.update(state)
     await agent.carry_out(2, 1)
     assert "perform hire" not in game.log and events[-1] == TurnFailed(2, message) and agent.proposal is None
 
@@ -201,7 +204,7 @@ async def test_loading_another_game_closes_the_card_by_itself():
     agent, game, _, events = await proposed("hire")
     agent.watch_game(await game.status())
     assert agent.proposal is not None
-    game.state["run"] = "1-2"
+    game.world["run"] = "1-2"
     agent.watch_game(await game.status())
     assert events[-1] == ProposalClosed(1, loop_mod.OTHER_GAME)
 

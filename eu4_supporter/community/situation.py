@@ -57,6 +57,13 @@ class Situation:
         self._year = int(head) if head.isdecimal() else None
         self._date = str(date) if self._year is not None else ""
 
+    def state(self, text: str, whole: bool) -> None:
+        """Automatyczny odczyt sprzed odpowiedzi: pełny raport albo tylko to, co widać bez otwierania okien."""
+        if whole:
+            self._overview, self._earlier = text, False
+        else:
+            self._reads["stan"] = f"Stan kraju odczytany przed chwilą:\n{text}"
+
     def add(self, tool: str, args: dict[str, Any], text: str) -> None:
         text = text.strip()
         if tool not in STATE_TOOLS or not text:

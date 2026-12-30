@@ -45,7 +45,7 @@ from eu4_supporter.game import input_guard, ui_reader
 from eu4_supporter.game.setup_specs import KEEP_OPEN_SCHEMA, SETUP_NAMES, SETUP_SPECS
 
 if TYPE_CHECKING:
-    from eu4_supporter.game.country_setup import CrownAction, Estate, Privilege, RivalCandidate, Slider
+    from eu4_supporter.game.country_setup import CountrySetup, CrownAction, Estate, Privilege, RivalCandidate, Slider
     from eu4_supporter.game.state_edicts import Choice, StateRow
 
 log = logging.getLogger(__name__)
@@ -1432,9 +1432,7 @@ class GameProcedures:
         if problem is not None:
             return _failure("Złe dane wejściowe działania.", f"{name}: {problem.message}", None)
         if name in SETUP_NAMES:
-            from eu4_supporter.game.country_setup import CountrySetup  # imports this module: no cycle at load
-
-            return await CountrySetup(self).call(name, args)
+            return await self._setup().call(name, args)
         match name:
             case "game_advisors_fill":
                 return await self.advisors_fill(args.get("slots"), args.get("max_skill"), bool(args.get("keep_open")))
@@ -1478,11 +1476,20 @@ class GameProcedures:
             if name == "game_advisor_hire":
                 outcome = await self.advisor_hire(args["slot"], name=args["name"], expect=expect)
             else:
-                outcome = await CountrySetup(self).perform(name, args, expect)
+                outcome = await self._setup().perform(name, args, expect)
             return _told(outcome, change_pl(name, args))
         finally:
             # the numbers are old now: the next proposal needs a fresh read
             self.seen = Seen(self.seen.run, edicts_failed=self.seen.edicts_failed)
+
+    def _setup(self) -> CountrySetup:
+        from eu4_supporter.game.country_setup import CountrySetup  # imports this module: no cycle at load
+
+        return CountrySetup(self)
+
+    async def state(self, whole: bool) -> ToolOutcome:
+        """The country, sent with every question: ``whole`` opens the country view, without it no window opens."""
+        return await (self._setup().overview() if whole else self._setup().brief())
 
     async def _guarded(self, cap: int, body: Callable[[_Run], Awaitable[ToolOutcome]],
                        acts: bool = False) -> ToolOutcome:

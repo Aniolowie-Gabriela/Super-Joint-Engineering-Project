@@ -29,6 +29,9 @@ from eu4_supporter.knowledge.store import KnowledgeBase
 from eu4_supporter.knowledge.tools import KNOWLEDGE_NAMES, PROGRESS_NOTES as KNOWLEDGE_NOTES, KnowledgeTools
 from eu4_supporter.memory import LIST_EMPTIED, CampaignMemory
 from eu4_supporter.reddit.tools import PROGRESS_NOTES as REDDIT_NOTES, REDDIT_NAMES, RedditTools, not_configured
+from eu4_supporter.state import (
+    HISTORY_SPEC, HISTORY_TOOL, STATE_TOOL, StateLog, about_the_whole, head as state_head, said_outcome,
+)
 
 log = logging.getLogger("eu4_supporter.agent")
 
@@ -49,6 +52,7 @@ READ_NOTES = {
     "game_advisor_candidates": "Oglądam kandydatów na doradcę…",
     "game_edicts": "Oglądam edykty…",
     "game_open_view": "Otwieram zakładkę, żeby ją przeczytać…",
+    HISTORY_TOOL: "Sprawdzam, jak to się zmieniało…",
     **KNOWLEDGE_NOTES,
     **COMMUNITY_NOTES,
     **REDDIT_NOTES,
@@ -80,6 +84,7 @@ CARRYING_OUT = "Zrób to"
 GONE = "Ta propozycja już przepadła. Powiedz jeszcze raz, co mam ustawić."
 OTHER_GAME = "To już inna gra, więc nic nie ustawiam. Powiedz jeszcze raz, co mam zrobić."
 PAUSE_FIRST = "Zatrzymaj grę spacją i powiedz jeszcze raz: zrób to."
+STATE_FAILED = "[Automatyczny odczyt stanu kraju się nie udał. Odczytaj sam to, od czego zależy odpowiedź.]"
 OTHER_CAMPAIGN = "To inna kampania, więc zaczynam nową rozmowę."
 NOTHING_SET = "Nic nie ustawiłem."
 LEFT_PAUSED = "Zostawiłem grę zatrzymaną."
@@ -144,6 +149,7 @@ class Agent:
         self._context = 0
         self._asked_at = self.wall()
         self._failed_summaries = 0
+        self._log = StateLog()   # odczyty, gdy nie widać kampanii
 
     def reset(self) -> None:
         self._stop_tidying()
@@ -240,6 +246,37 @@ class Agent:
         self._memory_sent = mark
         return [text_block(text or LIST_EMPTIED)]
 
+    @property
+    def _states(self) -> StateLog:
+        return self.memory.book.state if self.memory is not None and self.memory.live and self.memory.book else self._log
+
+    def _remember_state(self, values: dict[str, str], status: GameStatus, source: str) -> tuple[int, str]:
+        return self._states.add(values, date=status.date, run=status.run, source=source,
+                                at=self.clock().isoformat(timespec="seconds"))
+
+    async def _state_block(self, turn_id: int, status: GameStatus, country: str | None, question: str) -> str:
+        """Świeży stan gry przy każdym pytaniu, żeby model nie odpowiadał z pamięci. Czyta program, nie model."""
+        if status.code != "ok":
+            return game_context_line(date=status.date, country=country, paused=status.paused, problem=status.message_pl)
+        whole = about_the_whole(question)
+        if whole:
+            self.sink(Progress(turn_id, GAME_READ_NOTE))
+        began = time.monotonic()
+        outcome = await self.bridge.state(whole)
+        text = outcome_text(outcome)
+        if self.on_tool is not None:
+            self.on_tool(turn_id, ToolUse("", STATE_TOOL, {"whole": whole}), outcome, time.monotonic() - began)
+        if outcome.is_error or not text:
+            log.warning("Automatyczny odczyt stanu gry się nie udał: %s", text[:200])
+            line = game_context_line(date=status.date, country=country, paused=status.paused)
+            return f"{line}\n{STATE_FAILED}"
+        nr, changes = self._remember_state(outcome.values, status, STATE_TOOL)
+        if self.community is not None:
+            self.community.situation.state(text, whole)
+        return "\n".join(part for part in (
+            state_head(nr, date=status.date, country=country, paused=status.paused, whole=whole), text,
+            self._states.older(status.run, outcome.values), changes) if part)
+
     async def ask(self, turn_id: int, question: str) -> None:
         """Obsługuje jedno pytanie. Wszystko, co gracz ma zobaczyć, idzie przez ``sink``."""
         self.busy = True
@@ -274,8 +311,7 @@ class Agent:
             country = status.player_name or status.player_tag
             if status.player_name and status.player_tag and status.player_tag not in status.player_name:
                 country = f"{status.player_name} ({status.player_tag})"  # tag dla narzędzi (community_research)
-            context = game_context_line(date=status.date, country=country, paused=status.paused,
-                                        problem="" if status.code == "ok" else status.message_pl)
+            context = await self._state_block(turn_id, status, country, question)
             agreed = self._memory_block(status.date)
             if agreed:
                 self._note(turn_id, "USTALENIA DLA MODELU: " + (", ".join(f"nr {entry[0]}" for entry in self._memory_sent) or "pusta lista"))
@@ -317,7 +353,10 @@ class Agent:
                         elif not paused_by_luna and not speed_touched:
                             paused_by_luna = await self.bridge.pause_for_agent()
                     began = time.monotonic()
-                    outcome = await self._run_tool(turn_id, use, spec, draft)
+                    outcome = await self._run_tool(turn_id, use, spec, draft, status.date)
+                    if outcome.values:
+                        nr, _ = self._remember_state(outcome.values, status, use.name)
+                        outcome.content = [*outcome.content, text_block(f"[To odczyt nr {nr}.]")]
                     if self.community is not None and not outcome.is_error:
                         self.community.situation.add(use.name, use.input, outcome_text(outcome))
                     if self.on_tool is not None:
@@ -341,6 +380,8 @@ class Agent:
                     before.append("[Przygotowana propozycja przepadła, nic nie zostało ustawione.]")
 
             self._told(before, told)
+            if book is not None:
+                self.memory.keep_state(book)
             self._recent = [*self._recent, (status.date or "", question, answer)][-RECENT:]
             if self.memory is not None:
                 for line in self.memory.apply(turn_id, question, marks, book):
@@ -554,17 +595,16 @@ class Agent:
         """Narzędzia gry + lokalne narzędzia wiedzy, rad graczy i Reddita (na końcu, w stałej kolejności,
         żeby nie psuć cache)."""
         local = [
+            HISTORY_SPEC,
             *(self.knowledge.specs() if self.knowledge else []),
             *(self.community.specs() if self.community else []),
             *(self.reddit.specs() if self.reddit else []),
         ]
-        if not local:
-            return list(specs)
         names = {spec.name for spec in local}
         return [spec for spec in specs if spec.name not in names] + local
 
     async def _run_tool(self, turn_id: int, use: ToolUse, spec: ToolSpec | None,
-                        draft: dict[str, PlannedCall]) -> ToolOutcome:
+                        draft: dict[str, PlannedCall], date: str | None = None) -> ToolOutcome:
         if spec is None:
             if use.name in REDDIT_NAMES:
                 return not_configured()
@@ -580,6 +620,8 @@ class Agent:
         try:
             if spec.kind == "propose":
                 return await self._propose(use, draft)
+            if use.name == HISTORY_TOOL:
+                return said_outcome(self._states.history(use.input["field"], date))
             if self.knowledge is not None and use.name in KNOWLEDGE_NAMES:
                 # Zapis notatek i liczników to IO na dysku: poza pętlą zdarzeń.
                 return await asyncio.to_thread(self.knowledge.call, use.name, use.input)

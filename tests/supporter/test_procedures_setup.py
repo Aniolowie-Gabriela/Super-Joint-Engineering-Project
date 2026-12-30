@@ -21,6 +21,7 @@ import pytest
 from eu4_supporter.game.country_setup import Slider, _visible_rank_selector
 from eu4_supporter.game.procedures import MSG_REGISTRY, PROCEDURE_NAMES, TAB_BUTTONS, VIEWS, GameProcedures
 from eu4_supporter.game.setup_specs import SETUP_NAMES, SETUP_SPECS
+from eu4_supporter.state import FIELDS
 from tests.supporter.test_procedures import FakeTongs, _label, text, w
 
 REGISTRY = {"ok": False, "error": "registry", "message": "the widget registry is unreadable"}
@@ -652,6 +653,28 @@ async def test_overview_without_country_view_still_reports_the_topbar(fake: Setu
     out = await run_procs(fake).call("game_country_overview", {})
     assert not out.is_error
     assert "złoto 46" in text(out) and "Nie odczytałem: widok kraju" in text(out)
+
+
+async def test_the_state_for_every_question_opens_no_window(fake: SetupTongs) -> None:
+    Game(fake)
+    fake.countries["POL"]["diplomacy"] |= {
+        "rivals": ["DAN"], "alliance": [{"first": "LIT", "second": "POL"}], "subjects": ["MAZ"], "overlord": None}
+    out = await run_procs(fake).state(False)
+    body = text(out)
+    assert not out.is_error, body
+    assert "złoto 46" in body and "Rywale: DAN (Dania); wolne miejsca: 2 z 3." in body and "Za mało rywali" in body
+    assert "Dyplomacja: sojusze: LIT (Litwa); małżeństwa: brak; poddani: MAZ (Mazowsze)." in body
+    assert not calls_named(fake, "tongs_ui_click") and not calls_named(fake, "tongs_key") and not fake.window("countryview")
+    assert out.values["złoto"] == "46" and out.values["punkty DIP"] == "48" and out.values["sojusze"] == "LIT (Litwa)"
+    assert set(out.values) <= set(FIELDS) and "ziemie korony" not in out.values
+
+
+async def test_the_whole_report_gives_its_values_too(fake: SetupTongs) -> None:
+    Game(fake).trouble()
+    out = await run_procs(fake).state(True)
+    assert "Stany:" in text(out) and set(out.values) <= set(FIELDS)
+    assert out.values["bilans"] == "-6.70" and out.values["odsetki"] == "2.60" and out.values["ziemie korony"] == "30%"
+    assert out.values["wojny"] == "wojna 1 (wynik -34%)" and "Army Maintenance 100%" in out.values["suwaki budżetu"]
 
 
 # --------------------------------------------------------------------------- rivals

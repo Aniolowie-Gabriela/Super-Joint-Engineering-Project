@@ -104,6 +104,14 @@ def test_only_the_tester_build_keeps_requests(monkeypatch, tmp_path) -> None:
 
 # ------------------------------------------------------------------ powtórka
 
+REPORT = """Stan kraju ENG, 1444.11.11:
+Kraj: złoto 71, siła robocza 18,000; punkty ADM 44 / DIP 100 / MIL 43; wolni dyplomaci 3 z 3.
+Budżet miesięczny: dochody 26.47, wydatki 25.08, bilans +1.38, odsetki od pożyczek 0.71.
+Przypomnienia gry (2): Mało ziem korony; Kończy się rozejm.
+Rywale: FRA (Francja), DAN (Dania); wolne miejsca: 1 z 3.
+Ziemie korony: 25% (teraz: podatki -10%); akcje: sprzedaż tytułów (dostępna)."""
+
+
 def turn(nr: int, question: str, reads: list[dict], game: str = "England · 1444.11.11", answer: str = "Rada.") -> dict:
     return {"kind": "turn", "session": "s", "turn": nr, "asked": f"2026-12-29T22:0{nr}:00", "game": game, "question": question,
             "spoken": "Głos.", "answer": answer, "result": "TurnFinished", "reads": reads}
@@ -115,7 +123,7 @@ def read(tool: str, text: str, **args) -> dict:
 
 @pytest.fixture
 def pack(tmp_path):
-    rows = [turn(1, "Co na początek?", [read("game_country_overview", "Stan kraju ENG, 1444.11.11:\nzłoto 71")]),
+    rows = [turn(1, "Co na początek?", [read("game_country_overview", REPORT)]),
             turn(2, "Czy coś co już zrobiłem było złe?", [read("tongs_country", "sojusz z POR", tag="ENG"),
                                                          read("community_research", "- Rada graczy.", question="inne słowa")]),
             turn(3, "Późniejsze", [read("tongs_units", "później", tag="ENG")]),
@@ -143,8 +151,23 @@ async def test_replay_gives_recorded_reads_and_admits_the_missing_ones(pack, tmp
     assert game.missing == ['tongs_province {"province_id": 236}']
     asked = json.dumps(model.seen[0], ensure_ascii=False)
     assert "Co na początek?" in asked and "<glos>Głos.</glos>" in asked and "Późniejsze" not in asked
+    assert "złoto 71" in asked and "Rywale: FRA" in asked   # stan gry z raportu nagranego przy wcześniejszym pytaniu
     _, check = powtorka.case_of(second)
     assert check(answer) and not check("Nie, wszystko dobrze.")
+
+
+def test_the_state_is_taken_apart_from_the_recorded_report() -> None:
+    values = powtorka.state_values(REPORT)
+    assert values["złoto"] == "71" and values["punkty DIP"] == "100" and values["bilans"] == "+1.38"
+    assert values["odsetki"] == "0.71" and values["ziemie korony"] == "25%"
+    assert values["rywale"] == "FRA (Francja); DAN (Dania)" and values["przypomnienia gry"].startswith("Mało ziem korony; ")
+
+
+async def test_a_pack_without_any_report_admits_there_is_no_state(pack, tmp_path) -> None:
+    pack.turns[0].raw["reads"] = []
+    model = FakeModel([text_turn("Dobrze.")])
+    _, game = await powtorka.replay(pack, pack.turns[1], model, None, tmp_path / "wiedza")
+    assert "automatyczny stan gry" in game.missing and "odczyt stanu kraju się nie udał" in json.dumps(model.seen[0], ensure_ascii=False)
 
 
 def test_replay_knows_only_what_was_known_then(pack, tmp_path) -> None:

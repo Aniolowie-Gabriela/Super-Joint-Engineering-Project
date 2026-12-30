@@ -35,6 +35,9 @@ PRICES = {"claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-opus-5-6": (4.0, 20.0,
 """USD za milion tokenów: wejście, wyjście, odczyt z pamięci podręcznej. Zapis: 1,25x wejścia, na godzinę 2x."""
 FILE_TOOLS = ("game_files_search", "game_file_read")
 IGNORED_ARGS = ("keep_open", "max_lines")   # nie zmieniają tego, co odczyt mówi
+OVERVIEW, STATE = "game_country_overview", "game_state"
+BRIEF = ("Kraj:", "Wojny:", "Rywale:", "Dyplomacja:", "Przypomnienia gry")
+"""Linijki raportu o kraju, które program odczytuje bez otwierania okien."""
 
 
 # ----------------------------------------------------------------------- nagranie
@@ -126,6 +129,26 @@ def _key(tool: str, args: dict[str, Any]) -> tuple[str, str]:
     return tool, json.dumps(said, sort_keys=True, ensure_ascii=False)
 
 
+def state_values(text: str) -> dict[str, str]:
+    """Pola stanu gry z raportu o kraju, pod nazwami z ``state.FIELDS``."""
+    from eu4_supporter.state import FIELDS
+    found: dict[str, str] = {}
+    for line in text.split("\n"):
+        name, _, rest = line.rstrip(".").partition(": ")
+        if name in ("Kraj", "Budżet miesięczny"):
+            for part in re.split(r", |; ", rest.replace(" od pożyczek", "")):
+                for piece in part.removeprefix("punkty ").split(" / "):
+                    key, _, value = piece.rpartition(" ")
+                    found[f"punkty {key}" if key in ("ADM", "DIP", "MIL") else key] = value
+        elif name.startswith("Przypomnienia gry ("):
+            found["przypomnienia gry"] = rest
+        elif name == "Rywale":
+            found["rywale"] = rest.partition("; wolne miejsca")[0].replace("), ", "); ")
+        elif name == "Ziemie korony":
+            found["ziemie korony"] = rest.partition(" ")[0]
+    return {key: value for key, value in found.items() if key in FIELDS}
+
+
 class RecordedGame:
     """``GameBridge`` z odczytów nagranych u testera. Najpierw to pytanie, potem pozostałe z tej samej daty w grze."""
 
@@ -134,6 +157,7 @@ class RecordedGame:
         self.missing: list[str] = []
         self.used: list[str] = []
         self._known: dict[tuple[str, str], tuple[str, bool]] = {}
+        self._earlier = [*recording.before(turn), turn]
         self._advice = [r["text"] for r in turn.raw["reads"] if r["tool"] == "community_research" and not r["error"]]
         same_day = [t for t in recording.turns if t.session == turn.session and t.raw.get("game") == turn.raw.get("game")]
         for other in sorted(same_day, key=lambda t: (t.nr != turn.nr, t.nr > turn.nr, abs(t.nr - turn.nr))):
@@ -166,6 +190,25 @@ class RecordedGame:
             return ToolOutcome([{"type": "text", "text": self._advice.pop(0)}])
         self.missing.append(f"community_research „{question}”")
         return ToolOutcome([{"type": "text", "text": "NIE NAGRANO: tej rady graczy nie ma."}], is_error=True)
+
+    async def state(self, whole: bool) -> Any:
+        """Stan doklejany do pytania. Paczki sprzed preview 7 go nie nagrywały, więc bierzemy ostatni raport o kraju
+        z tej rozmowy: z tego pytania albo, gdy go nie było, z wcześniejszego."""
+        from eu4_supporter.contracts import ToolOutcome
+        text = next((read["text"] for turn in reversed(self._earlier) for read in reversed(turn.raw["reads"])
+                     if read["tool"] in (OVERVIEW, STATE) and not read["error"]
+                     and (read["tool"] == OVERVIEW or read["input"].get("whole") or not whole)), "")
+        if not text:
+            self.missing.append("automatyczny stan gry")
+            return ToolOutcome([{"type": "text", "text": "NIE NAGRANO stanu kraju."}], is_error=True)
+        if not whole:
+            text = "\n".join(line for line in text.split("\n") if line.startswith(BRIEF))
+        return ToolOutcome([{"type": "text", "text": text}], values=state_values(text))
+
+    def past_states(self) -> list[tuple[str, dict[str, str]]]:
+        """(data, wartości) z raportów przy wcześniejszych pytaniach: z nich model widzi, co się zmieniło."""
+        return [(turn.date, state_values(read["text"])) for turn in self._earlier[:-1] for read in turn.raw["reads"]
+                if read["tool"] in (OVERVIEW, STATE) and not read["error"]]
 
     async def status(self) -> Any:
         from eu4_supporter.contracts import GameStatus
@@ -303,6 +346,8 @@ async def replay(recording: Recording, turn: Turn, model: Any, files: Any, folde
     events: list[Any] = []
     agent = Agent(game, model, events.append, knowledge=knowledge_before(recording, turn, folder), community=RecordedAdvice(game))
     talk_so_far(agent, recording.before(turn))
+    for date, values in game.past_states():
+        agent._log.add(values, date=date, run="powtorka", at=turn.raw["asked"], source=OVERVIEW)
     await agent.ask(turn.nr, turn.question)
     end = next((e for e in reversed(events) if isinstance(e, (TurnFinished, TurnFailed))), None)
     return (end.answer_markdown if isinstance(end, TurnFinished) else f"(błąd) {getattr(end, 'message_pl', '?')}"), game

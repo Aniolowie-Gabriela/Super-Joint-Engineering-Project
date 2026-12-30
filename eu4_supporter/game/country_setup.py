@@ -81,6 +81,7 @@ from eu4_supporter.game.procedures import (
 # --------------------------------------------------------------------------- limits
 
 CAP_OVERVIEW = 160
+CAP_BRIEF = 40
 CAP_SETUP = 200
 MAX_SCROLLS = 12          # list scroll clicks while bringing one row into view
 SLIDER_TOLERANCE = 5.0    # % between the wanted and the read knob position
@@ -145,6 +146,8 @@ ENVOY_FIELDS = (("text_diplomats", "wolni dyplomaci"), ("text_merchants", "wolni
 RIVAL_TITLE = "confirm rival"
 GRANT_TITLE = "grant privilege"
 LEADER_TITLE = "confirm new leader"
+
+TREATIES = (("alliance", "sojusze"), ("royal_marriage", "małżeństwa"), ("subjects", "poddani"))
 
 SEJM_FRAMES = {50: "brak debaty", 51: "za mało miejsc w Sejmie"}
 NO_DEBATE_FRAME = 50
@@ -296,6 +299,21 @@ def estates_at_risk(estates: Iterable[Estate]) -> list[str]:
     view does not say which, so "may"."""
     risky = REBEL_LOYALTY + SEIZE_LOYALTY
     return [estate_pl(e.name) for e in estates if (loyalty := parse_number(e.loyalty)) is None or loyalty < risky]
+
+
+def _other_tags(items: Any, tag: str, ours_only: bool = False) -> list[str] | None:
+    """Tags from a tongs_country list: plain tags or {first, second} pairs, where the other one counts."""
+    if not isinstance(items, list):
+        return None
+    out: list[str] = []
+    for item in items:
+        other: Any = item if isinstance(item, str) else None
+        if isinstance(item, Mapping):
+            first, second = str(item.get("first") or "").upper(), str(item.get("second") or "").upper()
+            other = second if first == tag else first if second == tag and not ours_only else item.get("tag") or item.get("target")
+        if other and str(other).upper() not in out:
+            out.append(str(other).upper())
+    return out
 
 
 @dataclass
@@ -559,6 +577,40 @@ class CountrySetup:
             return "", ""
         return str(answer.get("tag") or "").upper(), str(answer.get("date") or "")
 
+    async def brief(self) -> ToolOutcome:
+        """What the game shows without opening a window. Sent with every question, so it must stay quick (every
+        read waits ~0.2 s for a game frame, all of them at once)."""
+        async def body(run: _Run) -> ToolOutcome:
+            tag, date = await self._player(run)
+            missing: list[str] = []
+
+            async def part(what_pl: str, coro: Awaitable[T]) -> T | None:
+                try:
+                    return await coro
+                except _RegistryBroken:
+                    raise
+                except _Fail as f:
+                    missing.append(f"Nie odczytałem: {what_pl} ({f.message_pl})")
+                    return None
+
+            got = await asyncio.gather(
+                part("pasek u góry", self._topbar(run)), part("alerty", self.p._read_alerts(run)),
+                part("dyplomacja", self._diplomacy(run, tag)), part("wojny", self._wars(run)), return_exceptions=True)
+            for result in got:
+                if isinstance(result, BaseException):
+                    raise result
+            top, alerts, diplomacy, wars = got
+            self._saw_country(top or {}, None, None, None)
+            lines = [self._topbar_line(top or {}), *([self._wars_line(wars)] if wars is not None else []),
+                     self._rivals_line(self._rivals_of(diplomacy, tag), alerts or []),
+                     *self._treaties_lines(diplomacy, tag),
+                     *([self._alerts_line(alerts)] if alerts is not None else []), *missing]
+            outcome = _outcome(lines, "Sprawdziłem stan kraju")
+            outcome.values = self._values(top, alerts, wars, diplomacy, tag)
+            return outcome
+
+        return await self.p._guarded(CAP_BRIEF, body)
+
     async def _topbar(self, run: _Run) -> dict[str, tuple[str, bool]]:
         """Topbar texts by widget name (lower case): (text, visible)."""
         nodes = await run.tree(TOPBAR, depth=1, every=True)
@@ -674,14 +726,14 @@ class CountrySetup:
             # independent reads at once (measured: each UI read waits ~0.2 s for a game frame)
             first = await asyncio.gather(
                 part("pasek u góry", self._topbar(run)), part("alerty", self.p._read_alerts(run)),
-                part("wydarzenia", self._events(run)), part("rywale", self._rival_tags(run, tag)),
+                part("wydarzenia", self._events(run)), part("dyplomacja", self._diplomacy(run, tag)),
                 part("wojny", self._wars(run)), part("lista po prawej", self._outliner(run)),
                 return_exceptions=True)  # every read ends before an error goes on (no orphan tasks)
             for result in first:
                 if isinstance(result, BaseException):
                     raise result
-            (_, top), (_, alerts), (_, events), (_, known_rivals), (_, wars), (_, outliner) = first
-            top, alerts, events = top or {}, alerts or [], events or []
+            (_, top), (_, seen_alerts), (_, events), (_, diplomacy), (_, wars), (_, outliner) = first
+            top, alerts, events = top or {}, seen_alerts or [], events or []
             advisors: list[tuple[int, str]] | None = None
             estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None
             sliders: list[Slider] | None = None
@@ -730,8 +782,7 @@ class CountrySetup:
             if finance:
                 lines.append(finance)
             if wars is not None:
-                lines.append(f"Wojny: {len(wars)} (wynik: {', '.join(wars)})." if wars
-                             else "Wojny: nie widzę ikon wojen.")
+                lines.append(self._wars_line(wars))
             if outliner is not None:
                 lines.append("Lista po prawej: " + ("; ".join(outliner) or "pusta") + ".")
             lines.append("Wydarzenia: " + ("; ".join(self._event_line(e) for e in events) if events else "brak") + ".")
@@ -739,7 +790,8 @@ class CountrySetup:
             lines.append(self._alerts_line(alerts))
             if advisors is not None:
                 lines.append(self._advisors_line(advisors))
-            lines.append(self._rivals_line(known_rivals, alerts))
+            lines.append(self._rivals_line(self._rivals_of(diplomacy, tag), alerts))
+            lines += self._treaties_lines(diplomacy, tag)
             if sejm := self._sejm_line(alerts):
                 lines.append(sejm)
             if estates is not None:
@@ -756,7 +808,9 @@ class CountrySetup:
                 lines.append("Widok kraju zostawiłem otwarty (zamknij przez game_close_windows, chyba że gracz ma w nim kliknąć).")
             elif remaining:
                 lines.append(f"Zostały otwarte okna: {', '.join(remaining)}.")
-            return _outcome(lines, "Sprawdziłem stan kraju")
+            outcome = _outcome(lines, "Sprawdziłem stan kraju")
+            outcome.values = self._values(top, seen_alerts, wars, diplomacy, tag, finance, sliders, advisors, estates)
+            return outcome
 
         return await self.p._guarded(CAP_OVERVIEW, body)
 
@@ -811,16 +865,68 @@ class CountrySetup:
     def _alerts_line(self, alerts: list[_Alert]) -> str:
         if not alerts:
             return "Przypomnienia gry: brak."
-        names = []
-        for alert in alerts:
-            title = alert.known_title
-            if title:
-                names.append(self.p._title_pl(title) or title)
-            elif alert.sprite.lower() == ALERT_ICONS and alert.frame is not None:
-                names.append(f"nieznany alert (ikona {alert.frame})")
-            else:
-                names.append(f"nieznany alert (ikona {alert.sprite or '?'})")
-        return f"Przypomnienia gry ({len(alerts)}): " + "; ".join(names) + "."
+        return f"Przypomnienia gry ({len(alerts)}): " + "; ".join(map(self._alert_pl, alerts)) + "."
+
+    def _alert_pl(self, alert: _Alert) -> str:
+        if title := alert.known_title:
+            return self.p._title_pl(title) or title
+        icon = alert.frame if alert.sprite.lower() == ALERT_ICONS and alert.frame is not None else alert.sprite or "?"
+        return f"nieznany alert (ikona {icon})"
+
+    @staticmethod
+    def _wars_line(wars: list[str]) -> str:
+        return f"Wojny: {len(wars)} (wynik: {', '.join(wars)})." if wars else "Wojny: nie widzę ikon wojen."
+
+    def _treaties_lines(self, diplomacy: Mapping[str, Any] | None, tag: str) -> list[str]:
+        if diplomacy is None:
+            return []
+        parts = [f"{name}: {', '.join(self._named_tag(t) for t in tags) or 'brak'}"
+                 for name, tags in self._treaties(diplomacy, tag).items()]
+        over = diplomacy.get("overlord")
+        return ["Dyplomacja: " + "; ".join([*parts, *([f"zwierzchnik: {self._named_tag(str(over))}"] if over else [])]) + "."]
+
+    @staticmethod
+    def _treaties(diplomacy: Mapping[str, Any], tag: str) -> dict[str, list[str]]:
+        return {name: _other_tags(diplomacy.get(key), tag) or [] for key, name in TREATIES}
+
+    def _named_tag(self, tag: str) -> str:
+        return f"{tag} ({self.p._country(tag)})"
+
+    def _values(self, top: Mapping[str, tuple[str, bool]] | None, alerts: list[_Alert] | None, wars: list[str] | None,
+                diplomacy: Mapping[str, Any] | None, tag: str, finance: str = "", sliders: list[Slider] | None = None,
+                advisors: list[tuple[int, str]] | None = None,
+                estates: tuple[list[Estate], str | None, list[CrownAction]] | None = None) -> dict[str, str]:
+        """What was read, by the names of ``state.FIELDS``. A part that was not read is left out, never empty."""
+        found: dict[str, str] = {}
+
+        def put(name: str, value: str | None) -> None:
+            if value:
+                found[name] = value
+
+        def many(name: str, items: Iterable[str] | None) -> None:
+            if items is not None:
+                found[name] = "; ".join(items) or "brak"
+
+        top = top or {}
+        for key, name in (*TOPBAR_FIELDS, ("text_corruption", "korupcja"), *((k, f"punkty {pl}") for k, pl in POWER_FIELDS)):
+            put(name, top.get(key.lower(), ("", False))[0])
+        put("legitymizacja", top["text_leg"][0] if top.get("text_leg", ("", False))[1] else None)
+        many("przypomnienia gry", None if alerts is None else [self._alert_pl(a) for a in alerts])
+        many("wojny", None if wars is None else [f"wojna {n} (wynik {score})" for n, score in enumerate(wars, 1)])
+        many("rywale", None if (rivals := self._rivals_of(diplomacy, tag)) is None else map(self._named_tag, rivals))
+        if diplomacy is not None:
+            for name, tags in self._treaties(diplomacy, tag).items():
+                many(name, map(self._named_tag, tags))
+        for part in finance.rstrip(".").partition(": ")[2].split(", ") if finance else ():
+            name, _, value = part.rpartition(" ")
+            put("odsetki" if name.startswith("odsetki") else name, value)
+        if sliders:
+            put("suwaki budżetu", ", ".join(f"{s.label} {s.percent:.0f}%" for s in sliders))
+        many("doradcy", None if advisors is None else [who for _, who in advisors if _norm(who) not in ("", "no advisor")])
+        if estates is not None:
+            many("stany", [e.line() for e in estates[0]])
+            put("ziemie korony", estates[1])
+        return found
 
     def _rivals_line(self, rivals: list[str] | None, alerts: list[_Alert]) -> str:
         """Rivals from tongs_country: measured right with none and with three set, while the
@@ -1026,22 +1132,19 @@ class CountrySetup:
 
     async def _rival_tags(self, run: _Run, tag: str) -> list[str] | None:
         """Our rivals as tongs_country reports them (diplomacy.rivals), None when it does not say."""
+        return self._rivals_of(await self._diplomacy(run, tag), tag)
+
+    async def _diplomacy(self, run: _Run, tag: str) -> Mapping[str, Any] | None:
         if not tag:
             return None
         answer = await run.call("tongs_country", {"tag": tag})
         diplomacy = answer.get("diplomacy") if answer.get("ok") is True else None
-        rivals = diplomacy.get("rivals") if isinstance(diplomacy, Mapping) else None
-        if not isinstance(rivals, list):
-            return None
-        out: list[str] = []
-        for item in rivals:
-            other: Any = item if isinstance(item, str) else None
-            if isinstance(item, Mapping):
-                first, second = str(item.get("first") or "").upper(), str(item.get("second") or "").upper()
-                other = second if first == tag else (item.get("tag") or item.get("target"))
-            if other and str(other).upper() not in out:
-                out.append(str(other).upper())
-        return out
+        return diplomacy if isinstance(diplomacy, Mapping) else None
+
+    @staticmethod
+    def _rivals_of(diplomacy: Mapping[str, Any] | None, tag: str) -> list[str] | None:
+        # an item naming another country's rivalry with us says whom we fear, not whom we chose
+        return _other_tags(diplomacy.get("rivals"), tag, ours_only=True) if diplomacy is not None else None
 
     async def _rival_slots(self, run: _Run) -> list[tuple[str, str | None]]:
         """(shield path, flag tag or None for a free slot), in slot order."""

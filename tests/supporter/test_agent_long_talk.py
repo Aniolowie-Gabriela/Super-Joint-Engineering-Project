@@ -35,10 +35,10 @@ class Model(FakeModel):
 
 
 class Bridge(FakeBridge):
-    state = status(date="1450.5.1")
+    now = status(date="1450.5.1")
 
     async def status(self):
-        return self.state
+        return self.now
 
 
 def big(text: str, tokens: int = COMPACT_AT + 5_000):
@@ -290,7 +290,7 @@ async def test_with_the_game_off_the_list_comes_back_when_the_model_lost_it(worl
     agent, model, _, clock, _ = make([big("Raz.", LASTING), big("Dwa.", LASTING), text_turn("Trzy.")], memory=world.memory)
     await agent.ask(5, "1")
     off = GameStatus("no_game", "Gra jest wyłączona.")
-    agent.bridge.state = off
+    agent.bridge.now = off
     await agent.ask(6, "2")
     assert len(texts(model.seen[1][-1])) == 1                      # model dalej ma ją w rozmowie
     clock["now"] += 2 * 60 * 60
@@ -301,7 +301,7 @@ async def test_with_the_game_off_the_list_comes_back_when_the_model_lost_it(worl
 async def test_with_the_game_off_an_unsaved_decision_is_not_called_off(world: World):
     """Bez gry nie ma kampanii, więc nie ma gdzie zapisać. „Lista jest pusta” brzmiałoby jak odwołanie słów gracza."""
     agent, model, _, _, _ = make([text_turn(MARKED), text_turn("Dwa.")], memory=world.memory)
-    agent.bridge.state = GameStatus("no_game", "Gra jest wyłączona.")
+    agent.bridge.now = GameStatus("no_game", "Gra jest wyłączona.")
     await agent.ask(1, "Pamiętaj, nie chcę kolonii.")
     await agent.ask(2, "Jaki plan na jutro?")
     assert len(texts(model.seen[1][-1])) == 1
@@ -327,9 +327,9 @@ async def test_closing_the_game_does_not_tell_the_model_that_the_decisions_are_g
     world.tell()
     agent, model, _, _, _ = make([text_turn("Raz."), text_turn("Dwa."), text_turn("Trzy.")], memory=world.memory)
     await agent.ask(5, "1")
-    agent.bridge.state = GameStatus("no_game", "Włącz EU4.")
+    agent.bridge.now = GameStatus("no_game", "Włącz EU4.")
     await agent.ask(6, "2")
-    agent.bridge.state = status(date="1450.5.1")
+    agent.bridge.now = status(date="1450.5.1")
     await agent.ask(7, "3")
     assert len(texts(model.seen[1][-1])) == len(texts(model.seen[2][-1])) == 1
 
@@ -349,7 +349,7 @@ async def test_a_question_right_after_loading_another_campaign_carries_nothing_o
     world.save(date="1450.5.1")
     await world.see(status(date="1450.5.1"), times=2)
     await agent.ask(1, "Wiesz, nie chcę kolonii.")
-    agent.bridge.state = status(date="1444.11.11", tag="FRA", session=2)
+    agent.bridge.now = status(date="1444.11.11", tag="FRA", session=2)
     await agent.ask(2, "Kim gram?")
     assert ConversationReset(loop_mod.OTHER_CAMPAIGN) in events
     assert len(model.seen[1]) == 1 and len(texts(model.seen[1][0])) == 1

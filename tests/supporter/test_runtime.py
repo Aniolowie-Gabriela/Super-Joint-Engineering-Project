@@ -28,6 +28,9 @@ class Bridge:
     async def status(self) -> GameStatus:
         return GameStatus("ok", "", date="1444.11.11", player_tag="POL", paused=True)
 
+    async def state(self, whole: bool) -> ToolOutcome:
+        return ToolOutcome([{"type": "text", "text": "Kraj: złoto 120."}], values={"złoto": "120"})
+
     async def pause_for_agent(self) -> bool:
         return False
 

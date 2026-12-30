@@ -47,12 +47,14 @@ class ToolOutcome:
     np. "Otworzyłem prowincję Kraków".
     ``changed`` mówi, czy gra się zmieniła (tylko ``GameBridge.perform``). To nie to samo co ``is_error``:
     "unknown" znaczy, że kliknięcie zgody poszło, ale skutku nie widać.
+    ``values``: pola stanu kraju, które ten odczyt podał (nazwy z ``state.FIELDS``), do historii kampanii.
     """
 
     content: list[dict[str, Any]]
     is_error: bool = False
     summary: str = ""
     changed: Changed = "no"
+    values: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,10 @@ class GameBridge(Protocol):
 
     async def status(self) -> GameStatus:
         """Szybki stan gry (tongs_state + ustawienia Tongs). Nie rzuca wyjątków."""
+
+    async def state(self, whole: bool) -> ToolOutcome:
+        """Stan kraju doklejany do każdego pytania. Bez ``whole`` tylko to, co widać bez otwierania okien (ułamek
+        sekundy); ``whole`` to pełny ``game_country_overview``. Nie rzuca wyjątków."""
 
     async def pause_for_agent(self) -> bool:
         """Pauzuje grę, jeśli biegnie. Zwraca True, gdy to Supporter ją zapauzował."""
