@@ -271,3 +271,11 @@ def test_the_games_alert_is_shown_while_the_threshold_is_not() -> None:
     game.shown()
     game.read("1445.6.1", ziemie_korony="21%", **reminders(LOW))
     assert LOW in game.shown()
+
+
+def test_points_near_the_limit_do_not_send_the_player_to_overpriced_technology() -> None:
+    from eu4_supporter.rules import rules
+    actions = [rule.action for rule in rules() if rule.id.startswith("punkty-")]
+    assert len(actions) == 3 and all("przed czasem" in action for action in actions)
+    assert sum("tylko gdy nie jest przed czasem" in action for action in actions) == 2
+    assert "na wojnie" in next(rule.action for rule in rules() if rule.id == "punkty-mil")   # tam przewaga bywa warta dopłaty

@@ -76,7 +76,7 @@ KEPT_WITHOUT_SUMMARY = 40
 CACHED = {"type": "ephemeral"}
 
 LAST_STEP = ("[To był ostatni krok z narzędziami przy tym pytaniu. Odpowiedz graczowi teraz z tego, co masz, i powiedz mu "
-             "jednym zdaniem, czego ważnego nie sprawdziłeś.]")
+             "wprost, czego ważnego nie sprawdziłeś.]")
 NO_MORE_STEPS = "NIE WYKONANE: limit kroków przy tym pytaniu się skończył. Odpowiedz graczowi z tego, co już masz."
 NO_DECISIONS = "[Lista ustaleń jest teraz pusta: znaczniki <ustalenie> z twoich wcześniejszych odpowiedzi nie obowiązują.]"
 STOPPED = ("(Gracz zatrzymał mnie w trakcie. Niczego w grze nie zmieniłem, a jeśli przygotowałem propozycję, to "

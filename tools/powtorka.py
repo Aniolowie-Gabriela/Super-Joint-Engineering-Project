@@ -36,6 +36,13 @@ PRICES = {"claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-opus-5-6": (4.0, 20.0,
 """USD za milion tokenów: wejście, wyjście, odczyt z pamięci podręcznej. Zapis: 1,25x wejścia, na godzinę 2x."""
 FILE_TOOLS = ("game_files_search", "game_file_read")
 IGNORED_ARGS = ("keep_open", "max_lines")   # nie zmieniają tego, co odczyt mówi
+HIDDEN = "include_hidden"
+"""Zwykły odczyt nie liczy ukrytych elementów, więc nie zastąpi takiego z nimi. Odwrotnie tak: ukryte są oznaczone."""
+WINDOW_TOOLS = ("game_events", "game_ui_windows", "game_ui_read", "game_tooltip", "game_open_view", "game_alerts",
+                "game_alert_open", "game_parliament_issues", "game_screenshot")
+"""Mówią, co było na ekranie w tamtej chwili. Przy innym pytaniu, choćby data w grze była ta sama, to już nieprawda."""
+ANOTHER = "[Nagrane przy wcześniejszym pytaniu z tego samego dnia w grze: gracz mógł to już zmienić.]\n"
+LATER = "[Nagrane przy późniejszym pytaniu z tego samego dnia w grze: gracz mógł tego jeszcze nie zrobić.]\n"
 OVERVIEW, STATE, HISTORY = "game_country_overview", "game_state", "campaign_history"
 BRIEF = ("Kraj:", "Wojny:", "Rywale:", "Dyplomacja:", "Przypomnienia gry")
 """Linijki raportu o kraju, które program odczytuje bez otwierania okien."""
@@ -159,6 +166,7 @@ def load(path: Path) -> Recording:
 RENAMED = {"game_sejm_issues": "game_parliament_issues", "game_sejm_debate": "game_parliament_debate"}
 """Nazwy narzędzi z paczek nagranych przed zmianą nazwy."""
 OLD_TITLES = {"Brak debaty w Sejmie": "No Debate in Parliament", "Za mało miejsc w Sejmie": "Too few Seats in Parliament",
+              "Brak debaty w parlamencie": "No Debate in Parliament", "Za mało miejsc w parlamencie": "Too few Seats in Parliament",
               "Możesz zwołać zgromadzenie stanów": "You can summon a Diet"}
 
 
@@ -168,6 +176,52 @@ def _with_english(names: str) -> str:
     titles = {ALERT_TITLES_PL[key]: title.rstrip(".") for title in ALERT_FRAMES.values() if (key := _alert_key(title)) in ALERT_TITLES_PL}
     titles |= OLD_TITLES
     return "; ".join(f"{name} ({titles[name]})" if name in titles else name for name in names.split("; "))
+
+
+def _renamed(text: str) -> str:
+    """Dawne odczyty mówiły „Sejm” o parlamencie każdego kraju."""
+    for old, new in (("Okno Sejmu", "Okno parlamentu"), ("w Sejmie", "w parlamencie"), ("Sejm: ", "Parlament (Parliament): ")):
+        text = text.replace(old, new)
+    return text
+
+
+def _filled(text: str, reads: list[dict[str, Any]]) -> str:
+    """Raport ze starej wersji z tym, co dzisiejszy program odczytuje sam, a tester miał nagrane w innych odczytach tego
+    pytania: koszt fortów i suwaków z okna gospodarki, technologia z jej okna albo podpowiedzi, debata z okna parlamentu."""
+    seen = "\n".join(read["text"] for read in reads if not read["error"])
+    forts = re.search(r'name "Fort Maintenance"(?:, |\n[^\n]*?)value "([\d.]+)"', seen)
+    if forts and "utrzymanie fortów" not in text:
+        text = re.sub(r"^(Budżet miesięczny: .+)\.$", rf"\1, utrzymanie fortów {forts[1]}.", text, flags=re.M)
+    for name, cost in re.findall(r'/countryeconomyview_listitem\[\d+\]/(?:: )?name "([^"]+)"(?:, |\n[^\n]*?)value "([\d.]+)"', seen):
+        text = re.sub(rf"^(Budżet \(suwaki.*?\b{re.escape(name)}(?: \([^)]*\))? [\d.]+%)(?! \()", rf"\1 ({cost})", text, flags=re.M)
+    levels = {kind[1].upper(): str(int(level[1]) - 1) for read in reads if read["tool"] == "game_tooltip"
+              and (kind := re.search(r"_(adm|dip|mil)_tech/", str(read["input"].get("selector"))))
+              and (level := re.match(r"[^\n]*\((\d+)\)\n", read["text"]))}
+    levels |= {kind.upper(): level + (f" ({extra})" if extra else "") for kind, level, extra in   # okno zna też dopłatę
+               re.findall(r'_table_(adm|dip|mil)_tech/[^\n]*?current_tech_level "(\d+)"(?:[^\n]*?time_value "([^"]*)")?', seen)}
+    if levels and "Technologia (" not in text:
+        text += "\nTechnologia (poziom): " + ", ".join(f"{kind} {level}" for kind, level in levels.items()) + "."
+    if '"Debated Issue: ' in seen:   # przypomnienie o braku debaty gra wtedy zdejmuje, o brakujących miejscach nie
+        text = re.sub(r"^((?:Sejm|Parlament \(Parliament\)): .*?)brak debaty", r"\1debata trwa", text, flags=re.M)
+        text = re.sub(r"^(Przypomnienia gry \(\d+\): )(.*)\.$", lambda m: m[1] + ("; ".join(
+            name for name in m[2].split("; ") if not name.startswith("Brak debaty w ")) or "brak") + ".", text, flags=re.M)
+    return text
+
+
+def _parliament(reads: list[dict[str, Any]]) -> str:
+    """Odczyt parlamentu z okna, które tester miał otwarte: takie linijki, jakie dałby dzisiejszy program."""
+    from eu4_supporter.game.country_setup import SEAT_PRICES, CountrySetup, Parliament, Seat
+    window = next((read["text"] for read in reads if read["tool"] == "game_ui_read"
+                   and str(read["input"].get("selector")) == "parliament_window" and not read["error"]), "")
+    if not window:
+        return ""
+    said = lambda name: found[1] if (found := re.search(rf'\b{name} "([^"]*)"', window)) else ""   # noqa: E731
+    state = Parliament(said("title"), said("num_seats"), said("current_issue"), said("chance_to_win"), said("chance_to_end"),
+                       False, False, None, said("current_issue_effect"))
+    seats = [Seat(int(nr), province, wants, not off) for nr, wants, off, province in
+             re.findall(r'seat_entry\[(\d+)\]/bribe_button "([^"]*)"( \[wyłączony\])? — (.+)', window)]
+    return "\n".join([*CountrySetup._parliament_lines(state), *CountrySetup._seats_lines(state, seats),
+                      *([SEAT_PRICES] if state.current else [])])
 
 
 def _key(tool: str, args: dict[str, Any]) -> tuple[str, str]:
@@ -189,7 +243,7 @@ def state_values(text: str) -> dict[str, str]:
         elif name.startswith("Przypomnienia gry ("):
             found["przypomnienia gry"] = _with_english(rest)
         elif name.startswith("Budżet (suwaki"):
-            found["suwaki budżetu"] = rest
+            found["suwaki budżetu"] = re.sub(r" \([^)]*\)", "", rest)
         elif name in ("Stany", "Stany (Estates)"):
             found["stany"] = rest
         elif name == "Rywale":
@@ -203,13 +257,16 @@ def state_values(text: str) -> dict[str, str]:
                 found[key] = value.replace("), ", "); ")
         elif name == "Pożyczki":
             found["pożyczki"] = rest
+        elif name.startswith("Technologia"):
+            found["technologia"] = ", ".join(f"{kind} {level}" for kind, level in re.findall(r"\b(ADM|DIP|MIL) (\d+)", rest))
         elif name.startswith("Ziemie korony"):
             found["ziemie korony"] = rest.partition(" ")[0].rstrip(";")
     return {key: value for key, value in found.items() if key in FIELDS}
 
 
 class RecordedGame:
-    """``GameBridge`` z odczytów nagranych u testera. Najpierw to pytanie, potem pozostałe z tej samej daty w grze."""
+    """``GameBridge`` z odczytów nagranych u testera. Najpierw to pytanie, potem pozostałe z tej samej daty w grze, z
+    uwagą, że mogły się zestarzeć: gdy gra stoi, data się nie zmienia, choć gracz wszystko ustawia."""
 
     def __init__(self, recording: Recording, turn: Turn, files: Any = None) -> None:
         self.turn, self.tag, self.files = turn, recording.tag(turn), files
@@ -221,7 +278,17 @@ class RecordedGame:
         same_day = [t for t in recording.turns if t.session == turn.session and t.raw.get("game") == turn.raw.get("game")]
         for other in sorted(same_day, key=lambda t: (t.nr != turn.nr, t.nr > turn.nr, abs(t.nr - turn.nr))):
             for read in other.raw["reads"]:
-                self._known.setdefault(_key(read["tool"], read["input"]), (read["text"], read["error"]))
+                tool = RENAMED.get(read["tool"], read["tool"])
+                if other is not turn and tool in WINDOW_TOOLS:
+                    continue
+                note = "" if other is turn or tool in FILE_TOOLS else ANOTHER if other.nr < turn.nr else LATER
+                text = _filled(read["text"], other.raw["reads"]) if tool == OVERVIEW else read["text"]
+                found = note + _renamed(text), read["error"]
+                self._known.setdefault(_key(tool, read["input"]), found)
+                if HIDDEN in read["input"]:
+                    self._known.setdefault(_key(tool, {k: v for k, v in read["input"].items() if k != HIDDEN}), found)
+        if window := _parliament(turn.raw["reads"]):
+            self._known.setdefault(_key("game_parliament_issues", {}), (window, False))
 
     async def tool_specs(self) -> list[Any]:
         from eu4_supporter.game.bridge import TongsGameBridge
@@ -238,7 +305,7 @@ class RecordedGame:
         if not text:
             what = f"{name} {json.dumps(args, ensure_ascii=False)}"
             self.missing.append(what)
-            text = f"NIE NAGRANO: {what}. Tego odczytu nie ma. Odpowiedz z tego, co masz, i powiedz, czego nie sprawdziłeś."
+            text = f"NIE NAGRANO: {what}. Tego odczytu nie ma, ale to samo może być w innym."
         return ToolOutcome([{"type": "text", "text": text}], is_error=error)
 
     def advice(self, question: str) -> Any:
@@ -254,19 +321,23 @@ class RecordedGame:
         """Stan doklejany do pytania. Paczki sprzed preview 7 go nie nagrywały, więc bierzemy ostatni raport o kraju
         z tej rozmowy: z tego pytania albo, gdy go nie było, z wcześniejszego."""
         from eu4_supporter.contracts import ToolOutcome
-        text = next((read["text"] for turn in reversed(self._earlier) for read in reversed(turn.raw["reads"])
-                     if read["tool"] in (OVERVIEW, STATE) and not read["error"]
-                     and (read["tool"] == OVERVIEW or read["input"].get("whole") or not whole)), "")
+        whose, text = next(((turn, read["text"]) for turn in reversed(self._earlier) for read in reversed(turn.raw["reads"])
+                            if read["tool"] in (OVERVIEW, STATE) and not read["error"]
+                            and (read["tool"] == OVERVIEW or read["input"].get("whole") or not whole)), (self.turn, ""))
         if not text:
             self.missing.append("automatyczny stan gry")
             return ToolOutcome([{"type": "text", "text": "NIE NAGRANO stanu kraju."}], is_error=True)
+        text = _renamed(_filled(text, self.turn.raw["reads"]))
         if not whole:
             text = "\n".join(line for line in text.split("\n") if line.startswith(BRIEF))
-        return ToolOutcome([{"type": "text", "text": text}], values=state_values(text))
+        values = state_values(text)
+        if whose is not self.turn:
+            text += "\nTen raport nagrano przy wcześniejszym pytaniu: gracz mógł już coś zmienić."
+        return ToolOutcome([{"type": "text", "text": text}], values=values)
 
     def past_states(self) -> list[tuple[str, dict[str, str]]]:
         """(data, wartości) z raportów przy wcześniejszych pytaniach: z nich model widzi, co się zmieniło."""
-        found = [(turn.date, state_values(read["text"]) if read["tool"] in (OVERVIEW, STATE) else
+        found = [(turn.date, state_values(_renamed(read["text"])) if read["tool"] in (OVERVIEW, STATE) else
                   {"ziemie korony": share[1]} if (share := CROWN.search(read["text"])) else {})
                  for turn in self._earlier[:-1] for read in turn.raw["reads"] if not read["error"]]
         return [(date, values) for date, values in found if values]

@@ -288,3 +288,76 @@ def test_an_unknown_model_still_counts_towards_the_limit() -> None:
     from types import SimpleNamespace as NS
     usage = NS(input_tokens=1_000_000, output_tokens=0)
     assert powtorka.cost("claude-inny", usage) >= powtorka.cost("claude-sonnet-5-6", usage) > 0
+
+
+ECONOMY = """tekst countryeconomyview/expenses_listbox/countryeconomyview_listitem[5]/name "Fort Maintenance"
+tekst countryeconomyview/expenses_listbox/countryeconomyview_listitem[5]/value "4.00"
+tekst countryeconomyview/expenses_listbox/countryeconomyview_listitem[9]/name "Army Maintenance"
+tekst countryeconomyview/expenses_listbox/countryeconomyview_listitem[9]/value "7.82\""""
+PARLIAMENT = """[okno: parliament_window]
+tekst parliament_window/: title "English Parliament", current_issue "Debated Issue: The Black Act", current_issue_effect "Gain 1 Stability.", chance_to_win_label "Chance to win:", chance_to_win "50%", chance_to_end "0%", num_seats "Seats (6)"
+przycisk parliament_window/seats_listbox/seat_entry[1]/bribe_button "Administrative Support" — Kent
+przycisk parliament_window/seats_listbox/seat_entry[2]/bribe_button "Placate Nobility" [wyłączony] — London"""
+
+
+async def test_an_old_report_gets_what_todays_program_reads_by_itself(pack) -> None:
+    second = pack.turns[1]
+    second.raw["reads"].append(read("game_ui_read", 'tekst countrytechnologyview/tables/countrytechnologyview_table_dip_tech/: '
+                                    'tech "Diplomatic Technology", current_tech_level "7", time_value "+65%"', selector="countrytechnologyview"))
+    pack.turns[0].raw["reads"][0]["text"] = REPORT.replace("Mało ziem korony;", "Mało ziem korony; Brak debaty w Sejmie; Za mało miejsc w Sejmie;")
+    second.raw["reads"] += [read("game_ui_read", ECONOMY, selector="countryeconomyview"),
+                            read("game_ui_read", PARLIAMENT, selector="parliament_window", max_lines=200),
+                            read("game_tooltip", "The Scythe (9)\nBase Cost: 600", selector="x/countrytechnologyview_table_adm_tech/tech_research")]
+    game = powtorka.RecordedGame(pack, second)
+    state = await game.state(True)
+    assert state.values["utrzymanie fortów"] == "4.00" and state.values["technologia"] == "ADM 8, DIP 7" and state.values["odsetki"] == "0.71"
+    assert "No Debate" not in state.values["przypomnienia gry"] and "Too few Seats" in state.values["przypomnienia gry"]
+    assert "nagrano przy wcześniejszym pytaniu" in state.content[0]["text"] and "DIP 7 (+65%)" in state.content[0]["text"]
+    past = game.past_states()[0][1]["przypomnienia gry"]   # inna nazwa w starej paczce to nie zmiana w grze
+    assert "Za mało miejsc w parlamencie (Too few Seats in Parliament)" in past and "Sejmie" not in past
+    said = (await game.call("game_parliament_issues", {})).content[0]["text"]
+    assert "Trwa debata — Debated Issue: The Black Act (szansa wygranej 50%" in said
+    assert "1. Kent: Administrative Support; 2. London: Placate Nobility (nieaktywny)." in said and not game.missing
+    assert "game_tooltip na parliament_window/seats_listbox/seat_entry[numer]/bribe_button" in said
+
+
+@pytest.mark.parametrize("alerts, left", [("Mało ziem korony; Brak debaty w Sejmie", "Mało ziem korony"),
+                                          ("Brak debaty w Sejmie; Mało ziem korony", "Mało ziem korony"), ("Brak debaty w Sejmie", "brak")])
+def test_a_debate_takes_its_own_alert_off_the_list_and_no_other(alerts: str, left: str) -> None:
+    text = powtorka._filled(f"Przypomnienia gry (2): {alerts}.", [read("game_ui_read", PARLIAMENT, selector="parliament_window")])
+    assert text == f"Przypomnienia gry (2): {left}."
+
+
+def test_slider_costs_come_from_the_recorded_economy_window() -> None:
+    line = "Budżet (suwaki, 0% = lewo, 100% = prawo): Army Maintenance 100%, Fleet Maintenance 50%."
+    text = powtorka._filled(line, [read("game_ui_read", ECONOMY, selector="countryeconomyview")])
+    assert text.endswith("Army Maintenance 100% (7.82), Fleet Maintenance 50%.")
+
+
+async def test_a_report_asked_for_by_the_model_says_the_same_as_the_state(pack) -> None:
+    pack.turns[0].raw["reads"][0]["text"] = REPORT.replace("Mało ziem korony;", "Mało ziem korony; Brak debaty w Sejmie;")
+    pack.turns[0].raw["reads"].append(read("game_ui_read", PARLIAMENT, selector="parliament_window"))
+    report = (await powtorka.RecordedGame(pack, pack.turns[0]).call("game_country_overview", {})).content[0]["text"]
+    assert "Brak debaty" not in report
+
+
+async def test_a_screen_from_another_question_is_not_todays_screen(pack) -> None:
+    pack.turns[0].raw["reads"] += [read("game_sejm_issues", "Nie ma debaty."), read("game_estate_privileges", "Clergy: …", estate="clergy"),
+                                   read("game_files_search", "a.txt:1", query="x")]
+    game = powtorka.RecordedGame(pack, pack.turns[1])
+    said = lambda out: out.content[0]["text"]   # noqa: E731
+    assert said(await game.call("game_parliament_issues", {})).startswith("NIE NAGRANO")
+    assert said(await game.call("game_estate_privileges", {"estate": "clergy"})) == powtorka.ANOTHER + "Clergy: …"
+    assert said(await game.call("game_files_search", {"query": "x"})) == "a.txt:1"
+    pack.turns[1].raw["reads"].append(read("game_estate_privileges", "Nobility: …", estate="nobles"))
+    first = powtorka.RecordedGame(pack, pack.turns[0])
+    assert said(await first.call("game_estate_privileges", {"estate": "nobles"})) == powtorka.LATER + "Nobility: …"
+
+
+async def test_a_plain_read_does_not_answer_for_hidden_widgets(pack) -> None:
+    turn = pack.turns[1]
+    turn.raw["reads"] += [read("game_ui_read", "zwykły", selector="a"), read("game_ui_read", "x [ukryty]", selector="b", include_hidden=True)]
+    game = powtorka.RecordedGame(pack, turn)
+    said = lambda out: out.content[0]["text"]   # noqa: E731
+    assert said(await game.call("game_ui_read", {"selector": "a", "include_hidden": True})).startswith("NIE NAGRANO")
+    assert said(await game.call("game_ui_read", {"selector": "b"})) == "x [ukryty]"

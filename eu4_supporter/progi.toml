@@ -24,7 +24,7 @@ ponizej = 20
 wraca = 22
 gorzej_o = 3
 alert = "Ziemia korony {wartosc}%, próg 20%"
-skutek = "autonomia prowincji rośnie co miesiąc o co najmniej 0,1, a podatki spadają o 15%"
+skutek = "autonomia prowincji rośnie co miesiąc o co najmniej 0,1, a podatki spadają o 15%. Od 20% autonomia przestaje rosnąć, ale aż do 30% podatki są niższe o 10%"
 dzialanie = "zająć ziemię stanom (Seize Land), zanim gracz odda im cokolwiek więcej"
 granica = "ziemia korony ma teraz {wartosc}%, a nie może spaść poniżej 20%. Policz razem wszystko, co radzisz: każdy przywilej za ziemię i każdą sprzedaż tytułów"
 zastepuje = ["Low Crownland"]
@@ -40,7 +40,7 @@ gorzej_o = 1000
 kiedy = "pokój"
 alert = "Żołd armii {wartosc}% w pokoju"
 skutek = "gracz płaci pełny żołd, choć nikt nie walczy"
-dzialanie = "jeśli wojna nie jest blisko, zejść z żołdem do zera i wrócić do 100% kilka miesięcy przed wojną, bo morale odrasta powoli"
+dzialanie = "jeśli nie zanosi się na wojnę ani na duży bunt, zejść z żołdem do zera i wrócić do 100% kilka miesięcy wcześniej, bo morale odrasta powoli"
 # Próg: tester.
 
 [[prog]]
@@ -113,7 +113,7 @@ gorzej_o = 100
 alert = "Punkty administracyjne {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
 na_glos = "Masz już {wartosc} punktów administracyjnych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
 skutek = "po dojściu do limitu każdy następny punkt przepada"
-dzialanie = "wydać je: technologia, idee, stabilność, rdzenie albo rozwój prowincji"
+dzialanie = "wydać je na technologię, ale tylko gdy nie jest przed czasem (za każdy rok o 10% drożej), a inaczej na idee, stabilność, rdzenie albo rozwój prowincji"
 
 [[prog]]
 id = "punkty-dip"
@@ -124,7 +124,7 @@ gorzej_o = 100
 alert = "Punkty dyplomatyczne {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
 na_glos = "Masz już {wartosc} punktów dyplomatycznych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
 skutek = "po dojściu do limitu każdy następny punkt przepada"
-dzialanie = "wydać je: technologia, idee albo rozwój prowincji"
+dzialanie = "wydać je na technologię, ale tylko gdy nie jest przed czasem (za każdy rok o 10% drożej), a inaczej na idee albo rozwój prowincji"
 
 [[prog]]
 id = "punkty-mil"
@@ -135,7 +135,7 @@ gorzej_o = 100
 alert = "Punkty wojskowe {wartosc}, blisko limitu (999, a więcej, gdy krajowi brakuje instytucji)"
 na_glos = "Masz już {wartosc} punktów wojskowych. Limit to 999, a trochę więcej, gdy brakuje Ci instytucji. Po dojściu do niego punkty przepadają."
 skutek = "po dojściu do limitu każdy następny punkt przepada"
-dzialanie = "wydać je: technologia, idee, dowódca albo rozwój prowincji"
+dzialanie = "wydać je na technologię, a gdy jest przed czasem (za każdy rok o 10% drożej), tylko jeśli daje przewagę, której gracz potrzebuje już teraz, na przykład na wojnie; inaczej na idee, dowódcę albo rozwój prowincji"
 # 999: common/defines.lua, POWER_MAX. To najniższy limit: rośnie, gdy krajowi brakuje instytucji (historia zmian gry,
 # 1.19 i 1.20), a tester miał 1001 punktów. 85% to propozycja zespołu, nie dane z gry.
 

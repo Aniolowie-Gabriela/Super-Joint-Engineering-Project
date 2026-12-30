@@ -207,7 +207,8 @@ def said_outcome(text: str) -> ToolOutcome:
 def head(nr: int, *, date: str | None, country: str | None, paused: bool | None, whole: bool) -> str:
     parts = [f"odczyt nr {nr}", f"gracz: {country}" if country else "", f"data: {date}" if date else "",
              "" if paused is None else "gra zapauzowana" if paused else "gra biegnie"]
-    what = "To jest pełny raport o kraju, nie czytaj go drugi raz." if whole else \
+    what = "To cały raport o kraju, nie czytaj go drugi raz. Misji, skutków przywilejów, miejsc w parlamencie i innych krajów " \
+        "w nim nie ma: odczytaj je, gdy zależy od nich rada." if whole else \
         "Wydarzeń, przywilejów, budżetu i innych krajów tu nie ma: odczytaj je, gdy są potrzebne."
     return (f"[Stan gry, {', '.join(part for part in parts if part)}. Program odczytał to przed chwilą. Liczby z wcześniejszych "
             f"odpowiedzi mogą być nieaktualne. {what}]")

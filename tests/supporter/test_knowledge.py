@@ -454,12 +454,28 @@ def test_prompt_explains_to_a_new_player():
 def test_prompt_asks_for_a_fresh_look_when_the_player_asks_what_is_missing():
     flat = " ".join(SYSTEM_PROMPT.split())
     whole = flat[flat.index("- Pyta, co jeszcze zostało"):flat.index("- Lista kontrolna")]
-    assert "co zrobił źle" in whole and "świeżym raporcie o kraju" in whole and "game_country_overview" in whole
+    assert "co zrobił źle" in whole and "świeżego raportu o kraju" in whole and "game_country_overview" in whole
     checks = flat[flat.index("- Lista kontrolna"):flat.index("- Pyta o fakt")]
     assert "doświadczenie dobrego gracza, a nie zasady gry" in checks    # one player's opinion: the state of the game wins
     for part in ("Crown Land", "Seize Land", "Summon the Diet", "Encourage Development", "żołd armii na 0%"):
         assert part in checks, part
     assert "Przekroczony PRÓG to powód" in flat
+
+
+def test_no_length_limits_and_the_price_and_the_penalty_always_said():
+    """Powtórka z 2026-12-30: przy limicie słów odpowiedzi gubiły karę, którą model sam odczytał. O długości decyduje EFFORT."""
+    import re
+    flat = " ".join(SYSTEM_PROMPT.split())
+    rules, aloud = flat[flat.index("Jak odpowiadasz:"):], flat[flat.index("Co mówisz na głos:"):flat.index("Ustalenia z graczem:")]
+    assert not re.search(r"\d+ słów", flat) and not re.search(r"krótk|najwyżej|dwa albo trzy", rules + aloud)
+    from eu4_supporter.agent.loop import LAST_STEP
+    assert not re.search(r"krótk|jednym zdaniem|najwyżej", LAST_STEP)
+    for part in ("nazwa i cena tego, co polecasz", "kara albo strata, którą widzisz w odczycie",
+                 "warunek, bez którego rada szkodzi", "druga opcja, gdy jest prawie równie dobra", "Ostrzeż przed stratą"):
+        assert part in rules, part
+    assert "Wyjątek to technologia wojskowa w czasie wojny" in flat
+    assert "czy cena nie jest teraz zawyżona" in flat and "„Ahead of Time”" in flat
+    assert "tylko na świeżym raporcie" not in flat and "Czego raport nie rozstrzyga, sprawdź" in flat
 
 
 def test_one_thing_has_one_name():

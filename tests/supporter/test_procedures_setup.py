@@ -18,6 +18,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from eu4_supporter.game import country_setup
 from eu4_supporter.game.country_setup import Slider, _visible_rank_selector
 from eu4_supporter.game.procedures import MSG_REGISTRY, PROCEDURE_NAMES, TAB_BUTTONS, TABS_PL, VIEWS, GameProcedures
 from eu4_supporter.game.setup_specs import SETUP_NAMES, SETUP_SPECS
@@ -184,6 +185,7 @@ class Game:
         self.slider_misses = 0
         self.leaders: list[str] = []
         self.army_label: str | None = None
+        self.seats = [("Kraków", "Administrative Support", True), ("Poznań", "Placate Nobility", False)]
         self.issues = [("Appropriate Land for the State", "Will Increase Base Tax by 1."),
                        ("Fund Expansion of Universities", "Gain 50 Administrative Power.\nTechnology Cost: -5.0%"),
                        ("Fund Expansion of Bureaucracy", "Advisor Costs: -10.0%"),
@@ -368,7 +370,8 @@ class Game:
                           w("value", text=self.interest, kind="text"), index=20, kind="window"))
         totals = [w(name, text=value, kind="text") for name, value in self.balance.items()]
         for k, (label, percent) in enumerate(self.sliders.items(), 1):
-            rows.append(w("countryeconomyview_listitem", w("name", text=label, kind="text"), index=k + 1, kind="window"))
+            cost = [w("value", text="7.82", kind="text")] if label == "Army Maintenance" else []
+            rows.append(w("countryeconomyview_listitem", w("name", text=label, kind="text"), *cost, index=k + 1, kind="window"))
             y = 580 + 50 * k
             knob_x = TRACK["x"] + percent / 100 * (TRACK["w"] - 24)
             rows.append(w("countryeconomyview_listitem_slider", w(
@@ -524,6 +527,9 @@ class Game:
         debating = bool(self.current_issue)
         self.fake.open(w("parliament_window", w("title", text="Polish Sejm", kind="text"),
                          w("num_seats", text="Seats (2)", kind="text"),
+                         w("seats_listbox", *(w("seat_entry", w("province", text=name, kind="text"),
+                                                w("bribe_button", text=wants, enabled=enabled), index=i, kind="window")
+                                              for i, (name, wants, enabled) in enumerate(self.seats, 1)), kind="listbox"),
                          w("current_issue", text=f"Debated Issue: {self.current_issue}", kind="text", visible=debating),
                          w("current_issue_effect", text=dict(self.issues).get(self.current_issue, ""), kind="text",
                            visible=debating),
@@ -618,7 +624,8 @@ async def test_overview_reports_everything_and_closes(fake: SetupTongs) -> None:
     assert "Parlament (Parliament): brak debaty; za mało miejsc w parlamencie." in body
     assert "Clergy (duchowieństwo): lojalność 49%, wpływ 18%, przywileje 0 / 6" in body
     assert "Ziemie korony (Crown Land): 30%" in body and "zwołanie sejmiku stanów (Summon the Diet; dostępna)" in body
-    assert "Root Out Corruption 10%" in body and "Army Maintenance 100%" in body
+    assert "Root Out Corruption 10%," in body and "Army Maintenance 100% (7.82)" in body
+    assert "Army Maintenance 100%" in out.values["suwaki budżetu"] and "7.82" not in out.values["suwaki budżetu"]   # koszt drga co miesiąc
     assert "Generałowie: Army: 0/2; rekrutacja generała (50 MIL): niedostępna." in body
     assert "„Herald” — opcje: 1. Fine" in body
     assert not fake.window("countryview") and "Zostały otwarte" not in body
@@ -1269,6 +1276,38 @@ async def test_a_tab_key_that_does_not_take_falls_back_to_the_tab_button(fake: S
     out = await run_procs(fake).call("game_estates", {})
     assert not out.is_error, text(out)
     assert "countryview/countryview_tabs/tab_estates" in [a["selector"] for a in calls_named(fake, "tongs_ui_click")]
+
+
+async def test_parliament_names_the_seats_and_leaves_the_players_window(fake: SetupTongs) -> None:
+    game = Game(fake)
+    out = await run_procs(fake).call("game_parliament_issues", {})
+    assert "Miejsca w parlamencie mają już: Kraków, Poznań." in text(out) and not fake.window("parliament_window")
+    game.debate("Treason Act")   # gracz ma okno otwarte, a debata trwa: przypomnienia już nie ma, więc sami byśmy tu nie wrócili
+    out = await run_procs(fake).call("game_parliament_issues", {})
+    assert "1. Kraków: Administrative Support; 2. Poznań: Placate Nobility (nieaktywny)." in text(out)
+    assert fake.window("parliament_window") and "gracz miał otwarte i dalej je ma" in text(out)
+
+
+async def test_a_seat_below_the_visible_part_of_the_list_is_not_called_opposed(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.debate("Treason Act")
+    row = fake.hidden_too("parliament_window/seats_listbox/seat_entry[2]")
+    row["visible"] = False                       # nigdy nie pokazany, więc jego „enabled” jest z szablonu
+    row["children"][1]["enabled"] = True
+    out = await run_procs(fake).call("game_parliament_issues", {})
+    assert "1. Kraków: Administrative Support; 2. Poznań: Placate Nobility (poza widoczną częścią listy" in text(out)
+
+
+@pytest.mark.parametrize("read", range(3))
+async def test_players_parliament_window_survives_a_read_that_fails_midway(fake: SetupTongs, monkeypatch, read: int) -> None:
+    game = Game(fake)
+    game.debate("Treason Act")
+
+    async def broken(*_args, **_kwargs):
+        raise country_setup._Fail("Nie mogę odczytać interfejsu gry.", "timeout")
+    monkeypatch.setattr(country_setup.CountrySetup, ("_open_parliament", "_read_parliament", "_read_seats")[read], broken)
+    out = await run_procs(fake).call("game_parliament_issues", {})
+    assert out.is_error and fake.window("parliament_window")   # w czasie debaty gra nie daje go otworzyć drugi raz
 
 
 async def test_parliament_closes_its_window_by_point_when_paused(fake: SetupTongs) -> None:

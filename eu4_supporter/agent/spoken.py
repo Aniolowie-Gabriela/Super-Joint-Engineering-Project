@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 
 OPEN, CLOSE = "<glos>", "</glos>"
-MAX_SPOKEN = 400
-"""Dłuższej wypowiedzi nikt nie chce słuchać w środku gry; ucinamy na końcu zdania."""
+MAX_SPOKEN = 1500
+"""Ok. półtorej minuty mówienia: bezpiecznik, gdy model wrzuci do znacznika całą odpowiedź. Zwykłej wypowiedzi nie skraca."""
 
 _SENTENCE = re.compile(r".+?(?:[.!?…](?=\s|$)|$)", re.S)
 

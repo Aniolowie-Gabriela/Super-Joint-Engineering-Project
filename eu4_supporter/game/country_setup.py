@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 
 from eu4_supporter.campaign import date_key
@@ -127,6 +127,9 @@ PRIV_LIST = PRIV_WINDOW + "/privileges_listbox"
 PRIV_CLOSE = PRIV_WINDOW + "/close_button"
 PARLIAMENT = "parliament_window"
 START_ISSUE = PARLIAMENT + "/start_issue"
+SEATS = PARLIAMENT + "/seats_listbox"
+SEAT_PRICES = ("Okno parlamentu gracz miał otwarte i dalej je ma. Cenę poparcia podaje game_tooltip na "
+               f"{SEATS}/seat_entry[numer]/bribe_button.")
 ISSUE_WINDOW = PARLIAMENT + "/select_new_issue_window"
 ISSUE_LIST = ISSUE_WINDOW + "/list"
 ISSUE_BACK = ISSUE_WINDOW + "/back"
@@ -355,6 +358,7 @@ class Slider:
     path: str         # …/countryeconomyview_listitem_slider[k]/slider
     track: tuple[float, float, float, float]
     knob: tuple[float, float, float, float]
+    cost: str = ""    # ducats a month, from the same row of the economy view
 
     @property
     def percent(self) -> float:
@@ -480,6 +484,15 @@ class Parliament:
     start_point: tuple[int, int] | None
     effect: str = ""  # current_issue_effect, e.g. "Gain 50 Administrative Power. | …"
     close_point: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class Seat:
+    index: int
+    province: str
+    wants: str         # the bribe button's text, e.g. "Administrative Support"
+    enabled: bool
+    visible: bool = True
 
 
 # --------------------------------------------------------------------------- the procedures
@@ -860,8 +873,9 @@ class CountrySetup:
             if estates is not None:
                 lines += self._estates_lines(*estates)
             if sliders is not None:
-                lines.append("Budżet (suwaki, 0% = lewo, 100% = prawo): "
-                             + (", ".join(f"{s.label} {s.percent:.0f}%" for s in sliders) or "nie znalazłem suwaków") + ".")
+                lines.append("Budżet (suwaki, 0% = lewo, 100% = prawo; w nawiasie koszt miesięczny w dukatach): "
+                             + (", ".join(f"{s.label} {s.percent:.0f}%" + (f" ({s.cost})" if s.cost else "") for s in sliders)
+                                or "nie znalazłem suwaków") + ".")
             if generals is not None:
                 label, can = generals
                 lines.append(f"Generałowie: {label or '?'}; rekrutacja generała (50 MIL): "
@@ -1174,9 +1188,9 @@ class CountrySetup:
         nodes = await run.tree(VIEWS["economy"], depth=3, every=True)
         parts = [f"{pl} {text}" for name, pl in (("incomes_total", "dochody"), ("expenses_total", "wydatki"),
                                                  ("balance", "bilans")) if (text := _text(_named(nodes, name)))]
-        for row in _rows(nodes, "countryeconomyview_listitem"):
-            if (name := EXPENSES_PL.get(_norm(_text(_child(row, "name"))))) and (value := _text(_child(row, "value"))):
-                parts.append(f"{name} {value}")
+        costs = {_norm(_text(_child(row, "name"))): _text(_child(row, "value")) for row in _rows(nodes, "countryeconomyview_listitem")}
+        parts += [f"{EXPENSES_PL[name]} {value}" for name, value in costs.items() if name in EXPENSES_PL and value]
+        sliders = [replace(slider, cost=costs.get(_norm(slider.label), "")) for slider in sliders]
         interest = next((number for row in _rows(nodes, "countryeconomyview_listitem")
                          if _norm(_text(_child(row, "name"))) == "interest"
                          and (number := parse_number(_text(_child(row, "value")))) is not None), None)
@@ -1601,6 +1615,19 @@ class CountrySetup:
             close_point=_point(close) if close is not None and _visible(close) else None,
         )
 
+    async def _read_seats(self, run: _Run) -> list[Seat]:
+        """Provinces with a seat. The rows are those of a recording of 2026-12-29: ``province`` and ``bribe_button``, whose
+        text is what the seat wants for its vote. An extra: the debates count without it."""
+        try:
+            rows = _rows(await run.tree(SEATS, depth=2, every=True), "seat_entry")
+        except _RegistryBroken:
+            raise
+        except _Fail as f:
+            run.trace.append(f"seats: {f.detail or f.message_pl}")
+            return []
+        return [Seat(_index(row), name, _text(button := _child(row, "bribe_button")), _enabled(button), _visible(row))
+                for row in rows if (name := _text(_child(row, "province")))]
+
     async def _read_issues(self, run: _Run) -> list[Issue]:
         out = []
         for row in _rows(await run.tree(ISSUE_LIST, depth=2, every=True), "new_issue_entry"):
@@ -1639,6 +1666,19 @@ class CountrySetup:
         return issues
 
     @staticmethod
+    def _seats_lines(state: Parliament, seats: list[Seat]) -> list[str]:
+        if not seats:
+            return ["Nie odczytałem, które prowincje mają miejsca."]
+        if not state.current:
+            return ["Miejsca w parlamencie mają już: " + ", ".join(s.province for s in seats) + "."]
+        # a row the list never showed has a template "enabled" (docs/ui-map-1.37.md), so it says nothing about the vote
+        state_of = {s.index: "poza widoczną częścią listy, więc nie wiem, czy już popiera" if not s.visible
+                    else "" if s.enabled else "nieaktywny" for s in seats}
+        return ["Miejsca (czego prowincja chce za poparcie; nieaktywny przycisk zwykle znaczy, że już popiera): "
+                + "; ".join(f"{s.index}. {s.province}: {s.wants or '?'}" + (f" ({state_of[s.index]})" if state_of[s.index] else "")
+                            for s in seats) + "."]
+
+    @staticmethod
     def _parliament_lines(state: Parliament) -> list[str]:
         head = f"{state.title or 'Parlament'}: {state.seats or 'liczba miejsc nieznana'}."
         if state.current:
@@ -1655,24 +1695,33 @@ class CountrySetup:
     async def parliament_issues(self) -> ToolOutcome:
         async def body(run: _Run) -> ToolOutcome:
             issues: list[Issue] = []
+            seats: list[Seat] = []
             state: Parliament | None = None
             fast = False
             back: list[tuple[int, int] | None] = []  # [Back's point] once the issue list may be up
+            # a running debate hides the parliament's alert, the only way in: the player's own window stays, also when
+            # a stop or a failed read comes before we know whether there is a debate
+            already = theirs = await self._drawn(run, PARLIAMENT)
             try:
                 fast = await self._open_parliament(run)
                 state = await self._read_parliament(run)
+                theirs = already and bool(state.current)
+                seats = await self._read_seats(run)
                 if not state.current and state.start_shown and state.start_enabled:
                     issues = await self._open_issue_list(run, state, fast, back)
             finally:
-                if not run.broken:
+                if not run.broken and not theirs:
                     remaining = await self._leave_parliament(run, state, fast, (back[0] or True) if back else False)
-            lines = self._parliament_lines(state)
+            lines = self._parliament_lines(state) + self._seats_lines(state, seats)
             if issues:
                 lines.append(f"Sprawy do debaty ({len(issues)}):")
                 lines += [f"{i.index}. {i.name} — {i.effect}" for i in issues]
             elif not state.current:
                 lines.append("Gra nie pozwala teraz rozpocząć debaty (przycisk nieaktywny).")
-            lines.append(self._closed_line(remaining, "Okno parlamentu"))
+            if theirs:
+                lines.append(SEAT_PRICES)
+            else:
+                lines.append(self._closed_line(remaining, "Okno parlamentu"))
             return _outcome(lines, "Sprawdziłem parlament")
 
         return await self.p._guarded(CAP_SETUP, body)

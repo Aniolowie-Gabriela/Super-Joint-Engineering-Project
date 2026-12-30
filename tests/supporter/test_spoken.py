@@ -37,9 +37,11 @@ def test_broken_mark_never_eats_the_answer():
     assert split_spoken("<glos>Weź drugą.</glos>") == ("Weź drugą.", "Weź drugą.")
 
 
-def test_spoken_text_is_plain_and_short():
+def test_spoken_text_is_plain_and_only_a_runaway_one_is_cut():
     assert clean("**Weź** [drugą](https://x.pl) `opcję`") == "Weź drugą opcję"
-    long = clean("To jest zdanie. " * 60)
+    normal = "Najpierw zajmij ziemię stanów. " * 25 + "Na Granadę jeszcze nie ruszaj."   # ostrzeżenie stoi na końcu
+    assert len(normal) > 800 and clean(normal) == normal
+    long = clean("To jest zdanie. " * 600)
     assert len(long) <= MAX_SPOKEN and long.endswith("zdanie.")
 
 

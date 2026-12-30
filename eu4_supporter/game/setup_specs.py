@@ -95,8 +95,9 @@ SETUP_SPECS: tuple[ToolSpec, ...] = (
         name="game_parliament_issues",
         kind="read",
         description=(
-            "The parliament (Parliament; Sejm in Poland): seats, the issue now debated and the issues that can be "
-            "debated, with their effects. Use it when the player asks which debate to start or how the debate goes. "
+            "The parliament (Parliament; Sejm in Poland): which provinces hold a seat and what each wants for its vote, "
+            "the issue now debated and the issues that can be debated, with their effects. Use it when the player asks "
+            "which debate to start, how the debate goes, whom to win over or where to grant a seat. "
             "Do not use it for the estates' diet (Summon the Diet, game_crown_land): that is another thing. It opens "
             "the parliament through its reminder and says plainly when the country has none or the game gives no way "
             "in."

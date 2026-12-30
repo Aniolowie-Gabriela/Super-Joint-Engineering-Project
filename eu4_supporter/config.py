@@ -29,6 +29,10 @@ MAIN_MODEL = "claude-sonnet-5-6"
 """Model rozmowy i działań w grze. Zamiennie "claude-opus-5-6" (2x drożej; wymaga 30-dniowej
 retencji danych na koncie). Zmieniaj tylko między rozmowami: bloki myślenia są związane z modelem."""
 
+EFFORT = "medium"
+"""Ile pracy model wkłada w odpowiedź: "low", "medium", "high", "xhigh" albo "max" (``output_config.effort``). Polecenie nie
+ma żadnych limitów długości (decyzja właściciela 2026-12-30), więc zmienia się to tylko tutaj."""
+
 FAST_MODEL = "claude-haiku-5-5"
 """Tani model do porządkowania zebranych wątków (``reddit/harvest.py``); z graczem nie rozmawia."""
 

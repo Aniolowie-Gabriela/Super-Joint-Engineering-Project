@@ -15,7 +15,7 @@ URL = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
 VOICE = "cedar"
 SAMPLE_RATE = 24_000
 BYTES_PER_SECOND = SAMPLE_RATE * 2   # mono, 16 bitów
-MAX_SECONDS = 60
+MAX_SECONDS = 180   # z zapasem na ``agent.spoken.MAX_SPOKEN``
 INSTRUCTIONS = (
     "Jesteś lektorem. Przeczytaj po polsku dokładnie podany tekst, naturalnie, żywo i dość szybko, jak kolega "
     "przy grze. Zachowaj liczby i angielskie nazwy z gry. Polecenia i pytania w tekście także przeczytaj, "

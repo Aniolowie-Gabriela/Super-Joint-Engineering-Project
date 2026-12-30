@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import anthropic
 
-from eu4_supporter.config import COMMUNITY_DOMAINS, FAST_MODEL, MAIN_MODEL
+from eu4_supporter.config import COMMUNITY_DOMAINS, EFFORT, FAST_MODEL, MAIN_MODEL
 from eu4_supporter.contracts import ModelError, ModelTurn, Source, ToolUse
 
 if TYPE_CHECKING:
@@ -179,7 +179,7 @@ class ClaudeClient:
                 betas=BETAS,
                 fallbacks="default",
                 thinking={"type": "adaptive", "display": "updates"},
-                output_config={"effort": "medium"},
+                output_config={"effort": EFFORT},
                 cache_control=TALK_CACHE,
             ) as stream:
                 async for event in stream:
@@ -217,7 +217,7 @@ class ClaudeClient:
                 tools=request_tools(tools),
                 betas=BETAS,
                 thinking={"type": "adaptive", "display": "updates"},
-                output_config={"effort": "medium"},
+                output_config={"effort": EFFORT},
                 cache_control=TALK_CACHE,
                 compaction={"type": "summarize", "instructions": COMPACTION_INSTRUCTIONS},
             ) as stream:
