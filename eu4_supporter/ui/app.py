@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 
+import pydantic.types  # noqa: F401  musi być przed PySide6, powód niżej
 from PySide6.QtCore import QCoreApplication, Qt, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
@@ -17,6 +18,11 @@ from PySide6.QtWidgets import QApplication
 from eu4_supporter.ui import texts, theme
 
 log = logging.getLogger("eu4_supporter.ui.app")
+
+# Po wczytaniu PySide6 każdy import w programie przechodzi przez jego hak, który zagląda do źródła modułu. Dla
+# ``pydantic.errors`` samo zajrzenie uruchamia dalszy import, a gdy drugi wątek też coś wczytuje, hak trafia na moduł
+# w połowie i rdzeń nie wstaje: „cannot import name 'import_string'” (tester, 2026-12-29 20:11). Pydantic wczytany
+# wcześniej w całości nie ma już czego dociągać. Kosztuje to 0,2 s; cały ``anthropic`` przed oknem kosztowałby 5 s.
 
 INSTANCE_NAME = "EU4Supporter"
 

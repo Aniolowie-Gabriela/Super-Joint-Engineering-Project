@@ -114,3 +114,22 @@ def test_a_failed_check_does_not_block_the_start(qapp, monkeypatch):
     monkeypatch.setattr(setup_check, "use_saved_game_dir", lambda: None)
     monkeypatch.setattr(setup_check, "check", lambda: 1 / 0)
     assert app_mod.welcome_window() is None
+
+
+LATE_PYDANTIC = """
+import sys
+{first}
+from PySide6 import QtCore, QtWidgets
+import pydantic._internal._validators
+print("wczytany")
+"""
+
+
+@pytest.mark.parametrize(("first", "starts"), [
+    ("import pydantic.errors", False),   # tak wyglądało to u testera: hak PySide trafia na pydantic w połowie
+    ("import eu4_supporter.ui.app", True),
+])
+def test_the_core_loads_whatever_the_import_hook_of_pyside_meets(first, starts):
+    done = subprocess.run([sys.executable, "-c", LATE_PYDANTIC.format(first=first)], capture_output=True, text=True, timeout=60)
+    assert ("wczytany" in done.stdout) is starts, done.stderr[-600:]
+    assert starts or "import_string" in done.stderr
