@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import anthropic
 
 from eu4_supporter.config import COMMUNITY_DOMAINS, FAST_MODEL, MAIN_MODEL
 from eu4_supporter.contracts import ModelError, ModelTurn, Source, ToolUse
+
+if TYPE_CHECKING:
+    from eu4_supporter.api_log import ApiLog
 
 log = logging.getLogger("supporter.claude")
 
@@ -139,11 +142,16 @@ class ClaudeClient:
         main_model: str = MAIN_MODEL,
         fast_model: str = FAST_MODEL,
         client: anthropic.AsyncAnthropic | None = None,
+        api_log: ApiLog | None = None,
     ) -> None:
-        # Bez klucza SDK sam szuka ANTHROPIC_API_KEY / profilu `ant auth login`.
-        self._client = client or (
-            anthropic.AsyncAnthropic(api_key=api_key) if api_key else anthropic.AsyncAnthropic()
-        )
+        self._api_log = api_log   # tylko w wersji dla testera
+        if client is None:
+            # Bez klucza SDK sam szuka ANTHROPIC_API_KEY / profilu `ant auth login`.
+            options: dict[str, Any] = {"api_key": api_key} if api_key else {}
+            if api_log is not None:
+                options["http_client"] = anthropic.DefaultAsyncHttpxClient(event_hooks={"request": [api_log.on_request]})
+            client = anthropic.AsyncAnthropic(**options)
+        self._client = client
         self.main_model = main_model
         self.fast_model = fast_model
 
@@ -190,6 +198,8 @@ class ClaudeClient:
         for block in message.content:
             if getattr(block, "type", "") == "server_tool_use":
                 log.info("na serwerze: %s %s", block.name, getattr(block, "input", None))
+        if self._api_log is not None:
+            self._api_log.answer(message)
         return to_model_turn(message)
 
     async def compact(
@@ -215,6 +225,8 @@ class ClaudeClient:
             log.warning("Streszczenie rozmowy nie powiodło się (%s): %s", type(exc).__name__, exc)
             return None
         log.info("streszczenie: stop=%s usage=%s", message.stop_reason, getattr(message, "usage", None))
+        if self._api_log is not None:
+            self._api_log.answer(message)
         if message.stop_reason != "compaction" or not message.content or not message.content[0].content:
             return None
         return list(message.content)

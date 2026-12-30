@@ -4,7 +4,8 @@ Wszystko zostaje na komputerze testera, dopóki sam nie wyśle pliku. Oceny nie 
 więc nie wpływają na następne odpowiedzi. ``test.jsonl``: jedna linijka na zdarzenie; ``turn`` ma pytanie,
 odpowiedź i całe odczyty, a pozostałe dotyczą tury o tym samym ``session`` i ``turn`` (ostatni wpis wygrywa):
 ``own_view`` to zdanie testera, zanim zobaczył odpowiedź, ``score`` i ``note`` ocena od razu, a ``bad`` i
-``bad_note`` ocena po skutkach. Tura 0 to uwaga do całego testu.
+``bad_note`` ocena po skutkach. Tura 0 to uwaga do całego testu. ``zapytania.jsonl`` (``api_log.py``): co naprawdę
+poszło do modelu w każdym kroku.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ log = logging.getLogger("eu4_supporter.tester")
 SESSION = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
 """Jedno uruchomienie programu: numery tur zaczynają się w nim od nowa."""
 FILE = "test.jsonl"
-PACKED = (FILE, "rozmowy/*.md", "supporter.log*", "dziennik.jsonl", "wiedza/**/*", "kampanie/**/*", "*.json")
+PACKED = (FILE, "zapytania.jsonl", "rozmowy/*.md", "supporter.log*", "dziennik.jsonl", "wiedza/**/*", "kampanie/**/*", "*.json")
 OPINIONS = ("own_view", "score", "note", "bad", "bad_note")
 MAX_REVIEW = 40   # tyle rad mieści się w liście, którą da się jeszcze przejrzeć
 _lock = threading.Lock()   # tury zapisuje rdzeń, a oceny okno

@@ -16,7 +16,7 @@ from eu4_supporter.agent.claude import ClaudeClient
 from eu4_supporter.agent.loop import Agent
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT
 from eu4_supporter.community.tools import CommunityTools
-from eu4_supporter.config import Settings, data_dir
+from eu4_supporter.config import Settings, data_dir, tester_mode
 from eu4_supporter.contracts import (
     ActionDone, GameBridge, GameStatus, SupporterEvent, ModelClient, StatusChanged,
     TurnFailed, TurnFinished, TurnStopped,
@@ -25,6 +25,7 @@ from eu4_supporter.knowledge.store import KnowledgeBase
 from eu4_supporter.memory import CampaignMemory
 from eu4_supporter.reddit.tools import RedditTools
 from eu4_supporter import tester
+from eu4_supporter.api_log import ApiLog
 from eu4_supporter.talk_log import TalkLog
 
 if TYPE_CHECKING:
@@ -61,7 +62,8 @@ class SupporterRuntime:
         self.memory = memory or CampaignMemory(self._emit)
         self._talks = TalkLog(SYSTEM_PROMPT)
         self._bridge_factory = bridge_factory or _default_bridge
-        self._model_factory = model_factory or (lambda key: ClaudeClient(api_key=key))
+        self._model_factory = model_factory or (
+            lambda key: ClaudeClient(api_key=key, api_log=ApiLog() if tester_mode() else None))
         self.settings = settings or Settings.load()
         self._knowledge_factory = knowledge_factory or _default_knowledge
         self._reddit_factory = reddit_factory or RedditTools.from_saved

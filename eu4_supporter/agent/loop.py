@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 import jsonschema
 
+from eu4_supporter import api_log
 from eu4_supporter.agent.marks import MarkFilter, split_marks
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT, game_context_line
 from eu4_supporter.agent.spoken import SpokenSplitter, first_words, split_spoken
@@ -242,6 +243,7 @@ class Agent:
     async def ask(self, turn_id: int, question: str) -> None:
         """Obsługuje jedno pytanie. Wszystko, co gracz ma zobaczyć, idzie przez ``sink``."""
         self.busy = True
+        api_log.turn.set(turn_id)
         if self._context < 2 * COMPACT_AT:   # inaczej poczekamy: rozmowa rosłaby bez końca, gdy gracz pyta szybko
             self._stop_tidying()
         self.drop_proposal("[Propozycja czekała na zgodę i przepadła, nic nie zostało ustawione: {lines}. Jeśli gracz "
