@@ -1,7 +1,7 @@
 """Model linii zmian: kilka źródeł komunikatów, wygrywa najwyższy priorytet (docs/ux-spec.md, p. 4).
 
 Priorytet: pytanie głosem (gracz właśnie mówi) → błąd → „Zatrzymuję się…” → Supporter mówi („Ucisz”) →
-postęp pracy → odpowiedź → potwierdzenia (Cofnij, 8 s) → stan gry → „Gotowy…”.
+postęp pracy → przypomnienie → odpowiedź → potwierdzenia (Cofnij, 8 s) → stan gry → „Gotowy…”.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-SLOTS = ("voice", "error", "stopping", "speech", "progress", "answer", "confirm", "game", "recent")
+SLOTS = ("voice", "error", "stopping", "speech", "progress", "reminder", "answer", "confirm", "game", "recent")
 
 
 @dataclass

@@ -24,7 +24,7 @@ from eu4_supporter.config import tester_mode
 from eu4_supporter.consent import consent
 from eu4_supporter.contracts import (
     ActionDone, AgentControl, AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress,
-    ProposalClosed, ProposalShown, Spoken, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
+    ProposalClosed, ProposalShown, Reminder, Spoken, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
 )
 from eu4_supporter.quick_actions import DEFAULT_ACTIONS, MAX_ACTIONS, QuickAction, QuickActions
 from eu4_supporter.ui import geometry, texts, theme, win32
@@ -53,6 +53,7 @@ COLLAPSE_ANSWER_MS = 30_000
 THINKING_MS = 2000
 NO_INPUT_CARD_MS = 15_000
 CONFIRM_MS = 8000
+REMINDER_MS = 60_000
 KEY_GRACE_S = 5.0
 PENDING_STOP_MS = 2000
 WINDOW_POLL_MS = 500
@@ -402,6 +403,8 @@ class MainWindow(QObject):
                 self._on_memory_changed(event)
             elif isinstance(event, ConversationReset):
                 self._on_reset(event)
+            elif isinstance(event, Reminder):
+                self._on_reminder(event)
         except Exception:  # noqa: BLE001 - jedno złe zdarzenie nie może zabić UI
             log.exception("Błąd obsługi zdarzenia %s", type(event).__name__)
 
@@ -1978,6 +1981,14 @@ class MainWindow(QObject):
         card.said = e.text
         if self._reads_aloud() and not self.stopping and not self.voice_state and card is self.current:
             self.speaker.say(e.text)
+
+    def _on_reminder(self, e: Reminder) -> None:
+        """Program sam przypomina: linia zostaje na dłużej, bo gracz właśnie patrzy na mapę, a nie na nas."""
+        text = texts.with_dates(e.text_pl)
+        self.line.set("reminder", LineMessage(texts.HIDE_REMINDER, on_click=lambda: self.line.clear("reminder"), flash=True, full=text),
+                      timeout_ms=REMINDER_MS)
+        if self._reads_aloud() and not self.voice_state and not self.busy and not self.speaking:
+            self.speaker.say(text)
 
     def _reads_aloud(self) -> bool:
         return self.speaker is not None and self.voice_ready and self.ui_settings.read_aloud

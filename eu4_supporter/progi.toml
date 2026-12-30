@@ -11,6 +11,8 @@
 #   zastepuje przypomnienia gry o tym samym, żeby nie mówić dwa razy
 #   bez_przypomnienia  tytuł przypomnienia gry, przy którym próg nie ma sensu
 #   granica   czego nie może spowodować rada Supportera; stoi w kontekście zawsze, gdy znamy wartość
+#   na_glos   zdanie, które program powie graczowi od razu, raz na każde przekroczenie. Tylko gdy grozi strata i tylko pola
+#             z górnego paska (reszty program między pytaniami nie widzi)
 #   W tekstach: {wartosc} to liczba, {co} to stan albo rodzaj technologii.
 #
 # Nie dodawaj progów o dostępnych akcjach (sprzedaż tytułów) ani o samym posiadaniu pożyczek: tester bierze je celowo.
@@ -109,6 +111,7 @@ od = 850
 wraca = 750
 gorzej_o = 100
 alert = "Punkty administracyjne {wartosc}, limit 999"
+na_glos = "Masz już {wartosc} punktów administracyjnych. Powyżej 999 każdy następny przepada, więc wydaj część."
 skutek = "powyżej limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee, stabilność, rdzenie albo rozwój prowincji"
 
@@ -119,6 +122,7 @@ od = 850
 wraca = 750
 gorzej_o = 100
 alert = "Punkty dyplomatyczne {wartosc}, limit 999"
+na_glos = "Masz już {wartosc} punktów dyplomatycznych. Powyżej 999 każdy następny przepada, więc wydaj część."
 skutek = "powyżej limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee albo rozwój prowincji"
 
@@ -129,6 +133,7 @@ od = 850
 wraca = 750
 gorzej_o = 100
 alert = "Punkty wojskowe {wartosc}, limit 999"
+na_glos = "Masz już {wartosc} punktów wojskowych. Powyżej 999 każdy następny przepada, więc wydaj część."
 skutek = "powyżej limitu każdy następny punkt przepada"
 dzialanie = "wydać je: technologia, idee, dowódca albo rozwój prowincji"
 # 999: common/defines.lua, POWER_MAX. 85% to propozycja zespołu, nie dane z gry.

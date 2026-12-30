@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
 from tests.supporter.overlay import (  # noqa: F401 - qapp i make to fixtury
     answered, line_text, make, qapp, settle, started,
 )
 
 from eu4_supporter.contracts import (  # noqa: E402
-    ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, TurnFinished,
+    ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, Reminder, TurnFinished,
 )
 from eu4_supporter.ui import texts  # noqa: E402
 from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
@@ -150,3 +156,50 @@ def test_other_campaign_noticed_after_the_question_started(make):
 
 def test_new_conversation_says_what_stays():
     assert texts.NEW_CONVERSATION_DONE == "Zacząłem nową rozmowę. Z poprzedniej zostaje to, co zapamiętałem."
+
+
+# --------------------------------------------------------------------------- plany i przypominanie
+
+PLAN = MemoryEntry("plan-1", "Wojna z Granadą, od 1447.9.1", plan=True)
+
+
+def plan_rows(w) -> list[NoteRow]:
+    lay = w.scroll.settings_view.plan_rows
+    return [lay.itemAt(i).widget() for i in range(lay.count())]
+
+
+def test_plans_have_their_own_list_and_every_one_can_go(make):
+    w = make()
+    w.open_settings()
+    w.handle_event(MemoryChanged(True, ENTRIES))
+    title = w.scroll.settings_view.plans_title
+    assert not title.isVisible() and plan_rows(w) == []          # bez planów nie ma o czym mówić
+    w.handle_event(MemoryChanged(True, (*ENTRIES, PLAN)))
+    row, = plan_rows(w)
+    assert title.isVisible() and row.label.text() == "Wojna z Granadą, od 1 września 1447" and len(rows(w)) == len(ENTRIES)
+    row.link.click()
+    assert w.control.calls[-1] == ("forget", "plan-1")
+    w.handle_event(MemoryChanged(True, (replace(PLAN, removed=True),)))
+    row, = plan_rows(w)
+    assert shown(w) == [(texts.MEMORY_EMPTY, "")] and row.link.text() == "Cofnij"
+    row.link.click()
+    assert w.control.calls[-1] == ("remember", "plan-1")
+
+
+def test_a_reminder_is_shown_over_the_last_answer_and_said_aloud(make):
+    w = make()
+    answered(w)
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą. Od 1447.9.1 jest sama."))
+    text = "Przypominam: Wojna z Granadą. Od 1 września 1447 jest sama."
+    assert w.line.current_slot() == "reminder" and w.line.current().full == text and line_text(w) == texts.HIDE_REMINDER
+    assert w.speaker.said[-1] == text
+    w.line.current().on_click()
+    assert w.line.current_slot() != "reminder"
+
+
+def test_a_reminder_never_talks_over_an_answer_or_the_player(make):
+    w = make()
+    started(w, 1, "Co wybrać?")
+    before = list(w.speaker.said)
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    assert w.speaker.said == before and w.line.get("reminder") is not None

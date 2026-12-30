@@ -210,6 +210,11 @@ class SettingsView(QWidget):
         self.memory_rows = QVBoxLayout()
         self.memory_rows.setSpacing(0)
         lay.addLayout(self.memory_rows)
+        self.plans_title = label(texts.SET_PLANS, "section", parent=self)
+        lay.addWidget(self.plans_title)
+        self.plan_rows = QVBoxLayout()
+        self.plan_rows.setSpacing(0)
+        lay.addLayout(self.plan_rows)
         self.set_memory(False, ())
 
         self._note_timer = QTimer(self)
@@ -359,17 +364,26 @@ class SettingsView(QWidget):
 
     def set_memory(self, known: bool, entries: tuple[MemoryEntry, ...]) -> None:
         """Ustalenia z tej kampanii, najnowsze na górze. Usunięty wpis zostaje na swoim miejscu z „Cofnij”."""
-        while self.memory_rows.count():
-            discard(self.memory_rows.takeAt(0).widget())
-        if not known or not entries:
+        plans = [entry for entry in entries if entry.plan] if known else []
+        entries = [entry for entry in entries if not entry.plan] if known else []
+        for rows in (self.memory_rows, self.plan_rows):
+            while rows.count():
+                discard(rows.takeAt(0).widget())
+        if not entries:
             self.memory_rows.addWidget(NoteRow(texts.MEMORY_EMPTY if known else texts.MEMORY_UNKNOWN, parent=self))
-        for entry in reversed(entries if known else ()):
-            if entry.removed:
-                row = NoteRow(texts.MEMORY_REMOVED.format(text=entry.text_pl), texts.UNDO, parent=self)
-                row.link_clicked.connect(lambda e=entry: self.remember_requested.emit(e.id))
-            else:
-                date = texts.game_date_pl(entry.game_date)
-                row = NoteRow(entry.text_pl + (f" ({date})" if date else ""), texts.REMOVE, muted=False, parent=self)
-                row.link_clicked.connect(lambda e=entry: self.forget_requested.emit(e.id))
-            self.memory_rows.addWidget(row)
+        self.plans_title.setVisible(bool(plans))   # bez planów nie ma o czym mówić
+        for rows, items in ((self.memory_rows, reversed(entries)), (self.plan_rows, plans)):
+            for entry in items:
+                rows.addWidget(self._memory_row(entry))
         self.resized.emit()
+
+    def _memory_row(self, entry: MemoryEntry) -> NoteRow:
+        text = texts.with_dates(entry.text_pl)
+        if entry.removed:
+            row = NoteRow(texts.MEMORY_REMOVED.format(text=text), texts.UNDO, parent=self)
+            row.link_clicked.connect(lambda: self.remember_requested.emit(entry.id))
+            return row
+        date = texts.game_date_pl(entry.game_date)
+        row = NoteRow(text + (f" ({date})" if date else ""), texts.REMOVE, muted=False, parent=self)
+        row.link_clicked.connect(lambda: self.forget_requested.emit(entry.id))
+        return row

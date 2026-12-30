@@ -740,6 +740,20 @@ async def test_the_state_for_every_question_opens_no_window(fake: SetupTongs) ->
     assert set(out.values) <= set(FIELDS) and "ziemie korony" not in out.values
 
 
+async def test_the_look_between_questions_only_reads(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.alert_frames = [43, 77]                              # 77: an icon without a name, never hovered here
+    game.alerts()
+    fake.countries["GRA"] = {"capital": 223, "diplomacy": {"toward_player": {"truce": True}}}
+    fake.countries["ENG"] = {"capital": 236, "diplomacy": None}
+    out = await run_procs(fake).glance(["GRA", "ENG"])
+    assert out.values["złoto"] == "46" and out.values["przypomnienia gry"] == "Za mało rywali (Too few rivals)"
+    assert out.values["wojny"] == "brak" and out.values["rozejm GRA"] == "tak" and "rozejm ENG" not in out.values
+    assert {name for name, _ in fake.calls} <= {"tongs_ui_tree", "tongs_ui_find", "tongs_country"}, fake.calls
+    fake.close("topbar")                                      # no map on screen: nothing to conclude, not „no reminders”
+    assert (await run_procs(fake).glance()).values == {}
+
+
 async def test_the_whole_report_gives_its_values_too(fake: SetupTongs) -> None:
     Game(fake).trouble()
     out = await run_procs(fake).state(True)

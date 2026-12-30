@@ -6,6 +6,8 @@ Supporter mówi w 1. osobie rodzaju męskiego, do gracza „Ty/Twój” wielką 
 
 from __future__ import annotations
 
+import re
+
 APP_NAME = "EU4 Supporter"
 
 # --- pasek główny
@@ -191,6 +193,8 @@ SET_MEMORY = "Co pamiętam o tej kampanii"
 MEMORY_EMPTY = "Jeszcze nic. Powiedz mi na przykład: zapamiętaj, że chcę unii z Litwą."
 MEMORY_UNKNOWN = "Pokażę to, gdy zobaczę Twoją kampanię w EU4."
 MEMORY_REMOVED = "Usunąłem: „{text}”"
+SET_PLANS = "O czym Ci przypomnę"
+HIDE_REMINDER = "Schowaj przypomnienie"
 
 # --- zasobnik
 TRAY_SHOW = "Pokaż Supportera"
@@ -233,6 +237,11 @@ def game_date_pl(game_date: str | None) -> str | None:
     if not 1 <= month <= 12:
         return None
     return f"{day} {MONTHS[month - 1]} {year}"
+
+
+def with_dates(text: str) -> str:
+    """„od 1447.9.1” → „od 1 września 1447”."""
+    return re.sub(r"\b\d{4}\.\d{1,2}\.\d{1,2}\b", lambda found: game_date_pl(found[0]) or found[0], text)
 
 
 def ago(seconds: float) -> str:

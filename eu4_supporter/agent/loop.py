@@ -12,8 +12,7 @@ from typing import Any, Callable
 
 import jsonschema
 
-from eu4_supporter import api_log
-from eu4_supporter import rules
+from eu4_supporter import api_log, rules, tester
 from eu4_supporter.advice import DONE, REFUSED, AdviceLog
 from eu4_supporter.agent.marks import MarkFilter, advice_marks, alert_marks, split_marks, unreadable_advice
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT, game_context_line
@@ -25,12 +24,13 @@ from eu4_supporter.community.tools import (
 from eu4_supporter.config import MAX_AGENT_STEPS
 from eu4_supporter.contracts import (
     ActionDone, AnswerDelta, ConversationReset, EventSink, GameBridge, GameStatus, JournalEntry, ModelClient, ModelError, PlannedCall,
-    Progress, Proposal, ProposalClosed, ProposalShown, Spoken, ToolOutcome, ToolSpec, ToolUse, TurnFailed,
+    Progress, Proposal, ProposalClosed, ProposalShown, Reminder, Spoken, ToolOutcome, ToolSpec, ToolUse, TurnFailed,
     TurnFinished, TurnStarted, TurnStopped,
 )
 from eu4_supporter.knowledge.store import KnowledgeBase
 from eu4_supporter.knowledge.tools import KNOWLEDGE_NAMES, PROGRESS_NOTES as KNOWLEDGE_NOTES, KnowledgeTools
 from eu4_supporter.memory import Book, CampaignMemory
+from eu4_supporter.plans import PLAN_SPEC, PLAN_TOOL
 from eu4_supporter.reddit.tools import PROGRESS_NOTES as REDDIT_NOTES, REDDIT_NAMES, RedditTools, not_configured
 from eu4_supporter.state import (
     ADVICE, HISTORY_SPEC, HISTORY_TOOL, STATE_TOOL, StateLog, about_the_whole, head as state_head, said_outcome,
@@ -263,7 +263,10 @@ class Agent:
     def _remember_state(self, values: dict[str, str], status: GameStatus, source: str) -> tuple[int, str]:
         nr, changes = self._states.add(values, date=status.date, run=status.run, source=source,
                                        at=self.clock().isoformat(timespec="seconds"))
-        checked = rules.check(self._states.now(status.run), values, status.date)
+        plans = self._book.plans if self._book is not None else None
+        if plans is not None and plans.check(values, status.date, status.run):
+            self.memory.publish()
+        checked = rules.check(self._states.now(status.run), values, status.date, war_near=plans is not None and plans.war_near)
         self._alerts.update(checked, date=status.date, run=status.run, changes=changes)
         return nr, changes
 
@@ -274,6 +277,31 @@ class Agent:
         possible = rules.possible(now)
         lines = [text, rules.limits(now), f"Gra podpowiada, że da się kliknąć: {'; '.join(possible)}." if possible else ""]
         return "\n".join(line for line in lines if line), numbers
+
+    async def look(self, status: GameStatus) -> None:
+        """Między pytaniami, co kilka sekund: czy spełnił się warunek planu albo coś zaraz przepadnie. Bez modelu."""
+        glance = getattr(self.bridge, "glance", None)
+        book = self._book
+        if glance is None or book is None or self.busy or status.code != "ok" or self.memory.book is not book:
+            return
+        outcome = await glance(book.plans.truces)
+        if outcome.is_error or not outcome.values or self.busy or self._book is not book:
+            return   # gracz właśnie zapytał: przy pytaniu i tak czytamy wszystko od nowa
+        changed = book.plans.check(outcome.values, status.date, status.run)
+        said = book.plans.to_say(outcome.values, status.date)
+        if changed or said:
+            self.memory.keep(book)
+            self.memory.publish()
+        for text in said:
+            tester.record("reminder", text=text, date=status.date)
+            self.sink(Reminder(text))
+
+    async def _plan(self, turn_id: int, args: dict[str, Any], book: Book | None) -> ToolOutcome:
+        tag, truces = str(args.get("country") or "").upper(), {}
+        if tag:
+            truces = (await self.bridge.glance([tag])).values
+        text = self.memory.plan(turn_id, book, args, truces=truces)
+        return ToolOutcome([text_block(text)], is_error=text.startswith("NIE ZAPISANE"))
 
     async def _state_block(self, turn_id: int, status: GameStatus, country: str | None, question: str) -> tuple[str, str, list[int]]:
         """Świeży stan gry przy każdym pytaniu, żeby model nie odpowiadał z pamięci. Czyta program, nie model.
@@ -310,6 +338,7 @@ class Agent:
                            "pyta właśnie o nią, wyjaśnij i przygotuj ją jeszcze raz.]")
         history, before, told, asked = self.history, self._before_next, 0, ""
         draft: dict[str, PlannedCall] = {}
+        book: Book | None = None
         tools: list[dict[str, Any]] = []
         actions: list[JournalEntry] = []
         self._asked_aloud = False
@@ -338,7 +367,8 @@ class Agent:
             notes = ""
             if self.knowledge is not None:
                 notes = await asyncio.to_thread(self.knowledge.index, status.player_tag, f"{context}\n{alerts}")
-            now = [text_block(text) for text in (context, alerts, asked) if text]
+            plans, plans_shown = shown.plans.for_model() if shown is not None else ("", [])
+            now = [text_block(text) for text in (context, alerts, plans, asked) if text]
             self.messages = [*past(history), {"role": "user", "content": [
                 *([text_block(notes)] if notes else []), *lists, *now]}]
             self._context = 0
@@ -383,7 +413,7 @@ class Agent:
                         elif not paused_by_luna and not speed_touched:
                             paused_by_luna = await self.bridge.pause_for_agent()
                     began = time.monotonic()
-                    outcome = await self._run_tool(turn_id, use, spec, draft, status.date)
+                    outcome = await self._run_tool(turn_id, use, spec, draft, status.date, book)
                     if outcome.values:
                         nr, _ = self._remember_state(outcome.values, status, use.name)
                         outcome.content = [*outcome.content, text_block(f"[To odczyt nr {nr}.]")]
@@ -418,6 +448,9 @@ class Agent:
 
             remember(history, asked, last_text or answer or "(bez odpowiedzi)")   # pustego tekstu API nie przyjmie
             del before[:told]
+            if plans_shown and self._book is shown:
+                shown.plans.seen(plans_shown)
+                self.memory.publish()
             if self.memory is not None:
                 for line in self.memory.apply(turn_id, question, marks, book):
                     self._note(turn_id, f"PAMIĘĆ: {line}")
@@ -448,6 +481,8 @@ class Agent:
             self._trace(before, actions)
             self.sink(TurnFailed(turn_id, "Coś poszło nie tak. Spróbuj jeszcze raz.", repr(exc)))
         finally:
+            if self.memory is not None:
+                self.memory.drop_plans(turn_id, book)
             self.busy = False
             self.messages = []
             if paused_by_luna and not speed_touched:
@@ -639,6 +674,7 @@ class Agent:
         żeby nie psuć cache)."""
         local = [
             HISTORY_SPEC,
+            *([PLAN_SPEC] if self.memory is not None else []),
             *(self.knowledge.specs() if self.knowledge else []),
             *(self.community.specs() if self.community else []),
             *(self.reddit.specs() if self.reddit else []),
@@ -647,7 +683,7 @@ class Agent:
         return [spec for spec in specs if spec.name not in names] + local
 
     async def _run_tool(self, turn_id: int, use: ToolUse, spec: ToolSpec | None,
-                        draft: dict[str, PlannedCall], date: str | None = None) -> ToolOutcome:
+                        draft: dict[str, PlannedCall], date: str | None = None, book: Book | None = None) -> ToolOutcome:
         if spec is None:
             if use.name in REDDIT_NAMES:
                 return not_configured()
@@ -666,6 +702,8 @@ class Agent:
             if use.name == HISTORY_TOOL:
                 field = use.input["field"]
                 return said_outcome(self._advices.history(date) if field == ADVICE else self._states.history(field, date))
+            if use.name == PLAN_TOOL and self.memory is not None:
+                return await self._plan(turn_id, use.input, book)
             if self.knowledge is not None and use.name in KNOWLEDGE_NAMES:
                 # Zapis notatek i liczników to IO na dysku: poza pętlą zdarzeń.
                 return await asyncio.to_thread(self.knowledge.call, use.name, use.input)

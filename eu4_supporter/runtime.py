@@ -299,6 +299,7 @@ class SupporterRuntime:
         self._last_game = game
         if self.agent:
             await self.agent.follow_campaign(game)
+            await self.agent.look(game)
         if self.agent and self.agent.busy:
             self._emit_status("working", WORKING_TEXT, game)
         elif self.model is None:

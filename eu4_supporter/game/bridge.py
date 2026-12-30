@@ -1069,6 +1069,13 @@ class TongsGameBridge(GameBridge):
             log.exception("Reading the state failed")
             return error_outcome(f"The state could not be read ({type(e).__name__}).")
 
+    async def glance(self, truces: Sequence[str] = ()) -> ToolOutcome:
+        try:
+            return await self._procedures.glance(truces)
+        except Exception as e:
+            log.info("The glance at the top bar failed: %s", e)
+            return error_outcome(f"The top bar could not be read ({type(e).__name__}).")
+
     async def _player_for(self, run: str | None, date: str | None) -> tuple[str | None, str | None]:
         """The player's country, asked once a day of one run: two campaigns can stand on the same date."""
         if date is not None and self._player is not None and self._player[:2] == (run, date):

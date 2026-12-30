@@ -56,6 +56,7 @@ MEMORY = (
     MemoryEntry("2", "Gracz nie chce kolonii, stawia na podboje na lądzie.", "1445.2.3"),
     MemoryEntry("3", "Gracz woli krótkie wojny i pełny skarbiec.", "1446.5.8"),
 )
+PLAN = MemoryEntry("plan-1", "Wojna z Granadą, od 1447.9.1", plan=True)
 MEMORY_NOTE = "Zapamiętałem: „Gracz woli krótkie wojny i pełny skarbiec.”"
 
 SOURCES = (

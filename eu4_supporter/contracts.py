@@ -12,6 +12,7 @@ chyba że pole mówi inaczej (np. ``answer_markdown``).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Literal, Protocol, Union
@@ -132,6 +133,10 @@ class GameBridge(Protocol):
     async def state(self, whole: bool) -> ToolOutcome:
         """Stan kraju doklejany do każdego pytania. Bez ``whole`` tylko to, co widać bez otwierania okien (ułamek
         sekundy); ``whole`` to pełny ``game_country_overview``. Nie rzuca wyjątków."""
+
+    async def glance(self, truces: Sequence[str] = ()) -> ToolOutcome:
+        """Górny pasek, przypomnienia gry i wojny między pytaniami, tylko w ``values``; ``rozejm TAG``: „tak” albo „nie”.
+        Niczego nie otwiera i nie rusza myszy. Nie rzuca wyjątków."""
 
     async def pause_for_agent(self) -> bool:
         """Pauzuje grę, jeśli biegnie. Zwraca True, gdy to Supporter ją zapauzował."""
@@ -300,12 +305,13 @@ class ProposalClosed:
 
 @dataclass(frozen=True)
 class MemoryEntry:
-    """Jedno ustalenie z graczem w tej kampanii."""
+    """Jedno ustalenie z graczem w tej kampanii albo plan, o którym program przypomni."""
 
     id: str                          # stały numer w kampanii, nigdy pozycja na liście
     text_pl: str                     # "Gracz nie chce kolonii, stawia na podboje na lądzie."
     game_date: str | None = None
     removed: bool = False            # gracz właśnie usunął; „Cofnij” przywraca
+    plan: bool = False
 
 
 @dataclass(frozen=True)
@@ -328,6 +334,13 @@ class MemoryChanged:
 
 
 @dataclass(frozen=True)
+class Reminder:
+    """Program sam coś przypomina między pytaniami: spełnił się plan z terminem albo zaraz coś przepadnie."""
+
+    text_pl: str                     # gotowe zdania, do pokazania i przeczytania na głos
+
+
+@dataclass(frozen=True)
 class ConversationReset:
     """Rdzeń sam zaczął nową rozmowę (gracz wczytał inną kampanię)."""
 
@@ -347,7 +360,7 @@ class StatusChanged:
 
 SupporterEvent = Union[TurnStarted, Progress, ActionDone, AnswerDelta, Spoken, TurnFinished, TurnFailed,
                   TurnStopped, StatusChanged, ProposalShown, ProposalClosed, MemoryNote, MemoryChanged,
-                  ConversationReset]
+                  ConversationReset, Reminder]
 EventSink = Callable[[SupporterEvent], None]
 """Odbiorca zdarzeń. Wywoływany z wątku agenta; UI sam przerzuca je do wątku Qt."""
 

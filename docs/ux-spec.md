@@ -339,6 +339,9 @@ Karta odpowiedzi w turze, od góry:
 - **Zwój zamknięty: odpowiedź stoi od razu nad paskiem**, cała, zawinięta w tyle linijek, ile trzeba. To zdania wybrane
   do powiedzenia (`Spoken`), a bez nich początek odpowiedzi do 400 znaków. Pod nią linia „Cała odpowiedź ›”: klik
   otwiera zwój na początku tej odpowiedzi (bez fokusu). Po 30 s zostaje mały pasek ze złotą kropką.
+- **Przypomnienie** (`Reminder`): program sam sprawdza plany i progi co kilka sekund, także między pytaniami. Całe zdanie
+  stoi nad paskiem przez 60 s albo do „Schowaj przypomnienie”; na głos tylko przy włączonym czytaniu i gdy nikt nie mówi,
+  a Supporter nie pracuje. Mówi o tym, co ma termin albo zaraz przepadnie, i o każdej rzeczy raz.
 - **Zapamiętałem** (`MemoryNote`): zdanie rdzenia bez zmian pod odpowiedzią na pasku i w karcie tury, z linkiem „Cofnij”.
   W rozmowie „Cofnij” ma tylko ostatnia tura; wcześniejsze ustalenia usuwa się w Ustawieniach. Tekst zmienia się
   dopiero, gdy rdzeń odpowie.
@@ -463,6 +466,8 @@ obok. Przewija się dopiero, gdy pamięć kampanii jest długa albo wiersz rozwi
 5. **„Co pamiętam o tej kampanii”** — ustalenia z graczem (`MemoryChanged`), najnowsze na górze, z datą z gry i „Usuń”.
    Usunięte zostaje w tym samym miejscu przygaszone: „Usunąłem: „…”” z „Cofnij”. Pusto: „Jeszcze nic. Powiedz mi na
    przykład: zapamiętaj, że chcę unii z Litwą.” Bez kampanii: „Pokażę to, gdy zobaczę Twoją kampanię w EU4.”
+6. **„O czym Ci przypomnę”** — czynne plany (`plans.py`): „Wojna z Granadą, od 1 września 1447” z „Usuń”, a po usunięciu
+   „Cofnij” w tym samym miejscu. Bez planów całej części nie ma.
 
 Blokady myszy w Ustawieniach już nie ma: gracz nie umiał ocenić, co wybrać, a bez niej ruch myszą może zepsuć
 kliknięcie Supportera. Klucz `mouse_lock` w `ui.json` zostaje, domyślnie włączony, a UI przepisuje go bez zmian (kto

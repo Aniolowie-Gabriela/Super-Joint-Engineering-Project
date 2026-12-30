@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     from dataclasses import replace
 
     from eu4_supporter.contracts import (
-        AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress, ProposalClosed, ProposalShown,
+        AnswerDelta, ConversationReset, GameStatus, MemoryChanged, MemoryNote, Progress, ProposalClosed, ProposalShown, Reminder,
         Spoken, StatusChanged, TurnFailed, TurnFinished, TurnStarted, TurnStopped,
     )
     from eu4_supporter.quick_actions import QuickActions
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     from eu4_supporter.voice import BAD_KEY
     from eu4_supporter.ui.app import create_app
     from eu4_supporter.ui.demo import (
-        CHOICE_ANSWER, GENERIC_ANSWER, MEMORY, MEMORY_NOTE, PROPOSAL_ANSWER, PROPOSAL_LINES, SOURCES,
+        CHOICE_ANSWER, GENERIC_ANSWER, MEMORY, MEMORY_NOTE, PLAN, PROPOSAL_ANSWER, PROPOSAL_LINES, SOURCES,
     )
     from eu4_supporter.ui.main_window import UI_DEFAULT_ACTIONS, MainWindow, load_quick_actions
     from eu4_supporter.ui.scroll import CONVERSATION
@@ -639,6 +639,21 @@ def main(argv: list[str] | None = None) -> int:
         w = told(with_voice())
         w.open_scroll(CONVERSATION)
         w.handle_event(ConversationReset("To inna kampania, więc zaczynam nową rozmowę."))
+        return w
+
+    @scene("71-przypomnienie")
+    def _():
+        w = told(with_voice())
+        w.handle_event(MemoryChanged(True, (*MEMORY, PLAN)))
+        w.handle_event(Reminder("Przypominam: Wojna z Granadą. Od 1447.9.1 kończy im się rozejm z Kastylią i zostają sami."))
+        return w
+
+    @scene("72-ustawienia-plany")
+    def _():
+        w = with_voice()
+        w.handle_event(MemoryChanged(True, (*MEMORY, PLAN, replace(PLAN, id="plan-2", text_pl="Spłata pożyczek, gdy złoto od 400", removed=True))))
+        w.open_settings()
+        w.scroll.settings.show_from(w.scroll.settings_view.plans_title)
         return w
 
     @scene("70-pasek-po-lewej")

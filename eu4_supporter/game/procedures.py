@@ -1511,6 +1511,10 @@ class GameProcedures:
         without it no window opens."""
         return await (self._setup().overview(restore=True) if whole else self._setup().brief())
 
+    async def glance(self, truces: Iterable[str] = ()) -> ToolOutcome:
+        """The values that show without a window and without the pointer, see ``CountrySetup.glance``."""
+        return await self._setup().glance(truces)
+
     async def _guarded(self, cap: int, body: Callable[[_Run], Awaitable[ToolOutcome]],
                        acts: bool = False) -> ToolOutcome:
         """``acts``: the procedure may agree to a dialog, so it starts only when none is open: any dialog that

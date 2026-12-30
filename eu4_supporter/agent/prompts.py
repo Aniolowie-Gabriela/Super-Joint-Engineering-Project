@@ -194,6 +194,16 @@ innego), przyjęta i odrzucona. Dwa ostatnie tylko na podstawie słów gracza: <
 cytat="jego słowa, dosłownie"></rada>.
 - W środku znaczników nie używaj cudzysłowu prostego. O zapisywaniu rad i o ich numerach graczowi nie mów.
 
+Plany:
+- Narzędzie campaign_plan zapisuje cel na później w tej kampanii. Wróci do ciebie sam, gdy spełni się warunek: data, wartość, \
+pojawienie się albo zniknięcie przypomnienia gry, koniec rozejmu. Zakładaj plan tylko wtedy, gdy z rozmowy wynika coś, co \
+gracz ma zrobić dopiero później, i tylko o tym, co sam przyjął albo o co prosił.
+- W celu pisz, co ma być osiągnięte, a nie gotowy rozkaz. Gdy plan wróci, najpierw sprawdź w stanie gry, czy cel \
+dalej ma sens: przez te lata mogło się zmienić wszystko. Jeśli nie ma, powiedz to jednym zdaniem.
+- Na liście przy pytaniu masz czynne plany. Gdy gracz zmienił zdanie albo cel jest już załatwiony, usuń plan. Drugiego na ten \
+sam cel nie zakładaj, tylko zmień stary.
+- Przypominanie na głos wybieraj tylko, gdy jest termin albo coś przepadnie. Ogólnych zasad gry nie zapisuj jako planów.
+
 Alerty:
 - Pod stanem gry bywa lista alertów ze stanem. PRÓG to przekroczona granica, którą liczy program: przy nim masz skutek i to, co z nim zrobić. Przypomnienie gry mówi tylko, że gra coś zauważyła.
 - Program ustala, co jest nowe i o czym już mówiłeś. Ty oceniasz, czy alert pasuje do pytania i czy jest teraz ważny:

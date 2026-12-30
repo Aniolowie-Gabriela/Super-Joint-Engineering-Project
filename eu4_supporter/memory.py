@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from eu4_supporter.advice import Advice, AdviceLog
 from eu4_supporter.alerts import AlertLog, Watch
@@ -27,6 +28,7 @@ from eu4_supporter.config import data_dir, replace_file
 from eu4_supporter.consent import consent
 from eu4_supporter.contracts import GameStatus, MemoryChanged, MemoryEntry, MemoryNote, SupporterEvent
 from eu4_supporter.knowledge.search import fold
+from eu4_supporter.plans import Plan, PlanLog
 from eu4_supporter.state import Read, StateLog
 
 log = logging.getLogger("eu4_supporter.memory")
@@ -44,6 +46,7 @@ NOT_SAVED = "Nie udało się tego zapisać. Powiedz to jednym krótkim zdaniem."
 KNOWN_ALREADY = "To już pamiętam."
 DISK_NOTE = "Nie mogę tego zapisać na dysku. Spróbuj jeszcze raz."
 UNDONE = "Cofnąłem, jest jak przedtem."
+PLAN_ID = "plan-"
 CHANGED_SINCE = "Później to zmieniłeś, więc zostawiam nową wersję."
 
 _QUESTIONS = frozenset(
@@ -145,17 +148,28 @@ class Book:
     state: StateLog = field(default_factory=StateLog)
     advice: AdviceLog = field(default_factory=AdviceLog)
     alerts: AlertLog = field(default_factory=AlertLog)
+    plans: PlanLog = field(default_factory=PlanLog)
 
     @property
     def worth_keeping(self) -> bool:
         """Same odczyty i alerty nie są warte pliku: każde zajrzenie do gry na próbę zostawiałoby po sobie nową kampanię."""
-        return bool(self.entries or self.advice.items or any(alert.wanted for alert in self.alerts.items))
+        return bool(self.entries or self.advice.items or self.plans.items or any(alert.wanted for alert in self.alerts.items))
 
 
 @dataclass(frozen=True)
 class _Change:
-    before: Entry | None
-    after: Entry | None
+    before: Entry | Plan | None
+    after: Entry | Plan | None
+
+    @property
+    def text_pl(self) -> str:
+        if isinstance(self.after or self.before, Plan):
+            return f"Przypomnę: {self.after.line_pl}." if self.after else f"Nie będę już przypominać: {self.before.goal}."
+        return f"Zapamiętałem: „{self.after.text}”" if self.after else f"Zapomniałem: „{self.before.text}”"
+
+
+def _id(item: Entry | Plan) -> str:
+    return f"{PLAN_ID}{item.nr}" if isinstance(item, Plan) else str(item.nr)
 
 
 def _days(date: str | None) -> int | None:
@@ -195,7 +209,8 @@ class CampaignMemory:
         self._writing: dict[Path, tuple[float, int]] = {}
         self._checked: set[tuple[Path, float, int]] = set()
         self._undo: dict[int, list[_Change]] = {}
-        self._removed: dict[int, Entry] = {}
+        self._removed: dict[str, Entry | Plan] = {}
+        self._planned: dict[int, list[_Change]] = {}   # plany z odpowiedzi, która jeszcze trwa
 
     # ------------------------------------------------------------------ która to kampania
 
@@ -308,7 +323,9 @@ class CampaignMemory:
         mine = [entry for entry in book.entries if entry.run == self._run]
         reads = [read for read in book.state.reads if read.run == self._run]
         advice = [item for item in book.advice.items if item.run == self._run]
-        if target is None and len(mine) == len(book.entries) and len(advice) == len(book.advice.items):
+        plans = [item for item in book.plans.items if item.run == self._run]
+        if target is None and len(mine) == len(book.entries) and len(advice) == len(book.advice.items) \
+                and len(plans) == len(book.plans.items):
             book.key = key
             if book.worth_keeping:
                 self._write(book)
@@ -322,6 +339,8 @@ class CampaignMemory:
         book.entries = [entry for entry in book.entries if entry not in mine]
         target.advice.take(advice)
         book.advice.items = [item for item in book.advice.items if item not in advice]
+        target.plans.take(plans)
+        book.plans.items = [item for item in book.plans.items if item not in plans]
         target.alerts.merge(book.alerts.items if book.key is None else [i for i in book.alerts.items if i.run == self._run])
         target.state.take(reads)
         book.state = StateLog([read for read in book.state.reads if read.run != self._run], book.state.next_nr)
@@ -331,7 +350,7 @@ class CampaignMemory:
         if self._write(target):
             if book.key is None and not book.worth_keeping:
                 self._path(book.id).unlink(missing_ok=True)   # tymczasowa lista weszła w całości do właściwej
-            elif mine or advice or reads:
+            elif mine or advice or plans or reads:
                 self._write(book)
         self.publish()
         return mistaken
@@ -354,7 +373,8 @@ class CampaignMemory:
                         max([int(raw.get("next_nr", 1)), *(e.nr + 1 for e in entries)]), entries,
                         StateLog(reads, int(raw.get("next_read", 1))),
                         AdviceLog([Advice(**item) for item in raw.get("advice", ())], int(raw.get("next_advice", 1))),
-                        AlertLog([Watch(**item) for item in raw.get("alerts", ())], int(raw.get("next_alert", 1))))
+                        AlertLog([Watch(**item) for item in raw.get("alerts", ())], int(raw.get("next_alert", 1))),
+                        PlanLog([Plan(**item) for item in raw.get("plans", ())], int(raw.get("next_plan", 1)), dict(raw.get("said", {}))))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -404,6 +424,7 @@ class CampaignMemory:
                 "next_nr": book.next_nr, "entries": [asdict(entry) for entry in book.entries],
                 "next_advice": book.advice.next_nr, "advice": [asdict(item) for item in book.advice.items],
                 "next_alert": book.alerts.next_nr, "alerts": [asdict(item) for item in book.alerts.items],
+                "next_plan": book.plans.next_nr, "plans": [asdict(item) for item in book.plans.items], "said": book.plans.said,
                 "next_read": book.state.next_nr, "reads": [asdict(read) for read in book.state.reads]})
             if book is self.book:
                 self._bind_run()
@@ -429,11 +450,13 @@ class CampaignMemory:
         Zwraca, co i dlaczego (do zapisu rozmów)."""
         asked = bool(_ASKED.search(fold(question)))
         report: list[str] = []
+        planned = self._planned.pop(turn_id, []) if book is not None and book is self.book else []
         if book is None or book is not self.book:
             if asked:
                 self._emit(MemoryNote(turn_id, NO_CAMPAIGN, undo=False))
             return ["brak kampanii"] if asked else []
-        changes: list[_Change] = []
+        changes = list(planned)
+        report += [f"plan: {change.text_pl}" for change in planned]
         was = list(book.entries)
         for mark in marks:
             why = self._problem(mark, question)
@@ -450,11 +473,11 @@ class CampaignMemory:
             changes.append(_Change(old, new))
         if changes and not self._write(book):
             book.entries = was
+            self._take_back(book, planned)
             self._emit(MemoryNote(turn_id, DISK_NOTE, undo=False))
         elif changes:
             self._undo[turn_id] = changes
-            self._emit(MemoryNote(turn_id, " ".join(
-                f"Zapamiętałem: „{c.after.text}”" if c.after else f"Zapomniałem: „{c.before.text}”" for c in changes)))
+            self._emit(MemoryNote(turn_id, " ".join(change.text_pl for change in changes)))
             self.publish()
         elif asked:
             self._emit(MemoryNote(turn_id, KNOWN_ALREADY if any("już jest" in r for r in report) else NOT_SAVED, undo=False))
@@ -481,8 +504,36 @@ class CampaignMemory:
             return "lista pełna"
         return ""
 
-    def _put(self, old: Entry | None, new: Entry | None) -> None:
+    # ------------------------------------------------------------------ plany
+
+    def plan(self, turn_id: int, book: Book | None, args: dict[str, Any], *, truces: dict[str, str] | None = None) -> str:
+        """Plan od modelu (``PLAN_TOOL``). Do końca odpowiedzi jest na próbę: ``drop_plans`` go cofa."""
+        if book is None or book is not self.book or not self.live:
+            return "NIE ZAPISANE. Nie widać kampanii, więc nie ma gdzie zapisać planu."
+        now = {name: seen.value for name, seen in book.state.now(self._run).items()} | (truces or {})
+        found = book.plans.prepare(args, now=now, date=self._date, run=self._run, known_alerts=[item.key for item in book.alerts.items])
+        if isinstance(found, str):
+            return f"NIE ZAPISANE. {found}"
+        change = _Change(*found)
+        book.plans.put(*found)
+        self._planned.setdefault(turn_id, []).append(change)
+        return "Plan usunięty." if change.after is None else f"Zapisane jako {change.after.line()}. Gracz zobaczy to pod odpowiedzią i może to cofnąć."
+
+    def drop_plans(self, turn_id: int, book: Book | None) -> None:
+        """Odpowiedź się nie udała albo gracz ją przerwał: o jej planach nikt się nie dowiedział."""
+        if (planned := self._planned.pop(turn_id, None)) and book is not None:
+            self._take_back(book, planned)
+
+    @staticmethod
+    def _take_back(book: Book, planned: Iterable[_Change]) -> None:
+        for change in reversed(list(planned)):
+            book.plans.put(change.after, change.before)
+
+    def _put(self, old: Entry | Plan | None, new: Entry | Plan | None) -> None:
         assert self.book is not None
+        if isinstance(new or old, Plan):
+            self.book.plans.put(old, new)
+            return
         entries = [e for e in self.book.entries if old is None or e.nr != old.nr]
         self.book.entries = sorted([*entries, *([new] if new else [])], key=lambda e: e.nr)
 
@@ -490,16 +541,17 @@ class CampaignMemory:
         changes = self._undo.pop(turn_id, None)
         if not changes or self.book is None:
             return
-        was = list(self.book.entries)
+        was = list(self.book.entries), list(self.book.plans.items)
         for change in reversed(changes):
-            nr = (change.after or change.before).nr
-            if next((e for e in self.book.entries if e.nr == nr), None) == change.after:   # nie było nowszej wersji
+            item = change.after or change.before
+            have = self.book.plans.items if isinstance(item, Plan) else self.book.entries
+            if next((e for e in have if e.nr == item.nr), None) == change.after:   # nie było nowszej wersji
                 self._put(change.after, change.before)
-        if self.book.entries == was:
+        if (self.book.entries, self.book.plans.items) == was:
             self._emit(MemoryNote(turn_id, CHANGED_SINCE, undo=False))
             return
         if not self._write(self.book):
-            self.book.entries = was
+            self.book.entries, self.book.plans.items = was
             self._undo[turn_id] = changes
             self._emit(MemoryNote(turn_id, DISK_NOTE))
             return
@@ -507,27 +559,28 @@ class CampaignMemory:
         self.publish()
 
     def forget(self, entry_id: str) -> None:
-        entry = next((e for e in self.book.entries if str(e.nr) == entry_id), None) if self.book else None
+        rows = [*self.book.entries, *self.book.plans.active] if self.book else []
+        entry = next((e for e in rows if _id(e) == entry_id), None)
         if entry is not None:
             self._change_list(entry, None)
 
     def remember(self, entry_id: str) -> None:
-        entry = next((e for nr, e in self._removed.items() if str(nr) == entry_id), None)
+        entry = self._removed.get(entry_id)
         if entry is not None and self.book is not None:
             self._change_list(None, entry)
 
-    def _change_list(self, old: Entry | None, new: Entry | None) -> None:
+    def _change_list(self, old: Entry | Plan | None, new: Entry | Plan | None) -> None:
         assert self.book is not None
-        was = list(self.book.entries)
+        was = list(self.book.entries), list(self.book.plans.items)
         self._put(old, new)
         if not self._write(self.book):
-            self.book.entries = was
+            self.book.entries, self.book.plans.items = was
             self.publish(DISK_NOTE)
             return
         if old is not None:
-            self._removed[old.nr] = old
+            self._removed[_id(old)] = old
         if new is not None:
-            self._removed.pop(new.nr, None)
+            self._removed.pop(_id(new), None)
         self.publish()
 
     # ------------------------------------------------------------------ co widać
@@ -536,9 +589,10 @@ class CampaignMemory:
         """Lista dla okna. Gdy gra się wyłączyła, ostatnia lista zostaje; znika dopiero w menu gry."""
         assert self.book is not None
         self._listed = True
-        rows = [(e, False) for e in self.book.entries] + [(e, True) for e in self._removed.values()]
+        rows = [(e, False) for e in (*self.book.entries, *self.book.plans.active)] + [(e, True) for e in self._removed.values()]
         self._emit(MemoryChanged(True, tuple(
-            MemoryEntry(str(e.nr), e.text, e.date, removed) for e, removed in sorted(rows, key=lambda r: r[0].nr)), problem))
+            MemoryEntry(_id(e), e.line_pl, None, removed, plan=True) if isinstance(e, Plan) else MemoryEntry(_id(e), e.text, e.date, removed)
+            for e, removed in sorted(rows, key=lambda r: (isinstance(r[0], Plan), r[0].nr))), problem))
 
     def for_model(self, date: str | None) -> str:
         """Lista przy pytaniu gracza. Wpis z przyszłości znaczy, że gracz wczytał starszy zapis: dalej tego chce, ale

@@ -633,6 +633,27 @@ class CountrySetup:
 
         return await self.p._guarded(CAP_BRIEF, body)
 
+    async def glance(self, truces: Iterable[str] = ()) -> ToolOutcome:
+        """What the player sees anyway, read every few seconds between questions: the top bar, the reminders and the wars,
+        plus the truces asked for. Never touches the pointer, not even to hand it back (``_guarded`` would): the player
+        is using it. An icon without a name waits for the next question."""
+        run, tags = _Run(self.p.raw, self.p.sleep, CAP_BRIEF, self.p.guard), list(truces)
+        got = await asyncio.gather(self._topbar(run), self.p._read_alerts(run), self._wars(run),
+                                   *(self._diplomacy(run, tag) for tag in tags), return_exceptions=True)
+        for result in got:
+            if isinstance(result, _Fail):
+                return _failure(result.message_pl, result.detail, run)
+            if isinstance(result, BaseException):
+                raise result
+        top, alerts, wars, *countries = got
+        outcome = _outcome([], "")
+        outcome.values = self._values(top, alerts, wars, None, "") if top else {}   # no top bar: the map is not up
+        for tag, diplomacy in zip(tags, countries, strict=True):
+            toward = (diplomacy or {}).get("toward_player")
+            if isinstance(toward, Mapping) and isinstance(toward.get("truce"), bool):
+                outcome.values[f"rozejm {tag}"] = "tak" if toward["truce"] else "nie"
+        return outcome
+
     async def _topbar(self, run: _Run) -> dict[str, tuple[str, bool]]:
         """Topbar texts by widget name (lower case): (text, visible)."""
         nodes = await run.tree(TOPBAR, depth=1, every=True)

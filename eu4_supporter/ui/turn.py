@@ -392,7 +392,7 @@ class TurnCard(QWidget):
         """Co zapamiętałem w tej turze. „Cofnij” pokazuje dopiero ``show_memory_undo`` pod ostatnią odpowiedzią."""
         shown = not self.memory_row.link.isHidden()
         self.memory = (text, undo)
-        self.memory_row.label.setText(text)
+        self.memory_row.label.setText(texts.with_dates(text))
         self.memory_row.setVisible(bool(text))
         self.show_memory_undo(shown)
 

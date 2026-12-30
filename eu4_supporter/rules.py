@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -21,6 +21,7 @@ FILE = Path(__file__).with_name("progi.toml")
 GAME = "gra"
 """Źródło alertów, które pokazuje sama gra."""
 REMINDERS, WARS = "przypomnienia gry", "wojny"
+OVER, BETWEEN, NORMAL = "za progiem", "wraca", "w normie"
 TECH_YEARS = (1350, 1390, 1420, 1440, 1453, 1466, 1479, 1492, 1505, 1518, 1531, 1544, 1557, 1570, 1583, 1596, 1609, 1622,
               1635, 1648, 1661, 1674, 1687, 1700, 1715, 1730, 1745, 1760, 1775, 1790, 1805, 1820, 1835)
 """Lata poziomów technologii z common/technologies (1.37.5, wszystkie trzy rodzaje takie same). Kara dotyczy lat przed
@@ -60,6 +61,11 @@ class Rule:
     effect: str
     action: str
     limit: str
+    aloud: str
+
+    def applies(self, *, war: bool, war_near: bool, reminders: Iterable[str]) -> bool:
+        skipped = {"": False, "pokój": war or war_near, "wojna": not war, "plan wojny": war or not war_near}[self.when]
+        return not skipped and not (self.without and self.without in reminders)
 
     def level(self, value: float) -> float:
         return -value if self.below is not None else value
@@ -83,6 +89,7 @@ def rules() -> tuple[Rule, ...]:
         back=raw["wraca"], worse_by=raw["gorzej_o"], when=raw.get("kiedy", ""), points=raw.get("punkty", 0),
         without=raw.get("bez_przypomnienia", ""), replaces=tuple(raw.get("zastepuje", ())), text=raw["alert"],
         effect=raw["skutek"], action=raw["dzialanie"], limit=raw.get("granica", ""),
+        aloud=raw.get("na_glos", ""),
     ) for raw in _file()["prog"])
 
 
@@ -133,8 +140,7 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
         if rule.when and wars is None or seen is None:
             continue
         war = wars is not None and wars.value != NOTHING
-        if rule.when and {"pokój": war or war_near, "wojna": not war, "plan wojny": war or not war_near}[rule.when] \
-                or rule.without and rule.without in reminders:
+        if not rule.applies(war=war, war_near=war_near, reminders=reminders):
             dropped.add(rule.id)
             continue
         values = measure(rule, seen.value, date)
@@ -157,6 +163,18 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
         signs += [Sign(GAME, title, name) for title, name in reminders.items()
                   if title not in replaced and not only_possible(title)]
     return Checked(signs, frozenset(known), frozenset(dropped))
+
+
+def aloud(values: Mapping[str, str], date: str | None, *, war_near: bool = False) -> Iterator[tuple[str, str, str]]:
+    """Progi, o których program mówi graczowi od razu, z samych wartości z tego odczytu: (klucz, zdanie, stan)."""
+    war = values.get(WARS, NOTHING) != NOTHING
+    reminders = [english(name) for name in _names(values.get(REMINDERS, NOTHING))]
+    for rule in rules():
+        if not rule.aloud or rule.field not in values or not rule.applies(war=war, war_near=war_near, reminders=reminders):
+            continue
+        for subject, value in measure(rule, values[rule.field], date).items():
+            state = OVER if rule.over(value) else NORMAL if rule.normal(value) else BETWEEN
+            yield f"{rule.id}:{subject}", rule.aloud.format(wartosc=_plain(value), co=subject), state
 
 
 def limits(now: Mapping[str, Now]) -> str:
