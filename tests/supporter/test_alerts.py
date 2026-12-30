@@ -236,3 +236,38 @@ def test_spending_points_does_not_make_the_technology_alert_come_back() -> None:
         game.read(f"1445.{month}.1", technologia="ADM 4, DIP 3, MIL 3", punkty_ADM=points)
         shown = game.shown()
         assert "zniknął" not in shown and "wrócił" not in shown
+
+
+def _choose(game: Campaign, words: str = "Tak ma być, wiem o tym") -> None:
+    game.shown()
+    game.alerts.apply([AlertMark(1, "gracz tak chce", words)], f"{words}.")
+
+
+def test_words_about_one_war_do_not_silence_the_next_one() -> None:
+    game = Campaign()
+    game.read(wojny="wojna 1 (wynik +60%)", suwaki_budżetu=SLIDERS.format(50))
+    _choose(game)
+    assert "Żołd" not in game.shown()
+    game.read("1446.1.1", wojny="brak", suwaki_budżetu=SLIDERS.format(0))
+    game.read("1460.1.1", wojny="wojna 1 (wynik +0%)", suwaki_budżetu=SLIDERS.format(50))
+    assert "| nowy |" in game.shown()
+
+
+@pytest.mark.parametrize("war_first", [True, False])
+def test_the_players_choice_ends_when_the_value_is_back_to_normal(war_first: bool) -> None:
+    game = Campaign()
+    game.read(wojny="brak", suwaki_budżetu=SLIDERS.format(100))
+    _choose(game)
+    if war_first:
+        game.read("1446.1.1", wojny="wojna 1 (wynik +0%)", suwaki_budżetu=SLIDERS.format(100))
+    game.read("1447.1.1", wojny="brak", suwaki_budżetu=SLIDERS.format(0))
+    game.read("1455.1.1", wojny="brak", suwaki_budżetu=SLIDERS.format(100))
+    assert "Żołd armii 100% w pokoju" in game.shown()
+
+
+def test_the_games_alert_is_shown_while_the_threshold_is_not() -> None:
+    game = Campaign()
+    game.read(ziemie_korony="19%", **reminders(LOW))
+    game.shown()
+    game.read("1445.6.1", ziemie_korony="21%", **reminders(LOW))
+    assert LOW in game.shown()

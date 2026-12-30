@@ -123,7 +123,8 @@ def measure(rule: Rule, value: str, date: str | None) -> dict[str, float]:
 class Checked:
     signs: list[Sign]
     known: frozenset[str]    # źródła, o których ten odczyt coś mówi: ich alerty mogą zniknąć
-    dropped: frozenset[str]  # progi, które teraz nikogo nie obchodzą (np. żołd w pokoju, gdy trwa wojna)
+    dropped: frozenset[str]  # progi, które teraz nikogo nie obchodzą (np. żołd na wojnie, gdy trwa pokój)
+    paused: frozenset[str] = frozenset()   # progi pokojowe w czasie wojny albo tuż przed nią: wrócą po niej
 
 
 def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war_near: bool = False) -> Checked:
@@ -131,7 +132,7 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
     próg bywa liczony ze starszej wartości i wtedy to mówi."""
     fresh = frozenset(fresh)
     signs: list[Sign] = []
-    known, dropped = set(), set()
+    known, dropped, paused = set(), set(), set()
     wars = now.get(WARS)
     reminders = {english(name): name for name in _names(now[REMINDERS].value)} if REMINDERS in now else {}
     for rule in rules():
@@ -139,7 +140,7 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
             continue
         war = wars is not None and wars.value != NOTHING
         if not rule.applies(war=war, war_near=war_near, reminders=reminders):
-            dropped.add(rule.id)
+            (paused if rule.when == "pokój" and (war or war_near) else dropped).add(rule.id)
             continue
         if (seen := now.get(rule.field)) is None:
             continue
@@ -158,7 +159,7 @@ def check(now: Mapping[str, Now], fresh: Iterable[str], date: str | None, *, war
     if REMINDERS in fresh:
         known.add(GAME)
         signs += [Sign(GAME, title, name) for title, name in reminders.items() if not only_possible(title)]
-    return Checked(signs, frozenset(known), frozenset(dropped))
+    return Checked(signs, frozenset(known), frozenset(dropped), frozenset(paused))
 
 
 def aloud(values: Mapping[str, str], date: str | None, *, war_near: bool = False) -> Iterator[tuple[str, str, str]]:

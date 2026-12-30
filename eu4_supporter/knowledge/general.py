@@ -33,7 +33,7 @@ def _plain(number: str) -> str:
     return digits.rstrip("0").rstrip(".") if "." in digits else digits
 
 
-_IF = re.compile(r"\b(?:gdy|gdyby|jeśli|jeżeli|kiedy|dopóki)\b[^.:;]*$", re.IGNORECASE)
+_IF = re.compile(r"\b(?:gdy|gdyby|jeśli|jeżeli|kiedy|dopóki)\b[^.:;,]*$", re.IGNORECASE)
 _REGION = re.compile(r"edykt|prowincj", re.IGNORECASE)
 
 

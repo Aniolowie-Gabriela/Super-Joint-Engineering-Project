@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, QStandardPaths, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap, QTextCursor
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
 from shiboken6 import isValid
 
@@ -225,6 +225,8 @@ class MainWindow(QObject):
         self.hotkey_ask_taken = False
         self.hotkey_stop_taken = False
         self._stop_key_checked = False
+        self.stop_key_line: LineMessage | None = None
+        self.missed: QWidget | None = None        # pierwsze przypomnienie, którego nie było widać nad paskiem
         self.saying = "answer"                    # co Supporter mówi: "answer" albo "reminder"
         self.hotkey_voice_taken = False
         self.voice = voice                # None: bez pytań głosem (testy)
@@ -819,7 +821,7 @@ class MainWindow(QObject):
             return False
         self.hush()
         card = self._new_card(text, (display or text).strip(), quick=quick)
-        self.ribbon.seal.set_unread(False)
+        self.ribbon.seal.set_unread(self.missed is not None)
         self.turn_failed = False
         self.line.clear("error")
         self.line.clear("answer")
@@ -1050,7 +1052,7 @@ class MainWindow(QObject):
     def _unfold(self) -> None:
         if self.folded:
             self.folded = self.line_collapsed = False
-            self.ribbon.seal.set_unread(False)
+            self.ribbon.seal.set_unread(self.missed is not None)
             self._sync_fix_card()
             self._apply_visibility()
 
@@ -1066,7 +1068,9 @@ class MainWindow(QObject):
             if self.proposal is None:
                 self.line.clear("answer")
             self.line.clear("error")
-            self.ribbon.seal.set_unread(False)
+            if card is None:
+                card, self.missed = self.missed if self.missed is not None and isValid(self.missed) else None, None
+            self.ribbon.seal.set_unread(self.missed is not None)
         self._sync_fix_card()
         self._apply_visibility()
         if not was_open and self.animations and self.scroll.isVisible():
@@ -1788,9 +1792,9 @@ class MainWindow(QObject):
             self._stop_key_checked = True
             self.hotkey_stop_taken = not self._stop_key_free(self.ui_settings.stop_key)
             if self.hotkey_stop_taken:
-                self.line.set("confirm", LineMessage(texts.STOP_KEY_TAKEN.format(key=self.ui_settings.stop_key), suffix=" ›",
-                                                     on_click=lambda: self.open_settings("stop_key"), pinned=True),
-                              timeout_ms=4 * CONFIRM_MS)
+                self.stop_key_line = LineMessage(texts.STOP_KEY_TAKEN.format(key=self.ui_settings.stop_key), suffix=" ›",
+                                                 on_click=lambda: self.open_settings("stop_key"), pinned=True)
+                self.line.set("confirm", self.stop_key_line, timeout_ms=4 * CONFIRM_MS)
             self._show_stop_key()
         if active:
             if not self.hotkeys.is_registered(HOTKEY_ASK) and not self.hotkey_ask_taken:
@@ -1838,6 +1842,8 @@ class MainWindow(QObject):
             self._sync_hotkeys()   # próba zdjęła dotychczasowy skrót, a Supporter może właśnie pracować
             return
         self.hotkey_stop_taken = False
+        if self.line.get("confirm") is self.stop_key_line:
+            self.line.clear("confirm")
         self.ui_settings.stop_key = key
         self._save_ui_settings()
         self._show_stop_key()
@@ -2032,15 +2038,17 @@ class MainWindow(QObject):
         """Program sam przypomina, i to raz, więc zdanie zostaje też w rozmowie. Nad paskiem stoi dłużej niż odpowiedź, bo
         gracz właśnie patrzy na mapę, a nie na nas."""
         text = texts.with_dates(e.text_pl)
-        self.scroll.add_separator(text, follow=False)
-        if self.folded or self.proposal is not None:   # zwinięty pasek i pytanie o zgodę zostają, jak są
-            self.ribbon.seal.set_unread(True)
-        else:
-            if self.line_collapsed:
-                self.line.clear("answer")   # przeczytana odpowiedź nie wraca razem z przypomnieniem
+        note = self.scroll.add_separator(text, follow=False)
+        if not self.folded and self.proposal is None:   # zwinięty pasek i pytanie o zgodę zostają, jak są
+            if self.line_collapsed:   # przeczytana odpowiedź ani błąd nie wracają razem z przypomnieniem
+                self.line.clear("answer")
+                self.line.clear("error")
             before = self.line.get("reminder")
             self.line.set("reminder", LineMessage(texts.HIDE_REMINDER, on_click=self._hide_reminder, flash=True, pinned=True,
                                                   full=f"{before.full}\n{text}" if before else text), timeout_ms=REMINDER_MS)
+        if self.folded or self.proposal is not None or self.line.current_slot() != "reminder":   # zasłania je karta zgody, błąd, nagranie albo praca
+            self.missed = self.missed or note
+            self.ribbon.seal.set_unread(True)
         if self._reads_aloud() and not self.voice_state and not self.busy and not self.speaking:
             self.saying = "reminder"
             self.speaker.say(text)

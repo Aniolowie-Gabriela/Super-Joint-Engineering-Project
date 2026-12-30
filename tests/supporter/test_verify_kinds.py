@@ -134,14 +134,15 @@ def test_facts_shelf_is_unchanged_by_advice(tmp_path, game_dir) -> None:
     assert not [n for n in kb.notes() if n.shelf == SHELF_FACTS]
 
 
-async def test_advice_in_the_same_line_as_the_state_stays(tmp_path, game_dir) -> None:
+async def test_advice_next_to_the_state_stays_and_advice_because_of_it_goes(tmp_path, game_dir) -> None:
     kb = make_kb(tmp_path)
-    note_id = save_advice(kb, "- Nie atakuj Granady pierwszego dnia, bo macie rozejm: najpierw ustaw flotę w cieśninie.")
-    model = FakeModel([claim(1, "Nie atakuj Granady pierwszego dnia", "Nie atakuj Granady od razu.", "porada", []),
-                       claim(2, "macie rozejm", "Trwa rozejm z Granadą.", "stan", []),
-                       claim(3, "najpierw ustaw flotę w cieśninie", "Najpierw flota w cieśninie.", "porada", [])])
+    note_id = save_advice(kb, "- Nie atakuj Granady, bo macie rozejm do 1450. Poproś Orlean o małżeństwo.\n- Nie atakuj Aragonii, bo macie z nim sojusz.")
+    model = FakeModel([claim(1, "Nie atakuj Granady", "Nie atakuj Granady.", "porada", []),
+                       claim(2, "macie rozejm do 1450", "Trwa rozejm z Granadą.", "stan", []), {**MARRIAGE, "id": 3},
+                       claim(4, "Nie atakuj Aragonii", "Nie atakuj Aragonii.", "porada", []),
+                       claim(5, "macie z nim sojusz", "Trwa sojusz z Aragonią.", "stan", [])])
     note = await make_service(tmp_path, kb, make_verifier(model, game_dir)).verify_note(note_id)
-    assert note.body == "- Nie atakuj Granady pierwszego dnia: najpierw ustaw flotę w cieśninie."
+    assert note.body == "- Poproś Orlean o małżeństwo."   # zakaz bez swojego powodu obowiązywałby zawsze
 
 
 async def test_the_cost_of_checking_is_counted_and_old_checks_are_done_again(tmp_path, game_dir) -> None:

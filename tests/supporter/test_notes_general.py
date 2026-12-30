@@ -188,7 +188,8 @@ def test_a_rule_is_not_the_state_of_a_campaign(line: str) -> None:
 
 
 @pytest.mark.parametrize("line", ["Masz już Espionage, więc bierz Influence.", "Burgundia odpada, bo jest twoim rywalem.",
-                                  "Austria w tym stanie nie jest jej rywalem.", "Armia ma 23 456 ludzi.", "Wydaj 71 dukatów."])
+                                  "Austria w tym stanie nie jest jej rywalem.",
+                                  "Gdy brakuje dyplomatów, nie zawieraj sojuszu, bo masz już trzech sojuszników.", "Armia ma 23 456 ludzi.", "Wydaj 71 dukatów."])
 def test_what_this_player_has_is_still_left_out(line: str) -> None:
     assert without_campaign(line, "siła robocza 23 456, złoto 71")[0] == ""
 

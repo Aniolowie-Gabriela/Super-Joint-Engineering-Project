@@ -222,7 +222,7 @@ class ScrollWindow(OverlayWindow):
         self.request_fit()
         self.conversation.show_from(card)
 
-    def add_separator(self, text: str, before: TurnCard | None = None, *, follow: bool = True) -> None:
+    def add_separator(self, text: str, before: TurnCard | None = None, *, follow: bool = True) -> QWidget:
         """``follow=False``: rozmowa zostaje tam, gdzie gracz właśnie czyta."""
         holder = QWidget()
         lay = QVBoxLayout(holder)
@@ -235,8 +235,9 @@ class ScrollWindow(OverlayWindow):
         self.request_fit()
         if follow:
             self.conversation.show_from(holder)
+        return holder
 
-    def scroll_to_card(self, card: TurnCard) -> None:
+    def scroll_to_card(self, card: QWidget) -> None:
         self.conversation.show_from(card)
 
     # ------------------------------------------------------------------ szybkie akcje

@@ -786,32 +786,35 @@ def _line_with(lines: Sequence[str], quote: str) -> int | None:
     return next((n for n, line in enumerate(lines) if quote and quote in fold(line).lower()), None)
 
 
-_JOIN = re.compile(r"[\s,;–—]*(?:(?<!\w)(?:bo|gdyż|ponieważ|skoro|że|a|i|oraz|więc))?\s*$", re.IGNORECASE)
+_BULLET = re.compile(r"\s*(?:(?:[-*•]|\d+[.)])\s+)?")
+_NEXT_SENTENCE = re.compile(r"(?<=\w{4}[.!?])\s+(?=[^\W\d_])")   # po „np.” i „tys.” zdanie trwa dalej
 
 
 def without_state(body: str, report: VerificationReport) -> str:
-    """Treść bez linijek, które mówią o stanie jednej kampanii: w następnej byłyby nieprawdą."""
+    """Treść bez zdań, które mówią o stanie jednej kampanii: w następnej byłyby nieprawdą."""
     lines = strip_correction(body).splitlines()
     useful = {_line_with(lines, claim.quote) for claim in report.claims if claim.type != STATE}
-    state = [(index, claim.quote) for claim in report.of(STATE) if (index := _line_with(lines, claim.quote)) is not None]
-    for index, quote in state:   # numery linijek mają zostać te same, więc puste wypadają dopiero na końcu
-        lines[index] = _cut_out(lines[index], quote) if index in useful else ""
-    gone = {index for index, _ in state if not lines[index]}
-    return "\n".join(line for index, line in enumerate(lines) if index not in gone).strip()
+    state: dict[int, list[str]] = {}
+    for claim in report.of(STATE):
+        if (index := _line_with(lines, claim.quote)) is not None:
+            state.setdefault(index, []).append(claim.quote)
+    left = {index: _cut_out(lines[index], quotes) if index in useful else "" for index, quotes in state.items()}
+    return "\n".join(text for index, line in enumerate(lines) if (text := left.get(index, line)) or index not in left).strip()
 
 
-def _cut_out(line: str, quote: str) -> str:
-    """„Nie atakuj Granady, bo macie rozejm: najpierw flota” bez „bo macie rozejm”. Pusto, gdy nie da się oddzielić."""
-    plain, quote = fold(line), fold(quote.strip(" .,;:"))
-    at = plain.find(quote) if quote and len(plain) == len(line) else -1
-    if at < 0:
-        return ""
-    left = _JOIN.sub("", line[:at])
-    right = line[at + len(quote):].strip()
-    if not re.search(r"\w", left):
-        right = re.sub(r"^[\s,;:.]*(?:(?:więc|dlatego|bo|a|i)\s+)?", "", right, flags=re.IGNORECASE)
-        return f"{left}{'' if not left or left.endswith(' ') else ' '}{right[:1].upper()}{right[1:]}" if re.search(r"\w", right) else ""
-    return left + right if not right or right[0] in ".:;!?" else f"{left}, {right.lstrip(', ')}"
+def _cut_out(line: str, quotes: Sequence[str]) -> str:
+    """Linijka bez całych zdań ze stanem. Rada z tego samego zdania wypada razem z nim: „Nie atakuj Granady, bo macie
+    rozejm” bez powodu byłoby zakazem na zawsze."""
+    plain, spans = fold(line), []
+    for quote in (fold(q.strip(" .,;:")) for q in quotes):
+        at = plain.find(quote) if quote and len(plain) == len(line) else -1
+        if at < 0:
+            return ""
+        spans.append((at, at + len(quote)))
+    bullet = _BULLET.match(line).end()
+    ends = [bullet, *(found.end() for found in _NEXT_SENTENCE.finditer(line, bullet)), len(line)]
+    kept = [line[a:b].strip() for a, b in zip(ends, ends[1:]) if all(b <= start or a >= stop for start, stop in spans)]
+    return line[:bullet] + " ".join(kept) if any(kept) else ""
 
 
 def corrected_body(body: str, report: VerificationReport) -> str:

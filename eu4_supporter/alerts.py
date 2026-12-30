@@ -74,12 +74,14 @@ class AlertLog:
             source = item.key.partition(":")[0]
             sign = signs.pop(item.key, None)
             if sign is None:
-                if item.asleep:
-                    kept.append(item)
+                if source in checked.paused and item.wanted and item.ended is None:
+                    kept.append(replace(item, asleep=True))
                     continue
-                if source in checked.dropped and item.ended is None:
-                    if item.wanted:
-                        kept.append(replace(item, asleep=True))
+                if source in checked.dropped | checked.paused and item.ended is None:
+                    continue   # słowa o jednej wojnie nie uciszają alertu w następnej
+                if item.asleep:
+                    if source == GAME or source not in checked.known:   # wartość w normie: następny raz to nowa sprawa
+                        kept.append(item)
                     continue
                 if source in checked.known and item.ended is None:
                     told = item.told or bool(item.wanted) or item.event != NEW   # o czym model nie wiedział, tego nie rozlicza
@@ -129,7 +131,7 @@ class AlertLog:
 
     def for_model(self, *, full: bool) -> tuple[str, list[int]]:
         """Lista do pytania i numery alertów, które model na niej zobaczy. ``full``: pytanie o całość, nowa rozmowa."""
-        opened = {item.key.partition(":")[0] for item in self.items if item.ended is None and not item.asleep}
+        opened = {item.key.partition(":")[0] for item in self.items if item.ended is None and item.over and not item.asleep}
         covered = {f"{GAME}:{title}" for rule in rules() if rule.id in opened for title in rule.replaces}   # próg mówi to samo dokładniej
         current = [item for item in self.items if (item.event == GONE if item.ended else item.over)
                    and not item.asleep and item.key not in covered]

@@ -18,6 +18,7 @@ from eu4_supporter.contracts import (  # noqa: E402
     ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, Reminder, StatusChanged, TurnFinished,
 )
 from eu4_supporter.ui import texts  # noqa: E402
+from eu4_supporter.ui.line import LineMessage  # noqa: E402
 from eu4_supporter.ui.main_window import HOTKEY_STOP  # noqa: E402
 from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS  # noqa: E402
 from eu4_supporter.ui.settings import UiSettings  # noqa: E402
@@ -229,6 +230,33 @@ def test_a_reminder_waits_in_the_talk_when_the_bar_is_folded_or_asks_for_consent
     assert w.line.get("reminder") is None and w.ribbon.proposal.isVisible() and in_talk(w) == 1
 
 
+LONG = "**Bierz doradcę.**\n\n" + "\n\n".join(["Akapit, który zajmuje kilka linijek w oknie rozmowy i spycha resztę w dół. " * 4] * 6)
+
+
+def seen_in_talk(w) -> bool:
+    page = w.scroll.conversation
+    found = next(label for label in page.inner.findChildren(QLabel) if "Granad" in label.text())
+    top = found.mapTo(page.viewport(), found.rect().topLeft()).y()
+    return 0 <= top and top + found.height() <= page.viewport().height()
+
+
+@pytest.mark.parametrize("hidden_by", ["folded", "error"])
+def test_the_dot_leads_to_a_reminder_that_was_not_seen(make, hidden_by):
+    w = make()
+    answered(w, answer=LONG)
+    if hidden_by == "folded":
+        w.fold()
+    else:
+        w.line.set("error", LineMessage("Klucz OpenAI nie działa.", pinned=True))
+    w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
+    assert w.ribbon.seal.unread
+    w._unfold()
+    assert w.ribbon.seal.unread                                  # samo rozwinięcie paska jeszcze niczego nie pokazało
+    w.open_scroll(CONVERSATION)
+    settle(w, 50)
+    assert seen_in_talk(w) and not w.ribbon.seal.unread
+
+
 def test_a_reminder_gives_way_to_the_next_question_and_shows_itself_while_spoken(make):
     w = make()
     w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
@@ -268,7 +296,7 @@ def test_a_taken_stop_key_is_said_before_it_is_needed_and_can_be_changed(make):
         press(w, key)
         assert row.name.text() == texts.STOP_KEY_BUSY.format(key=chr(key)) and row.waiting
     press(w, Qt.Key.Key_K)
-    assert row.name.text() == "Zatrzymywanie: Ctrl+Shift+K ✓" and w.ui_settings.stop_key == "K"
+    assert row.name.text() == "Zatrzymywanie: Ctrl+Shift+K ✓" and w.ui_settings.stop_key == "K" and "zajęty" not in line_text(w)
     started(w, 1, "Co wybrać?")
     w._sync_hotkeys()
     assert w.hotkeys.on[HOTKEY_STOP] == ("K", False) and w.current.stop_button.text() == "Zatrzymaj (Ctrl+Shift+K)"
