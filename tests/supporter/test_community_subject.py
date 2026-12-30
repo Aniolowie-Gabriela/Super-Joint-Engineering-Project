@@ -86,7 +86,7 @@ async def test_known_answer_gets_linked_to_the_thing(tmp_path, kb, clock) -> Non
     await service.ask("Czy nadać szlachcie przywilej Złota Wolność?", "POL")
     assert (await service.ask("Czy nadać szlachcie przywilej Złota Wolność?", "POL", about="privilege:gl")).origin == "cache"
     hit = await service.ask("Brać to teraz czy poczekać?", "POL", about="privilege:gl")
-    assert hit.origin == "cache" and "Zapisana jako odpowiedź na" in hit.text and len(researcher.calls) == 1
+    assert hit.origin == "cache" and "Zapisana jako „Czy nadać szlachcie" in hit.text and len(researcher.calls) == 1
 
 
 async def test_ranking_from_before_things_is_linked_too(tmp_path, kb, clock) -> None:

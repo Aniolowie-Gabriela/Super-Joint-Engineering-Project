@@ -150,7 +150,7 @@ async def test_third_idea_group_is_not_answered_with_the_opening(tmp_path, kb, c
     assert "Quantity" in (await service.ask(question, "POR", game_year=1540)).text and len(researcher.calls) == 2
     titles = [n.title for n in kb.search("Portugalia grupa idei", tag="POR", include_stale=True) for n in [n.note]]
     assert any("(POR, 1444)" in x for x in titles) and any("(POR, 1533)" in x for x in titles)
-    assert "Gracz pytał w 1533 roku gry" in kb.get(later.note_id).body
+    assert kb.get(later.note_id).asked_in == 1533
 
 
 @pytest.mark.parametrize("about", ["ideas", None])
@@ -220,13 +220,13 @@ async def test_search_waits_for_the_game_reads_of_the_same_step() -> None:
         done.append(use.name)
         return {"id": use.id}
 
-    uses = [ToolUse("1", COMMUNITY_TOOL, {}), ToolUse("2", "knowledge_search", {}),
+    uses = [ToolUse("1", COMMUNITY_TOOL, {}), ToolUse("2", "knowledge_open", {}),
             ToolUse("3", "game_country_overview", {}), ToolUse("4", "game_alerts", {})]
     results = await run_in_lanes(uses, run)
-    assert [r["id"] for r in results] == ["1", "2", "3", "4"] and done[-2:] == [COMMUNITY_TOOL, "knowledge_search"]
+    assert [r["id"] for r in results] == ["1", "2", "3", "4"] and done[-2:] == [COMMUNITY_TOOL, "knowledge_open"]
     done.clear()
     await asyncio.wait_for(run_in_lanes(uses[:2], run), 1)   # bez odczytów gry nie ma na co czekać
-    assert done == [COMMUNITY_TOOL, "knowledge_search"]
+    assert done == [COMMUNITY_TOOL, "knowledge_open"]
 
 
 async def test_without_a_tag_the_advice_belongs_to_the_players_country(tmp_path, kb, clock) -> None:
@@ -248,7 +248,7 @@ async def test_the_same_description_with_another_decision_is_another_question(tm
                  ("nadać Religious State?", "privilege:b")]
     answers = [await service.ask(state + words, "POR", about=about, game_year=1450) for words, about in decisions]
     assert [a.origin for a in answers] == ["fresh"] * 6
-    assert len({a.note_id for a in answers}) == 6   # tytuł notatki jest ucinany, a mimo to każda rada zostaje
+    assert len({a.note_id for a in answers}) == 6   # tytuły są krótkie i się powtarzają, a mimo to każda rada zostaje
 
 
 async def test_the_newest_advice_wins_over_a_rejected_one(tmp_path, kb, clock) -> None:

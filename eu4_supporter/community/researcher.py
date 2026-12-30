@@ -22,6 +22,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from eu4_supporter.community import credentials
@@ -30,6 +31,7 @@ from eu4_supporter.community.base import (
     is_trusted,
     patch_version, thread_key,
 )
+from eu4_supporter.knowledge.general import good_title, short_title, without_campaign
 
 log = logging.getLogger("eu4_supporter.community")
 
@@ -48,7 +50,6 @@ MAX_QUESTION = 500
 
 # limity notatki z eu4_supporter/knowledge/store.py (tu skopiowane, żeby nie zależeć od zmian tam)
 NOTE_KIND = "strategia"
-NOTE_MAX_TITLE = 120
 NOTE_MAX_BODY = 1500
 NOTE_MAX_TAGS = 12
 NOTE_MAX_TAG = 30
@@ -231,16 +232,6 @@ def _cut(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
-def _cut_middle(text: str, limit: int) -> str:
-    """Skrót z początkiem i końcem: długie pytania zaczynają się tak samo (opis kraju), a różni je koniec
-    (decyzja). Notatka o tym samym tytule zastępuje poprzednią, więc ucięty koniec gubiłby cudzą radę."""
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    head = (limit - 3) // 2
-    return f"{text[:head].rstrip()} … {text[len(text) - (limit - 3 - head):].lstrip()}"
-
-
 def _note_sources(sources: list[Source]) -> list[Source]:
     """Najpierw rozwinięte źródła z Reddita/wiki/forum, potem ich adresy pośrednie Google.
     YouTube, fandom itp. trafiają do notatki tylko wtedy, gdy nie ma nic lepszego."""
@@ -250,46 +241,38 @@ def _note_sources(sources: list[Source]) -> list[Source]:
     return (resolved or pool)[:NOTE_MAX_SOURCES]
 
 
-FOLLOW_UP_ARROW = " → "
-"""Separator w pytaniu dopytania: „pytanie wyjściowe → dopytanie” (notatka, pamięć, dziennik)."""
-QUESTION_PREFIX = "Pytanie: "
-"""Linia notatki z oryginalnym pytaniem: po niej pamięć podręczna rozpoznaje to samo pytanie."""
-
-
-ASKED_IN = "Gracz pytał w {year} roku gry, w innym czasie rada może nie pasować."
-"""Rok stoi w samej notatce: po nim (``cache.note_year``) pamięć poznaje radę z innej epoki."""
+def for_later(result: ResearchResult, state: str = "") -> ResearchResult | None:
+    """Ta sama rada w postaci, która może wrócić przy innym pytaniu i w innej kampanii: notatka od badacza, a bez niej
+    odpowiedź, z której program wyrzuca linijki ze stanem tej kampanii (``state``). ``None``: nic by nie zostało."""
+    written = result.note is not None and result.note.body
+    body, dropped = without_campaign(result.note.body if written else result.summary_pl, state)
+    if dropped:
+        log.info("Poza notatką zostają linijki ze stanem kampanii: %d", len(dropped))
+    return replace(result, summary_pl=body) if body else None
 
 
 def to_note(result: ResearchResult, question: str, country_tag: str | None = None,
             topics: Sequence[str] = (), game_year: int | None = None) -> dict[str, Any]:
-    """Argumenty do ``KnowledgeBase.save(**note)`` (rodzaj „strategia”, limity jak w store.py).
+    """Argumenty do ``KnowledgeBase.save(**note)`` (rodzaj „strategia”, limity jak w store.py) z wyniku
+    ``for_later``.
 
     Pewność „prawdopodobne” tylko wtedy, gdy dostawca pokazał ten sam fragment poparty dwoma
     różnymi wątkami/stronami; inaczej „do sprawdzenia”. Bez źródeł nie ma notatki (store i tak
-    odrzuca strategię bez źródła). ``topics`` to tagi tematu (np. „rywale”). Treść kończy się
-    linią z oryginalnym pytaniem (``QUESTION_PREFIX``). ``game_year``: rok w grze, gdy gracz pytał; stoi też
-    w tytule, żeby rada na 1533 nie wyglądała jak rada na start i nie nadpisała tamtej."""
+    odrzuca strategię bez źródła). ``topics`` to tagi tematu (np. „rywale”). Tag kraju dostaje tylko rada, która nie
+    działa dla innych. ``game_year``: rok w grze, gdy gracz pytał; stoi też w tytule, żeby rada na 1533 nie wyglądała
+    jak rada na start i nie nadpisała tamtej."""
     sources = _note_sources(result.sources)
     if not sources:
         raise CommunityError("empty", "Bez źródeł nie zapisuję rady jako notatki.", provider=result.provider)
     tag = country_tag.strip().upper() if country_tag and country_tag.strip() else None
     tag = tag if tag and _COUNTRY_TAG.fullmatch(tag) else None
+    if result.note is not None and result.note.country is not None:
+        tag = result.note.country or None
     question = " ".join(str(question).split())
-    root, arrow, follow = question.rpartition(FOLLOW_UP_ARROW)
-    # Dopytanie: najpierw (ostatnie) dopytanie, potem to, do czego dopytuje. Przy „pytanie → dopytanie”
-    # limit tytułu ucinał dopytanie („… → Czy da się to zrobić…”), a notatka o tym samym tytule jest
-    # nadpisywana: inne dopytanie z tym samym początkiem zastąpiłoby cudzą radę (pomiar 2026-12-10).
-    topic = f"{follow} (dopytanie do: {root})" if arrow and follow and root else question
+    title = good_title(result.note.title if result.note is not None else "") or short_title(question)
     who = ", ".join(str(part) for part in (tag, game_year) if part)
-    shorten = _cut if topic != question else _cut_middle   # dopytanie stoi na początku i ma zostać całe
-    title = shorten(f"Rady graczy ({who}): {topic}" if who else f"Rady graczy: {topic}", NOTE_MAX_TITLE)
-
-    label = {"gemini": "Gemini z wyszukiwarką Google", "openai": "OpenAI z wyszukiwaniem"}.get(
-        result.provider, result.provider)
-    asked_in = " " + ASKED_IN.format(year=game_year) if game_year else ""
-    footer = (f"\n\nZebrane przez {label} ({result.model}); sprawdź w grze.{asked_in}"
-              f"\n{QUESTION_PREFIX}{_cut(question, 400)}")
-    body = _cut(result.summary_pl, NOTE_MAX_BODY - len(footer)) + footer
+    if who:
+        title = f"{title} ({who})"
 
     tags = [t for t in (tag, COMMUNITY_TAG, *topics) if t]
     if any(is_reddit(s.url) for s in sources):
@@ -305,7 +288,9 @@ def to_note(result: ResearchResult, question: str, country_tag: str | None = Non
     return {
         "title": title,
         "kind": NOTE_KIND,
-        "body": body,
+        "body": _cut(result.summary_pl, NOTE_MAX_BODY),
+        "question": _cut(question, 400),
+        "asked_in": game_year,
         "tags": tags,
         "sources": [{"title": s.title[:200], "url": s.url} for s in sources],
         "confidence": confidence,

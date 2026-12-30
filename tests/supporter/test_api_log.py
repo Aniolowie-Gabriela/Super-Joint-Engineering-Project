@@ -223,7 +223,7 @@ async def test_replay_sends_the_same_lists_as_the_program_did(pack, tmp_path) ->
                      {"session": "s", "turn": 2, "body": {"messages": [said("drugi krok")]}}]
     model = powtorka.DryModel()
     _, game = await powtorka.replay(pack, second, model, None, tmp_path / "wiedza")
-    assert [b["text"] for b in model.messages[-1]["content"]][:2] == lists and game.missing == []
+    assert [b["text"] for b in model.messages[-1]["content"]][1:3] == lists and game.missing == []   # przed nimi spis notatek
 
 
 async def test_replay_keeps_the_read_numbers_and_answers_about_advice_as_recorded(pack, tmp_path) -> None:

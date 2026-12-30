@@ -23,7 +23,7 @@ import httpx2 as httpx
 
 from eu4_supporter.community.base import (
     PREFERRED_DOMAINS, CommunityError, ResearchResult, Source, clean_summary, is_empty_answer, scrub,
-    is_trusted, select_sources, split_patch, thread_key,
+    is_trusted, select_sources, split_note, split_patch, thread_key,
 )
 from eu4_supporter.community.pricing import estimate_cost_usd
 from eu4_supporter.community.prompt import build_follow_up_prompt, build_prompt
@@ -246,7 +246,8 @@ class OpenAIProvider:
             parsed = parse_response(payload)
         except (AttributeError, TypeError, ValueError) as exc:  # pole o innym typie niż w dokumentacji
             raise _error("api", detail=f"shape: {type(exc).__name__}", message=MESSAGES["bad_response"]) from exc
-        summary, patch = split_patch(clean_summary(parsed["text"]))
+        whole, patch = split_patch(clean_summary(parsed["text"]))
+        summary, note = split_note(whole)
         usage = dict(parsed["usage"])
         usage["searches_exact"] = True  # opłata za wywołanie web_search, nie za zapytanie w ``queries``
         usage["elapsed_s"] = round(time.monotonic() - started, 2)
@@ -260,7 +261,7 @@ class OpenAIProvider:
         sources = select_sources(parsed["cited"] or parsed["consulted"], max_sources)
         return ResearchResult(
             summary_pl=summary, sources=sources, provider=self.name, model=self.model,
-            queries=parsed["queries"], patch_note=patch, usage=usage, corroborated=parsed["corroborated"],
+            queries=parsed["queries"], patch_note=patch, note=note, usage=usage, corroborated=parsed["corroborated"],
             response_id=parsed["response_id"],
         )
 

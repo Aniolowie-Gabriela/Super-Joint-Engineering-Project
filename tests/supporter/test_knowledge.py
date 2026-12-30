@@ -191,20 +191,70 @@ def payload(outcome) -> dict:
     return json.loads(outcome.content[0]["text"])
 
 
-def test_tools_search_save_and_tags(kb):
+def test_tools_save_a_note_and_open_it_from_the_list(kb):
     tools = KnowledgeTools(kb)
-    assert [s.name for s in tools.specs()] == ["knowledge_search", "knowledge_save", "knowledge_list_tags"]
+    assert [s.name for s in tools.specs()] == ["knowledge_open", "knowledge_save"]
     assert all(s.kind == "read" for s in tools.specs())
-    empty = tools.call("knowledge_search", {"query": "rywale"})
-    assert not empty.is_error and payload(empty)["notes"] == [] and "Reddit" in payload(empty)["hint"]
+    assert tools.index("POL") == "" and tools.call("knowledge_open", {"numbers": [1]}).is_error
     saved = tools.call("knowledge_save", {"title": "Rywale dla Polski", "kind": "strategia", "body": "Rada.",
                                           "tags": ["POL", "rywale"], "sources": [REDDIT], "confidence": "pewne"})
     assert payload(saved)["status"] == "zapisana"
-    found = payload(tools.call("knowledge_search", {"query": "rywale", "tag": "POL", "limit": 3}))["notes"]
-    assert found[0]["id"] == "rywale-dla-polski" and found[0]["sources"][0]["url"] == REDDIT["url"]
-    assert found[0]["score"] > 0 and found[0]["uses"] == 1
-    tags = payload(tools.call("knowledge_list_tags", {}))
-    assert tags["tags"] == {"POL": 1, "rywale": 1} and tags["kinds"]["strategia"] == 1
+    assert "1. Rywale dla Polski" in tools.index("POL")
+    text = tools.call("knowledge_open", {"numbers": [1]}).content[0]["text"]
+    assert text.startswith("1. [rada graczy · do sprawdzenia] Rywale dla Polski\nRada.") and "Źródła: 1 (reddit.com)" in text
+    assert "http" not in text and kb.get("rywale-dla-polski").uses == 1
+
+
+def test_the_list_holds_the_players_country_and_what_is_true_for_everyone(kb):
+    for title, tags in (("Sojusze Anglii", ["ENG"]), ("Unia z Aragonią", ["CAS"]), ("Kiedy brać pożyczki", ["budzet"]),
+                        ("Granica z Francją", ["ENG", "CAS"])):
+        kb.save(title=title, kind="strategia", body="Rada.", tags=tags, sources=[REDDIT], confidence="prawdopodobne")
+    kb.save(title="Seize Land: co ile lat", kind="fakt_z_plikow", body="Co 5 lat.", confidence="pewne")
+    tools = KnowledgeTools(kb)
+    assert tools.index("ENG").split("\n")[1:] == [
+        "Rady o kraju gracza (ENG):", "1. Granica z Francją", "2. Sojusze Anglii",
+        "Rady dla każdego kraju:", "3. Kiedy brać pożyczki", "Fakty z plików gry:", "4. Seize Land: co ile lat"]
+    castile = tools.index("CAS")
+    assert "Unia z Aragonią" in castile and "Sojusze Anglii" not in castile
+    assert tools.index(None) == castile   # gra chwilowo nie mówi, kim gra gracz
+
+
+def test_a_note_comes_once_per_question_and_again_at_the_next_one(kb):
+    kb.save(title="Kiedy brać pożyczki", kind="strategia", body="Na wojnę.", sources=[REDDIT], confidence="pewne")
+    tools = KnowledgeTools(kb)
+    for _question in range(2):   # odczytów z poprzedniego pytania model już nie widzi
+        tools.index("ENG")
+        first, second = (tools.call("knowledge_open", {"numbers": [1, 9]}) for _ in range(2))
+        assert "Na wojnę." in first.content[0]["text"] and "9. Nie ma takiego numeru" in first.content[0]["text"]
+        assert "Na wojnę." not in second.content[0]["text"] and "masz już wyżej" in second.content[0]["text"]
+        assert not first.is_error and not second.is_error
+
+
+def test_the_list_says_when_it_leaves_old_notes_out(kb, monkeypatch):
+    monkeypatch.setattr("eu4_supporter.knowledge.store.MAX_INDEX", 2)
+    for day, title in enumerate(("Stara rada", "Druga rada", "Nowa rada"), 1):
+        kb._today = lambda day=day: date(2026, 12, day)
+        kb.save(title=title, kind="strategia", body="x", sources=[REDDIT], confidence="pewne")
+    index = KnowledgeTools(kb).index("ENG")
+    assert "Stara rada" not in index and "Druga rada" in index and "których tu nie ma: 1" in index
+
+
+@pytest.mark.parametrize("title, body, told", [
+    ("Doradcy na start", "Mając 9,79¤ nadwyżki, zatrudnij taniego doradcę.", "9,79"),
+    ("Rozejm z Granadą", "Zerwij rozejm 11 listopada 1449.", "1449"),
+    ("Kiedy brać pożyczki", "Weź pożyczkę, gdy w skarbcu zostaje 71,4 dukata.", "71,4"),
+    ("Najemnicy przy pełnym poborze", "Przy 23 456 rekrutach najemnicy się nie opłacają.", "23 456"),
+    ("Skarbiec w lutym 1448", "Rada.", "tytuł"),
+])
+def test_the_state_of_one_campaign_is_not_saved(kb, title, body, told):
+    tools = KnowledgeTools(kb)
+    tools.index("CAS", "Rekruci: 23 456. Ziemia korony: 30%.")
+    refused = tools.call("knowledge_save", {"title": title, "kind": "strategia", "body": body, "tags": [], "sources": [REDDIT],
+                                            "confidence": "pewne"})
+    assert refused.is_error and told in refused.content[0]["text"] and kb.notes() == []
+    saved = tools.call("knowledge_save", {"title": "Ziemia korony", "kind": "strategia", "tags": [], "sources": [REDDIT],
+                                          "body": "Trzymaj co najmniej 30% ziemi korony od 11 listopada 1444.", "confidence": "pewne"})
+    assert not saved.is_error
 
 
 def test_tool_refusal_is_error_for_model(kb):
@@ -235,19 +285,20 @@ def make_agent(turns, kb):
 async def test_agent_handles_knowledge_tools_locally_without_pausing(kb):
     save = ToolUse("k1", "knowledge_save", {"title": "Rywale dla Polski", "kind": "strategia", "body": "Rada.",
                                             "tags": ["POL"], "sources": [REDDIT], "confidence": "prawdopodobne"})
-    search = ToolUse("k2", "knowledge_search", {"query": "rywale Polska"})
+    kb.save(title="Sojusze Polski", kind="strategia", body="Czechy.", tags=["budzet"], sources=[REDDIT], confidence="pewne")
+    search = ToolUse("k2", "knowledge_open", {"numbers": [1]})
     agent, bridge, model, events, tools_seen = make_agent(
         [tool_turn(save), tool_turn(search), text_turn("Według graczy na Reddicie: Krzyżacy.")], kb)
     await agent.ask(1, "Kogo wziąć na rywali?")
     assert isinstance(events[-1], TurnFinished)
     assert bridge.calls == [] and bridge.pause_calls == 0
     assert not [e for e in events if isinstance(e, ActionDone)]
-    assert tools_seen[0][-3:] == ["knowledge_search", "knowledge_save", "knowledge_list_tags"]
+    assert tools_seen[0][-2:] == ["knowledge_open", "knowledge_save"]
+    assert "1. Sojusze Polski" in model.seen[0][-1]["content"][0]["text"]   # spis przed pytaniem, bez szukania
     assert tools_seen[0][:3] == ["tongs_player", "tongs_ui_click", "tongs_speed"]
     saved = model.seen[1][-1]["content"][0]
     assert saved["tool_use_id"] == "k1" and "is_error" not in saved
-    found = json.loads(model.seen[2][-1]["content"][0]["content"][0]["text"])
-    assert found["notes"][0]["title"] == "Rywale dla Polski"
+    assert "Czechy." in model.seen[2][-1]["content"][0]["content"][0]["text"]   # numer ze spisu, choć przybyła notatka
     assert any(isinstance(e, Progress) and e.text_pl == "Sprawdzam swoje notatki…" for e in events)
 
 
@@ -261,16 +312,16 @@ async def test_agent_validates_knowledge_input_with_schema(kb):
 
 
 async def test_agent_without_knowledge_has_no_knowledge_tools():
-    model = FakeModel([tool_turn(ToolUse("k1", "knowledge_search", {"query": "rywale"})), text_turn("ok")])
+    model = FakeModel([tool_turn(ToolUse("k1", "knowledge_open", {"numbers": [1]})), text_turn("ok")])
     agent = Agent(FakeBridge(), model, lambda e: None, clock=lambda: NOW)
     await agent.ask(1, "x")
     assert model.seen[1][-1]["content"][0]["is_error"] is True
 
 
 def test_prompt_asks_for_knowledge_before_choices():
-    assert "knowledge_search" in SYSTEM_PROMPT and "knowledge_save" in SYSTEM_PROMPT
+    assert "knowledge_open" in SYSTEM_PROMPT and "knowledge_save" in SYSTEM_PROMPT
     assert "1.35" in SYSTEM_PROMPT and "game_advisor_candidates" in SYSTEM_PROMPT
-    assert set(KNOWLEDGE_NAMES) == {"knowledge_search", "knowledge_save", "knowledge_list_tags"}
+    assert set(KNOWLEDGE_NAMES) == {"knowledge_open", "knowledge_save"}
 
 
 # --------------------------------------------------------------------------- kompakcja

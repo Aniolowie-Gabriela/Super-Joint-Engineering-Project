@@ -335,8 +335,12 @@ class Agent:
             context, alerts, alerts_shown = await self._state_block(turn_id, status, country, question)
             shown, lists = self._book, self._campaign_blocks(status.date)
             asked, told = asked_text(status.date, question, before), len(before)
+            notes = ""
+            if self.knowledge is not None:
+                notes = await asyncio.to_thread(self.knowledge.index, status.player_tag, f"{context}\n{alerts}")
             now = [text_block(text) for text in (context, alerts, asked) if text]
-            self.messages = [*past(history), {"role": "user", "content": [*lists, *now]}]
+            self.messages = [*past(history), {"role": "user", "content": [
+                *([text_block(notes)] if notes else []), *lists, *now]}]
             self._context = 0
 
             answer, sources, marks, asks, last_text = "", (), [], False, ""
@@ -669,7 +673,8 @@ class Agent:
                 # Natywnie async (sieć); pamięć, notatki i liczniki idą przez to_thread w serwisie.
                 # „Sprawdzam w pamięci…” poszło wyżej; „Pytam społeczność…” dopiero przed płatnym zapytaniem.
                 return await self.community.call(use.name, use.input, turn_id=turn_id,
-                                                 progress=lambda text: self.sink(Progress(turn_id, text)))
+                                                 progress=lambda text: self.sink(Progress(turn_id, text)),
+                                                 seen=self.knowledge.opened if self.knowledge is not None else None)
             if self.reddit is not None and use.name in REDDIT_NAMES:
                 return await self.reddit.call(use.name, use.input)
             return await self.bridge.call(use.name, use.input)
@@ -764,7 +769,7 @@ async def run_in_lanes(uses: Sequence[ToolUse], run: Callable[[ToolUse], Awaitab
 ON_DEMAND = frozenset({
     "tongs_state", "tongs_player", "tongs_units", "tongs_selection", "tongs_cursor", "tongs_ui_find",
     "tongs_province_open", "tongs_province_goto", "tongs_map_mode", "tongs_scroll",
-    "game_alert_open", "game_sejm_issues", "knowledge_save", "knowledge_list_tags",
+    "game_alert_open", "game_sejm_issues", "knowledge_save",
 })
 """Rzadkie narzędzia, których opis model wczytuje dopiero, gdy ich potrzebuje: tester użył z nich dwóch, po razie, a
 wszystkie razem zajmują ok. 5 tys. tokenów w każdym kroku. Nie ma tu narzędzi, które ustawiają coś w grze, ani

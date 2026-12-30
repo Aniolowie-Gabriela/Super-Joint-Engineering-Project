@@ -8,7 +8,14 @@ tytule; przy aktualizacji źródła się sumują, a ``history`` zapisuje, co i k
 
 Nagłówek to linie ``klucz: wartość`` między ``---``; wartość jest JSON-em (poprawny YAML),
 a gdy nie jest, traktujemy ją jako zwykły tekst. Liczniki użyć leżą osobno (``uzycia.json``),
-żeby wyszukiwanie nie przepisywało notatek.
+żeby otwieranie nie przepisywało notatek.
+
+Model nie szuka w notatkach: dostaje spis tytułów (``index``) dla kraju gracza i zasad ogólnych i otwiera
+notatkę po numerze (``use``). ``search`` służy tylko pamięci rad, do rozpoznania tego samego pytania.
+
+Treść rady nie zawiera stanu kampanii (``general.py``). Pytanie, na które odpowiada, stoi w nagłówku
+(``question``, ``asked_in``): służy pamięci, modelowi go nie pokazujemy. Starsze notatki miały je w stopce
+treści, a w treści bywały kwoty z jednej gry: czyścimy je przy odczycie.
 
 Dwie półki (decyzja właściciela 2026-12-10), widoczne w nagłówku i w wynikach dla modelu:
 - „fakty z plików gry” (``shelf``): koszty, warunki, modyfikatory odczytane z plików gry; pewne;
@@ -39,6 +46,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from eu4_supporter.knowledge.general import country_bound, short_title, without_campaign
 from eu4_supporter.knowledge.search import BM25Retriever, Retriever, fold
 from eu4_supporter.knowledge.version import GAME_VERSION, LEGACY_VERSION, canonical_version
 from eu4_supporter.config import replace_file
@@ -71,6 +79,10 @@ STATUSES: tuple[str, ...] = (STATUS_UNCHECKED, STATUS_VERIFIED, STATUS_CORRECTED
 CORRECTION_HEADER = "Poprawka z plików gry:"
 COMMUNITY_TAG = "spolecznosc"
 """Tag notatek z ``community_research`` (ten sam co ``researcher.COMMUNITY_TAG``)."""
+CHECKED_TAG = "z_weryfikacji"
+"""Tag faktów, które zapisało sprawdzanie rady w plikach gry."""
+MAX_INDEX = 80
+"""Tyle tytułów mieści spis (ok. 2 tys. tokenów). Nadmiar najstarszych rad i faktów odpada, z uwagą w spisie."""
 
 SEED_DIR = Path(__file__).with_name("seed")
 USES_FILE = "uzycia.json"
@@ -110,10 +122,19 @@ class Note:
     """Wersja gry przy zapisie; notatka z półki obowiązuje tylko przy tej samej wersji."""
     verification: dict[str, Any] = field(default_factory=dict)
     """Ostatnie sprawdzenie w plikach gry: data, model, liczniki, twierdzenia (zwięźle)."""
+    question: str = ""
+    """Pytanie, na które odpowiada rada graczy. Bywa w nim stan gry, więc model go nie widzi."""
+    asked_in: int | None = None
+    """Rok w grze, gdy gracz pytał."""
+
+    @property
+    def countries(self) -> tuple[str, ...]:
+        """Kraje, których notatka dotyczy; bez nich obowiązuje wszystkich."""
+        return tuple(t for t in self.tags if _COUNTRY.fullmatch(t))
 
     def search_text(self) -> str:
         head = " ".join([self.title, *self.tags])
-        return " ".join([head] * TITLE_WEIGHT + [self.body])
+        return " ".join([head] * TITLE_WEIGHT + [self.body, self.question])
 
     def is_current(self, game_version: str) -> bool:
         """Notatka z półki obowiązuje tylko dla wersji gry, przy której ją zapisano; bez półki zawsze."""
@@ -135,25 +156,13 @@ class Note:
             text += f" · zapisana dla wersji {self.game_version}, gra ma {game_version}"
         return f"[{text}]"
 
-    def to_dict(self, *, with_body: bool = True, game_version: str | None = None) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "label": self.label(game_version),
-            "id": self.id, "title": self.title, "kind": self.kind, "confidence": self.confidence,
-            "patch": self.patch, "tags": list(self.tags),
-            "sources": [{"title": s.title, "url": s.url} for s in self.sources],
-            "updated": self.updated, "uses": self.uses,
-        }
-        if self.shelf:
-            data["shelf"] = self.shelf
-            data["game_version"] = self.game_version
-        if self.shelf == SHELF_ADVICE:
-            data["status"] = self.status
-            counts = self.verification.get("counts") if isinstance(self.verification, dict) else None
-            if isinstance(counts, dict):
-                data["checked"] = {k: counts.get(k, 0) for k in ("zgodne", "sprzeczne", "nie do sprawdzenia")}
-        if with_body:
-            data["body"] = self.body
-        return data
+    def for_model(self, game_version: str | None = None) -> str:
+        """Etykieta, tytuł, treść i jedna linijka o źródłach. Adresy, tagi i daty to dla modelu szum."""
+        text = f"{self.label(game_version)} {self.title}\n{self.body.strip()}"
+        web = [urlparse(s.url).netloc.removeprefix("www.") for s in self.sources if is_web_source(s.url)]
+        if web:
+            text += f"\nŹródła: {len(web)} ({', '.join(dict.fromkeys(web))}), patch {self.patch}."
+        return text
 
 
 @dataclass(frozen=True)
@@ -196,6 +205,7 @@ def is_web_source(url: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc) and "." in parsed.netloc
 
 
+_COUNTRY = re.compile(r"[A-Z][A-Z0-9]{2}")
 _CITATION = re.compile(r"[ \t]*\(\[[^\]\n]*\]\(https?://[^)\s]*\)\)")
 _MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]*)\)")
 _URL = re.compile(r"https?://[^\s)\]>\"]+")
@@ -235,6 +245,36 @@ def derive_shelf(kind: str, tags: Iterable[str], sources: Iterable[NoteSource] =
 
 # --------------------------------------------------------------------------- plik notatki
 
+_OLD_FOOTER = "\n\nZebrane przez "
+_OLD_QUESTION = re.compile(r"^Pytanie: (.+)$", re.MULTILINE)
+_OLD_YEAR = re.compile(r"Gracz pytał w (\d+) roku gry")
+
+
+def _from_old_advice(note: Note) -> Note:
+    """Rada zapisana przed grudniowym testem: pytanie przechodzi do nagłówka, tytuł przestaje być ucięty, a linijki
+    ze stanem tamtej kampanii znikają. Bez nich notatka może nie mieć już nic do powiedzenia."""
+    body, _, footer = note.body.partition(_OLD_FOOTER)
+    asked, year = _OLD_QUESTION.search(footer), _OLD_YEAR.search(footer)
+    question = asked[1].strip() if asked else ""
+    body, dropped = without_campaign(body)
+    if not body:
+        raise KnowledgeError("została tylko treść z jednej kampanii")
+    title = note.title
+    if question and title.startswith("Rady graczy"):
+        who = ", ".join([*note.countries, *([year[1]] if year else [])])
+        title = short_title(question) + (f" ({who})" if who else "")
+    if dropped:
+        log.info("Notatka %s: pomijam linijki z jednej kampanii (%d)", note.id, len(dropped))
+    return replace(note, title=title, body=body, question=question, asked_in=int(year[1]) if year else None)
+
+
+def _general_fact(note: Note) -> Note:
+    """Fakt z ``common/`` obowiązuje wszystkich, a dawniej dziedziczył kraj po radzie, przy której go sprawdzono."""
+    paths = [s.url.partition(":")[2] for s in note.sources if is_game_source(s.url)]
+    return replace(note, tags=tuple(t for t in note.tags if t not in note.countries
+                                    or any(country_bound(path, t) for path in paths)))
+
+
 def parse_note(text: str, *, fallback_id: str, seed: bool = False) -> Note:
     """Czyta notatkę z markdownu z nagłówkiem. Rzuca ``KnowledgeError`` przy złym formacie."""
     lines = text.replace("\r\n", "\n").split("\n")
@@ -273,7 +313,8 @@ def parse_note(text: str, *, fallback_id: str, seed: bool = False) -> Note:
         shelf = derive_shelf(kind, tags, sources, migrating=True)  # migracja notatek sprzed półek
     status = str(meta.get("status") or STATUS_UNCHECKED)
     verification = meta.get("verification")
-    return Note(
+    asked_in = meta.get("asked_in")
+    note = Note(
         id=str(meta.get("id") or fallback_id),
         title=title,
         kind=kind,
@@ -290,7 +331,12 @@ def parse_note(text: str, *, fallback_id: str, seed: bool = False) -> Note:
         status=status if status in STATUSES else STATUS_UNCHECKED,
         game_version=canonical_version(str(meta.get("game_version") or "")),
         verification=verification if isinstance(verification, dict) else {},
+        question=str(meta.get("question") or ""),
+        asked_in=asked_in if isinstance(asked_in, int) else None,
     )
+    if COMMUNITY_TAG in tags and "question" not in meta:
+        return _from_old_advice(note)
+    return _general_fact(note) if CHECKED_TAG in tags else note
 
 
 def format_note(note: Note) -> str:
@@ -304,6 +350,10 @@ def format_note(note: Note) -> str:
         ("created", note.created), ("updated", note.updated), ("history", list(note.history)),
         ("shelf", note.shelf), ("status", note.status), ("game_version", note.game_version),
     ]
+    if note.question:
+        meta.append(("question", note.question))
+    if note.asked_in is not None:
+        meta.append(("asked_in", note.asked_in))
     if note.verification:
         meta.append(("verification", note.verification))
     head = "\n".join(f"{key}: {dump(value)}" for key, value in meta)
@@ -440,13 +490,31 @@ class KnowledgeBase:
             hits = [SearchHit(self._notes[h.note.id], h.score) for h in hits]
         return hits
 
-    def tags(self) -> dict[str, int]:
-        counts: Counter[str] = Counter(t for n in self._notes.values() for t in n.tags)
-        return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+    @_locked
+    def index(self, country_tag: str | None) -> tuple[dict[str, list[Note]], int]:
+        """``({nagłówek: notatki}, ile pominięto)``: notatki o kraju gracza i zasady dla wszystkich."""
+        self.refresh()
+        fit = [n for n in self.notes() if n.is_current(self.game_version)
+               and (not n.countries or country_tag in n.countries)]
+        recipes = [n for n in fit if n.kind == "jak_w_grze"]
+        rest = sorted((n for n in fit if n.kind != "jak_w_grze"), key=lambda n: n.updated or n.created, reverse=True)
+        kept = sorted(rest[:max(0, MAX_INDEX - len(recipes))], key=lambda n: fold(n.title))
+        advice = [n for n in kept if n.shelf != SHELF_FACTS]
+        groups = {
+            f"Rady o kraju gracza ({country_tag})": [n for n in advice if n.countries],
+            "Rady dla każdego kraju": [n for n in advice if not n.countries],
+            "Fakty z plików gry": [n for n in kept if n.shelf == SHELF_FACTS],
+            "Jak coś zrobić w grze": sorted(recipes, key=lambda n: fold(n.title)),
+        }
+        return {name: notes for name, notes in groups.items() if notes}, len(fit) - len(kept) - len(recipes)
 
-    def kinds(self) -> dict[str, int]:
-        counts = Counter(n.kind for n in self._notes.values())
-        return {k: counts.get(k, 0) for k in KINDS}
+    @_locked
+    def use(self, note_id: str) -> Note | None:
+        """Notatka otwarta przez model (liczy użycie)."""
+        self.refresh()
+        if note_id in self._notes:
+            self._count_uses([note_id])
+        return self._notes.get(note_id)
 
     def _count_uses(self, ids: list[str]) -> None:
         for note_id in ids:
@@ -472,6 +540,8 @@ class KnowledgeBase:
         patch: str = DEFAULT_PATCH,
         shelf: str | None = None,
         game_version: str | None = None,
+        question: str = "",
+        asked_in: int | None = None,
     ) -> SaveResult:
         """Zapisuje nową notatkę albo łączy ją z istniejącą o tym samym tytule.
         Rzuca ``KnowledgeError`` z powodem, gdy notatka nie spełnia zasad.
@@ -500,7 +570,7 @@ class KnowledgeBase:
                 patch=patch, sources=clean_sources, confidence=confidence, created=today, updated=today,
                 history=({"date": today, "change": "utworzona", "sources": [s.url for s in clean_sources]},),
                 shelf=shelf if shelf is not None else derive_shelf(kind, clean_tags, clean_sources),
-                game_version=version,
+                game_version=version, question=question, asked_in=asked_in,
             )
             created = True
         else:
@@ -518,6 +588,7 @@ class KnowledgeBase:
                 confidence=confidence, patch=patch, updated=today, seed=False,
                 history=history[-MAX_HISTORY:], created=existing.created or today,
                 shelf=new_shelf, game_version=version,
+                question=question or existing.question, asked_in=asked_in if question else existing.asked_in,
                 # nowa treść nie jest sprawdzona: status i zapis weryfikacji wracają do początku
                 status=existing.status if same else STATUS_UNCHECKED,
                 verification=existing.verification if same else {},

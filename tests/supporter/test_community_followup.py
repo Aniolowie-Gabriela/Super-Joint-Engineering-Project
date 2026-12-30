@@ -366,7 +366,7 @@ async def test_follow_up_is_cached_and_saved_as_note(tmp_path, kb, clock) -> Non
     assert "Zapisałem to w notatkach" in text
     note_id = text.split("Zapisałem to w notatkach (id: ", 1)[1].split(")", 1)[0]
     note = kb.get(note_id)
-    assert note is not None and f"Pytanie: {ROOT_Q} → {FOLLOW_Q}" in note.body
+    assert note is not None and note.question == f"{ROOT_Q} → {FOLLOW_Q}"
     assert note.sources[0].url == REDDIT2 and "POL" in note.tags
 
     entry = service.cache.get(ROOT_Q, "POL", service.patch, follow_up=FOLLOW_Q)
@@ -531,8 +531,8 @@ async def test_openai_search_counter_counts_billed_calls_not_queries(tmp_path, k
 
 
 async def test_follow_ups_with_the_same_beginning_get_separate_notes(tmp_path, kb, clock) -> None:
-    """Na żywo tytuł „PLC_Q → Czy da się to zrobić…” był ucięty, a notatka o tym samym tytule jest
-    nadpisywana: inne dopytanie z tym samym początkiem zastąpiłoby cudzą radę."""
+    """Notatka o tym samym tytule jest nadpisywana, więc inne dopytanie z tym samym początkiem nie może dostać
+    takiego samego tytułu."""
     researcher = ThreadResearcher(
         grounded("- Unia z Litwą, ADM 10.\nPatch: 1.37"),
         grounded("- Tak, ADM 8 po wydarzeniu.\nPatch: 1.37", response_id="resp_a", sources=[Source(REDDIT2, "a")]),
@@ -546,9 +546,8 @@ async def test_follow_ups_with_the_same_beginning_get_separate_notes(tmp_path, k
     assert first.note_saved and second.note_saved and first.note_id != second.note_id
     note = kb.get(first.note_id)
     assert note is not None and "ADM 8" in note.body
-    assert note.title.startswith("Rady graczy (POL): Czy da się to zrobić przed technologią administracyjną 10? "
-                                 "(dopytanie do: Jak założyć")
-    assert f"Pytanie: {PLC_Q} → Czy da się to zrobić przed technologią administracyjną 10?" in note.body
+    assert note.title.startswith("Jak założyć") and "Czy da się to zrobić" in note.title and "…" not in note.title
+    assert note.question == f"{PLC_Q} → Czy da się to zrobić przed technologią administracyjną 10?"
 
 
 # --------------------------------------------------------------------------- przegląd: czas życia wątków, limit, klucze
@@ -617,7 +616,7 @@ async def test_follow_up_to_follow_up_is_cached_under_the_whole_path(tmp_path, k
     # jedno dopytanie: klucz jak dotąd (zapisana pamięć dalej działa)
     assert cache_key(ROOT_Q, "POL", "1.37", ("A co z Litwą?",)) == cache_key(ROOT_Q, "POL", "1.37", "A co z Litwą?")
     note = kb.get(lit2.note_id)
-    assert note is not None and note.title.startswith("Rady graczy (POL): A jak to zrobić najszybciej? (dopytanie do: ")
+    assert note is not None and note.title.endswith("A jak to zrobić najszybciej? (POL)")
 
     # ta sama ścieżka w kolejnej rozmowie: z pamięci
     service.new_conversation()

@@ -25,7 +25,7 @@ import httpx2 as httpx
 
 from eu4_supporter.community.base import (
     ATTEMPT_DEADLINE, CommunityError, ResearchResult, Source, clean_summary, is_empty_answer, scrub,
-    is_trusted, select_sources, split_patch, thread_key,
+    is_trusted, select_sources, split_note, split_patch, thread_key,
 )
 from eu4_supporter.community.pricing import estimate_cost_usd
 from eu4_supporter.community.prompt import build_follow_up_parts, build_parts
@@ -273,7 +273,8 @@ class GeminiProvider:
                 parsed = parse_response(payload)
             except (AttributeError, TypeError, ValueError) as exc:  # pole o innym typie niż w dokumentacji
                 raise _error("api", detail=f"shape: {type(exc).__name__}", message=MESSAGES["bad_response"]) from exc
-            summary, patch = split_patch(clean_summary(parsed["text"]))
+            whole, patch = split_patch(clean_summary(parsed["text"]))
+            summary, note = split_note(whole)
             if is_empty_answer(summary):
                 # „BRAK” po wyszukiwaniach też jest opłacony: zużycie idzie z błędem do liczników
                 error = _error("empty", detail=f"finishReason={parsed['finish_reason']}")
@@ -297,7 +298,7 @@ class GeminiProvider:
         usage = _billed(self.name, self.model, parsed["usage"], started)
         return ResearchResult(
             summary_pl=summary, sources=sources, provider=self.name, model=self.model,
-            queries=parsed["queries"], patch_note=patch, usage=usage,
+            queries=parsed["queries"], patch_note=patch, note=note, usage=usage,
             corroborated=_corroborated(chunks, parsed["supports"]),
             search_entry_html=parsed["search_entry_html"],
         )

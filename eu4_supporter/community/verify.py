@@ -35,9 +35,10 @@ from typing import Any
 
 from eu4_supporter.community.pricing import estimate_cost_usd
 from eu4_supporter.community.verify_models import CallUsage, JsonModel, VerifyModelError
+from eu4_supporter.knowledge.general import country_bound
 from eu4_supporter.knowledge.search import fold
 from eu4_supporter.knowledge.store import (
-    COMMUNITY_TAG, CORRECTION_HEADER, SHELF_FACTS, STATUS_CORRECTED, STATUS_UNCHECKED, STATUS_VERIFIED,
+    CHECKED_TAG, COMMUNITY_TAG, CORRECTION_HEADER, SHELF_FACTS, STATUS_CORRECTED, STATUS_UNCHECKED, STATUS_VERIFIED,
     KnowledgeBase, KnowledgeError, Note,
 )
 
@@ -66,8 +67,6 @@ CHARS_PER_TOKEN = 3
 MAX_FACTS = 5
 MAX_CORRECTION = 700
 MARK = " [sprzeczne z plikami gry — patrz Poprawka {n}]"
-FOOTER_START = "\n\nZebrane przez "
-QUESTION_PREFIX = "Pytanie: "
 
 CODE_ROOTS = ("decisions/", "missions/", "common/", "events/", "history/countries/", "history/diplomacy/")
 LOC_ROOT = "localisation/"
@@ -529,32 +528,22 @@ class VerifierUnavailable(Exception):
 
 
 def advice_text(body: str) -> str:
-    """Treść rady bez stopki („Zebrane przez…”, „Pytanie: …”), bez poprawki i bez znaczników."""
-    text = body
-    cut = text.find(FOOTER_START)
-    if cut >= 0:
-        text = text[:cut]
-    text = strip_correction(text)
-    lines = [ln for ln in text.splitlines() if not ln.startswith(QUESTION_PREFIX)]
-    return "\n".join(lines).strip()
+    """Treść rady bez poprawki i bez znaczników."""
+    return strip_correction(body).strip()
 
 
 def strip_correction(text: str) -> str:
     """Bez sekcji „Poprawka z plików gry:” i bez znaczników sprzecznych linii (ponowne sprawdzenie)."""
     start = text.find(CORRECTION_HEADER)
     if start >= 0:
-        end = text.find(FOOTER_START, start)
-        text = text[:start].rstrip() + (text[end:] if end >= 0 else "")
+        text = text[:start].rstrip()
     return re.sub(r" \[sprzeczne z plikami gry — patrz Poprawka \d+\]", "", text)
 
 
 def correction_section(body: str) -> str | None:
     """Sekcja „Poprawka z plików gry:” z treści notatki (do pokazania obok odpowiedzi z pamięci)."""
     start = body.find(CORRECTION_HEADER)
-    if start < 0:
-        return None
-    end = body.find(FOOTER_START, start)
-    return body[start:end if end >= 0 else None].strip()
+    return body[start:].strip() if start >= 0 else None
 
 
 def _parse_ref(ref: str) -> tuple[str, int, int] | None:
@@ -736,11 +725,8 @@ def _apply_verdicts(claims: list[ClaimResult], data: dict[str, Any], shown: Sequ
 # --------------------------------------------------------------------------- zapis wyniku
 
 def corrected_body(body: str, report: VerificationReport) -> str:
-    """Treść z oznaczonymi sprzecznymi liniami i sekcją „Poprawka z plików gry:” przed stopką."""
-    base = strip_correction(body)
-    cut = base.find(FOOTER_START)
-    head, footer = (base[:cut], base[cut:]) if cut >= 0 else (base, "")
-    lines = head.splitlines()
+    """Treść z oznaczonymi sprzecznymi liniami i sekcją „Poprawka z plików gry:” na końcu."""
+    lines = strip_correction(body).splitlines()
     items: list[str] = []
     for number, claim in enumerate((c for c in report.claims if c.verdict == CONTRADICT), 1):
         quote = fold(claim.quote.strip()).lower()
@@ -756,7 +742,7 @@ def corrected_body(body: str, report: VerificationReport) -> str:
             section += "\n(…kolejne sprzeczności w zapisie weryfikacji notatki)"
             break
         section += "\n" + item
-    return "\n".join(lines).rstrip() + "\n\n" + section + footer
+    return "\n".join(lines).rstrip() + "\n\n" + section
 
 
 def verification_record(report: VerificationReport, today: date) -> dict[str, Any]:
@@ -799,7 +785,7 @@ def save_facts(kb: KnowledgeBase, note: Note, report: VerificationReport) -> lis
         try:
             result = kb.save(
                 title=title, kind="fakt_z_plikow", body=body,
-                tags=[*topics, "z_weryfikacji"], confidence="pewne", shelf=SHELF_FACTS,
+                tags=[*(t for t in topics if t not in note.countries or country_bound(path, t)), CHECKED_TAG], confidence="pewne", shelf=SHELF_FACTS,
                 sources=[{"title": f"Pliki gry {report.game_version}: {path}", "url": f"gra:{path}"}],
                 game_version=report.game_version,
             )

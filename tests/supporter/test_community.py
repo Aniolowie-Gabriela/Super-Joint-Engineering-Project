@@ -459,8 +459,8 @@ def test_to_note_fits_knowledge_base(tmp_path: Path) -> None:
     res = result(sources=sources, summary="- " + "bardzo długa rada " * 200, patch="1.35–1.36")
     question = "Jak grać Polską, żeby " + "naprawdę " * 30 + "wygrać?"
     note = to_note(res, question, "pol")
-    assert len(note["title"]) <= 120 and note["title"].startswith("Rady graczy (POL):")
-    assert len(note["body"]) <= 1500 and "sprawdź w grze" in note["body"]
+    assert note["title"] == "Jak grać Polską (POL)" and note["question"].startswith("Jak grać Polską, żeby")
+    assert len(note["body"]) <= 1500
     assert note["kind"] == "strategia" and note["patch"] == "1.36"
     assert note["tags"][:2] == ["POL", "spolecznosc"] and len(note["tags"]) <= 12
     assert len(note["sources"]) == 10 and all("vertexaisearch" not in s["url"] for s in note["sources"])
@@ -469,7 +469,7 @@ def test_to_note_fits_knowledge_base(tmp_path: Path) -> None:
     kb = KnowledgeBase(tmp_path / "wiedza", seed_dir=None, today=lambda: date(2026, 12, 10))
     saved = kb.save(**note)
     assert saved.created and saved.note.confidence == "do sprawdzenia"
-    assert kb.search("Polska rady graczy", tag="spolecznosc", count_use=False)
+    assert kb.search("Polska wygrać", tag="spolecznosc", count_use=False)
 
 
 def test_to_note_confidence_and_redirect_only_sources() -> None:

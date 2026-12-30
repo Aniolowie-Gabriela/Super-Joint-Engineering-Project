@@ -36,8 +36,9 @@ from pathlib import Path
 from typing import Any
 
 from eu4_supporter.community.base import ResearchResult, Source
-from eu4_supporter.community.researcher import ASKED_IN, COMMUNITY_TAG, FOLLOW_UP_ARROW, QUESTION_PREFIX
+from eu4_supporter.community.researcher import COMMUNITY_TAG
 from eu4_supporter.community.subject import opening_year, still_valid
+from eu4_supporter.knowledge.general import FOLLOW_UP_ARROW, without_campaign
 from eu4_supporter.knowledge.search import fold, tokenize
 from eu4_supporter.knowledge.store import SHELF_ADVICE, KnowledgeBase, Note
 from eu4_supporter.knowledge.version import canonical_version
@@ -67,8 +68,9 @@ MIN_OVERLAP = 1.0
 """Słowa niosące temat muszą być te same w obu pytaniach: różnić wolno się tylko formą. Model opisuje
 w pytaniu sytuację („mam Exploration, sojusz z Anglią: kogo zaatakować?”), więc przy 0,75 dwie różne
 decyzje z tym samym opisem mieszały się w 48 z 168 prób (2026-12-29), a wszystkie skalibrowane parafrazy
-(testy) i tak mają 1,0. Notatki o podobnym temacie model znajduje sam przez ``knowledge_search``."""
-CANDIDATES = 5
+(testy) i tak mają 1,0. Notatki o podobnym temacie model wybiera sam, ze spisu tytułów."""
+CANDIDATES = 50
+"""O trafieniu decydują słowa pytania, kraj i rok, więc kandydatów może być dużo."""
 
 FILLER_WORDS = """
 kogo kto jacy jakie jaki jakiej jakich jakim jakimi ktore ktorzy wybrac wybierac wziac brac najlepiej najlepsze
@@ -151,14 +153,6 @@ def country_tokens(tag: str | None, english_name: str | None = None) -> set[str]
     return content_tokens(" ".join(words))
 
 
-_COUNTRY_TAG = re.compile(r"[A-Z][A-Z0-9]{2}")
-
-
-def note_countries(note: Note) -> list[str]:
-    """Tagi krajów notatki (np. ["POL"])."""
-    return [t for t in note.tags if _COUNTRY_TAG.fullmatch(t)]
-
-
 def _all_country_tokens() -> frozenset[str]:
     return frozenset(t for tag in COUNTRY_WORDS for t in country_tokens(tag))
 
@@ -187,20 +181,13 @@ def overlap(query: set[str], stored: set[str]) -> float:
 
 
 def note_question(note: Note) -> str:
-    """Pytanie zapisane w notatce (linia „Pytanie: …”), a gdy go brak: tytuł bez „Rady graczy (TAG): ”."""
-    for line in reversed(note.body.splitlines()):
-        if line.startswith(QUESTION_PREFIX):
-            return line[len(QUESTION_PREFIX):].strip()
-    return re.sub(r"^Rady graczy(?: \([A-Z0-9, ]+\))?:\s*", "", note.title)
-
-
-_ASKED_IN = re.compile(re.escape(ASKED_IN).replace(re.escape("{year}"), r"(\d+)"))
+    """Pytanie zapisane w notatce, a gdy go brak: tytuł bez „Rady graczy (TAG): ”."""
+    return note.question or re.sub(r"^Rady graczy(?: \([A-Z0-9, ]+\))?:\s*", "", note.title)
 
 
 def note_year(note: Note) -> int | None:
     """Rok w grze, gdy gracz pytał; ``None``: rada ogólna."""
-    found = _ASKED_IN.search(note.body)
-    return int(found.group(1)) if found else opening_year(note_question(note))
+    return note.asked_in if note.asked_in is not None else opening_year(note_question(note))
 
 
 @dataclass(frozen=True)
@@ -218,7 +205,7 @@ def find_similar_note(
 ) -> NoteMatch | None:
     """Notatka społeczności, która odpowiada na to samo pytanie, albo ``None``.
 
-    Z tagiem kraju szukamy tylko w notatkach tego kraju; bez tagu w notatkach społeczności,
+    Z tagiem kraju pasują notatki o tym kraju i ogólne; bez tagu wszystkie notatki społeczności,
     a słowo z nazwą kraju musi się wtedy zgadzać jak każde inne, a notatka kraju pasuje tylko
     do pytania, które ten kraj nazywa. ``name_of`` daje angielską nazwę kraju notatki (pliki gry),
     ``accept`` odrzuca kandydatów (np. przeterminowanych), nie kończąc szukania. Z kilku pasujących
@@ -231,13 +218,13 @@ def find_similar_note(
     query = " ".join([question, *sorted(content_tokens(question))])
     # tylko półka „rady graczy”: fakty z weryfikacji mają te same tagi kraju i tematu i wypychałyby
     # notatki społeczności z listy kandydatów; ``include_stale``: wersję gry ocenia ``accept``
-    hits = kb.search(query, tag=country_tag or COMMUNITY_TAG, limit=CANDIDATES, count_use=False,
+    hits = kb.search(query, tag=COMMUNITY_TAG, limit=CANDIDATES, count_use=False,
                      shelf=SHELF_ADVICE, include_stale=True)
     found: list[NoteMatch] = []
     for hit in hits:
         if hit.score < min_score:
             break  # posortowane malejąco
-        if COMMUNITY_TAG not in hit.note.tags:
+        if country_tag and hit.note.countries and country_tag not in hit.note.countries:
             continue
         if country_tag is None and not _names_note_country(wanted, hit.note, name_of):
             continue  # „Jakie idee brać?” bez kraju nie może dostać rad dla Polski
@@ -253,10 +240,9 @@ def find_similar_note(
 
 def _names_note_country(wanted: set[str], note: Note, name_of: Callable[[str], str | None] | None) -> bool:
     """Pytanie bez tagu a notatka z tagiem kraju: pytanie musi nazwać jeden z jej krajów."""
-    countries = note_countries(note)
-    if not countries:
+    if not note.countries:
         return True
-    for tag in countries:
+    for tag in note.countries:
         name = None
         if name_of is not None:
             try:
@@ -337,10 +323,15 @@ class CacheEntry:
         if version != patch:  # wpis sprzed ważności po wersji gry („1.37”): klucz z pełną wersją
             head, sep, _old = key.rpartition("|")
             key = f"{head}|{version}" if sep else key
+        result = result_from_dict(data.get("result") or {})
+        if result.summary_pl.strip():   # starsze wpisy trzymały odpowiedź razem ze stanem tamtej kampanii
+            result.summary_pl, _ = without_campaign(result.summary_pl)
+            if not result.summary_pl:
+                raise ValueError("sama treść z jednej kampanii")
         return cls(
             key=key, question=str(data.get("question") or ""), country_tag=data.get("country_tag"),
             patch=version, saved_at=datetime.fromisoformat(str(data["saved_at"])),
-            result=result_from_dict(data.get("result") or {}), note_id=data.get("note_id"),
+            result=result, note_id=data.get("note_id"),
             game_year=year if isinstance(year := data.get("game_year"), int)
             else opening_year(str(data.get("question") or "")),
         )
@@ -415,7 +406,7 @@ class ResultCache:
                     try:
                         entry = CacheEntry.from_json(line)
                     except (ValueError, KeyError, TypeError):
-                        log.warning("Pomijam uszkodzony wpis pamięci odpowiedzi")
+                        log.warning("Pomijam wpis pamięci odpowiedzi: uszkodzony albo tylko o jednej kampanii")
                         continue
                     entries[entry.key] = entry
         except FileNotFoundError:

@@ -79,6 +79,16 @@ class ResearchResult:
     response_id: str | None = None
     """OpenAI: id odpowiedzi (``store: true``); dopytanie w tym samym wątku idzie z
     ``previous_response_id`` równym temu id."""
+    note: "ResearchNote | None" = None
+    """Ta sama rada ułożona przez badacza dla innych kampanii: tylko to trafia do notatek i pamięci."""
+
+
+@dataclass(frozen=True)
+class ResearchNote:
+    title: str
+    country: str | None
+    """Tag kraju, gdy rada nie działa dla innych; "" dla każdego kraju, ``None``: badacz nie powiedział."""
+    body: str
 
 
 @runtime_checkable
@@ -239,6 +249,25 @@ def split_patch(text: str) -> tuple[str, str | None]:
     if not value or value.lower() in _UNKNOWN:
         return body, None
     return body, value[:40]
+
+
+_NOTE_START = re.compile(r"^[ \t]*Notatka[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+_NOTE_COUNTRY = re.compile(r"^[ \t]*Dotyczy[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+
+
+def split_note(text: str) -> tuple[str, ResearchNote | None]:
+    """Odcina od odpowiedzi część „Notatka: …” (``prompt.NOTE_RULES``). Bez niej zostaje sama odpowiedź."""
+    start = _NOTE_START.search(text)
+    if start is None:
+        return text, None
+    body = text[start.end():]
+    country = None
+    if found := _NOTE_COUNTRY.search(body):
+        value = found[1].strip(" .\"")
+        country = value if re.fullmatch(r"[A-Z][A-Z0-9]{2}", value) else ""
+        body = body[:found.start()] + body[found.end():]
+    body = body.strip()
+    return text[:start.start()].strip() or body, ResearchNote(start[1].strip(), country, body)
 
 
 def patch_version(note: str | None) -> str | None:

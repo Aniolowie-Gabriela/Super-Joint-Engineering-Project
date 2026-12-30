@@ -80,6 +80,8 @@ COMMUNITY_NAMES = frozenset({COMMUNITY_TOOL})
 
 MEMORY_NOTE = "Sprawdzam w pamięci…"
 NETWORK_NOTE = "Pytam społeczność (Reddit, wiki)…"
+SEEN = ("To pytanie było już zadane, a odpowiedzią jest notatka „{title}”, którą masz wyżej w tej samej odpowiedzi. "
+        "Gdy nie odpowiada na pytanie gracza, dopytaj przez follow_up_of.")
 PROGRESS_NOTES = {COMMUNITY_TOOL: MEMORY_NOTE}
 """Linijka przed wywołaniem: najpierw zawsze pamięć; ``NETWORK_NOTE`` dopiero przed płatnym zapytaniem."""
 
@@ -124,8 +126,9 @@ class CommunityTools:
         self.situation.new_conversation()
 
     async def call(self, name: str, args: dict[str, Any], *, turn_id: int | None = None,
-                   progress: Callable[[str], None] | None = None) -> ToolOutcome:
-        """``progress`` dostaje ``NETWORK_NOTE`` tuż przed płatnym zapytaniem (pamięć nic nie miała)."""
+                   progress: Callable[[str], None] | None = None, seen: set[str] | None = None) -> ToolOutcome:
+        """``progress`` dostaje ``NETWORK_NOTE`` tuż przed płatnym zapytaniem (pamięć nic nie miała). ``seen``: notatki,
+        które model widział już przy tym pytaniu; ich treści nie powtarzamy."""
         if name != COMMUNITY_TOOL:
             return ToolOutcome(_text(f"Unknown tool: {name}"), is_error=True)
         on_network = (lambda: progress(NETWORK_NOTE)) if progress is not None else None
@@ -144,10 +147,18 @@ class CommunityTools:
         if answer.search_entry_html and turn_id is not None:
             self._remember(turn_id, answer.search_entry_html)
         text = answer.text
+        if seen is not None and answer.note_id:
+            if answer.from_memory and answer.note_id in seen:
+                text = SEEN.format(title=self._title(answer.note_id))
+            seen.add(answer.note_id)
         if answer.research_id and not answer.is_error:
             text = f"[badanie {answer.research_id}]\n{text}"
         nothing_found = answer.extra.get("kind") == "empty"  # to wynik, nie awaria: nie ma czego ponawiać
         return ToolOutcome(_text(text), is_error=answer.is_error and not nothing_found)
+
+    def _title(self, note_id: str) -> str:
+        note = self.service.kb.get(note_id) if self.service.kb is not None else None
+        return note.title if note is not None else note_id
 
     def _remember(self, turn_id: int, html: str) -> None:
         with self._lock:

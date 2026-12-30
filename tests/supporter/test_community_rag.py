@@ -189,13 +189,13 @@ def seed_community_notes(kb: KnowledgeBase) -> None:
 
 
 @pytest.mark.parametrize(("question", "tag", "expected"), [
-    ("Kogo wybrać na rywali Polską?", "POL", "rady-graczy-pol-kogo-wybrac-na-rywali-grajac-jako-polska"),
-    ("jacy rywale dla Polski na start", "POL", "rady-graczy-pol-kogo-wybrac-na-rywali-grajac-jako-polska"),
-    ("jacy rywale dla Polski na start", None, "rady-graczy-pol-kogo-wybrac-na-rywali-grajac-jako-polska"),
-    ("Poland best rivals", "POL", "rady-graczy-pol-kogo-wybrac-na-rywali-grajac-jako-polska"),
-    ("Jakie idee brać Polską?", "POL", "rady-graczy-pol-jakie-grupy-idei-wybrac-grajac-jako-polska"),
-    ("rywale Francji", "FRA", "rady-graczy-fra-kogo-wybrac-na-rywali-grajac-jako-francja"),
-    ("rywale Francji", None, "rady-graczy-fra-kogo-wybrac-na-rywali-grajac-jako-francja"),
+    ("Kogo wybrać na rywali Polską?", "POL", "kogo-wybrac-na-rywali-grajac-jako-polska-pol"),
+    ("jacy rywale dla Polski na start", "POL", "kogo-wybrac-na-rywali-grajac-jako-polska-pol"),
+    ("jacy rywale dla Polski na start", None, "kogo-wybrac-na-rywali-grajac-jako-polska-pol"),
+    ("Poland best rivals", "POL", "kogo-wybrac-na-rywali-grajac-jako-polska-pol"),
+    ("Jakie idee brać Polską?", "POL", "jakie-grupy-idei-wybrac-grajac-jako-polska-pol"),
+    ("rywale Francji", "FRA", "kogo-wybrac-na-rywali-grajac-jako-francja-fra"),
+    ("rywale Francji", None, "kogo-wybrac-na-rywali-grajac-jako-francja-fra"),
     # nie pasuje: inny kraj, inny temat, za ogólne pytanie bez kraju
     ("rywale Francji", "POL", None),
     ("Kogo na rywali grając Kastylią?", "CAS", None),
@@ -271,7 +271,7 @@ async def test_grounded_result_is_saved_as_note(tmp_path, kb, clock) -> None:
     assert note is not None and note.kind == "strategia" and note.confidence == "do sprawdzenia"
     assert {"POL", "spolecznosc", "rywale", "reddit", "wiki"} <= set(note.tags)
     assert [s.url for s in note.sources] == [REDDIT, WIKI]  # rozwinięte permalinki, bez YouTube i linków Google
-    assert "Pytanie: Kogo wybrać na rywali?" in note.body
+    assert note.question == "Kogo wybrać na rywali?" and "Pytanie" not in note.for_model()
     entry = journal_lines(tmp_path)[-1]
     assert entry["kind"] == "community_research" and entry["search_entry_html"] == HTML
     assert entry["note_id"] == answer.note_id and entry["searches"] == 2
@@ -471,7 +471,7 @@ async def test_agent_runs_community_research_as_read_tool(tmp_path, kb, clock) -
     agent = Agent(bridge, model, events.append, clock=lambda: NOW, knowledge=kb, community=tools)
     await agent.ask(7, "Kogo na rywali?")
     assert COMMUNITY_TOOL in model.tool_names[0]
-    assert model.tool_names[0].index("knowledge_search") < model.tool_names[0].index(COMMUNITY_TOOL)
+    assert model.tool_names[0].index("knowledge_open") < model.tool_names[0].index(COMMUNITY_TOOL)
     assert bridge.pause_calls == 0 and bridge.calls == []
     assert any(isinstance(e, Progress) and e.text_pl == "Pytam społeczność (Reddit, wiki)…" for e in events)
     result = model.seen[1][-1]["content"][0]
@@ -491,7 +491,7 @@ async def test_tool_rejects_bad_country_tag_by_schema(tmp_path, kb, clock) -> No
 
 def test_read_notes_cover_reading_tools() -> None:
     for name in ("game_ui_read", "game_ui_windows", "game_tooltip", "game_alerts", COMMUNITY_TOOL,
-                 "game_screenshot", "game_files_search", "game_file_read", "knowledge_search", "knowledge_save",
+                 "game_screenshot", "game_files_search", "game_file_read", "knowledge_open", "knowledge_save",
                  "reddit_search", "reddit_thread"):
         assert READ_NOTES.get(name, "").endswith("…"), name
     # przed wywołaniem tylko pamięć; „Pytam społeczność…” dopiero przed płatnym zapytaniem
@@ -500,7 +500,7 @@ def test_read_notes_cover_reading_tools() -> None:
 
 def test_prompt_has_community_policy() -> None:
     policy = SYSTEM_PROMPT[SYSTEM_PROMPT.index("Wiedza zamiast zgadywania"):]
-    assert policy.index("knowledge_search") < policy.index("community_research") < policy.index("web_search") \
+    assert policy.index("knowledge_open") < policy.index("community_research") < policy.index("web_search") \
         < policy.index("game_files_search")
     assert "do sprawdzenia" in policy and "BEZ ŹRÓDEŁ" in policy and "force_fresh" in policy
     assert "według graczy na Reddicie" in policy and "nie zapisuj" in policy

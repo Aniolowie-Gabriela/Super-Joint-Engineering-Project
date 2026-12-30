@@ -2,8 +2,30 @@
 
 Supporter trzyma notatki jako pliki markdown w `%LOCALAPPDATA%\EU4 Supporter\wiedza\` (własne)
 i w `eu4_supporter/knowledge/seed/` (wbudowane przepisy na interfejs gry). Kod: `eu4_supporter/knowledge/`
-(notatki, wyszukiwanie BM25, narzędzia `knowledge_*`) i `eu4_supporter/community/verify.py`
-(sprawdzanie rad w plikach gry). Stan opisu: 10 grudnia 2026, gra 1.37.5.
+(notatki, spis tytułów, narzędzia `knowledge_*`) i `eu4_supporter/community/verify.py`
+(sprawdzanie rad w plikach gry). Stan opisu: 30 grudnia 2026, gra 1.37.5.
+
+## Jak model wybiera notatkę
+
+Bez wyszukiwarki. Przed każdym pytaniem model dostaje spis tytułów (`KnowledgeTools.index`): notatki o kraju
+gracza i te bez tagu kraju, najwyżej 80 (`MAX_INDEX`; gdy najstarsze odpadną, spis to mówi). Otwiera je po
+numerze: `knowledge_open` z listą `numbers`. Druga prośba o tę samą notatkę przy jednym pytaniu dostaje tylko
+wskazanie, że notatka jest wyżej; to samo dotyczy rady z pamięci `community_research`. Przy następnym pytaniu
+notatka może wrócić w całości, bo wcześniejszych odczytów już nie ma w kontekście.
+
+Wyszukiwanie BM25 (`KnowledgeBase.search`) zostało tylko w pamięci rad: rozpoznaje pytanie, które już padło.
+
+## Co wolno zapisać
+
+- **Bez stanu kampanii** (`knowledge/general.py`). Badacz pisze dwie rzeczy: odpowiedź na dziś (z liczbami gracza)
+  i osobną notatkę dla innych kampanii (`Notatka:`, `Dotyczy:`, linijki). Do notatek i pamięci trafia tylko ta
+  druga. Na wszelki wypadek program wyrzuca linijki z datą inną niż start gry, z kwotą po przecinku, z liczbą ze stanu
+  gry albo ze zwrotem w rodzaju „masz już”. `knowledge_save` z taką treścią kończy się odmową z podaniem linijki.
+- **Kraj tylko tam, gdzie trzeba.** O tagu kraju rady decyduje badacz (`Dotyczy:`), o tagu faktu ścieżka pliku:
+  `common/` to zasady dla wszystkich, `missions/`, `decisions/`, `history/` i `events/Flavor…` zostają przy kraju.
+- **Krótki, pełny tytuł** (do 80 znaków, od badacza), z krajem i rokiem gry w nawiasie. Bez niego program bierze
+  pierwsze zdanie pytania. Inna rada pod tym samym tytułem dostaje numer, nie zastępuje poprzedniej.
+- Pytanie, na które odpowiada rada, i rok gry stoją w nagłówku (`question`, `asked_in`). Model ich nie widzi.
 
 ## Półki
 
@@ -19,14 +41,14 @@ Status rady graczy (`status`) ustawia tylko sprawdzenie w plikach gry:
 - **sprawdzone w plikach**: co najmniej jedno twierdzenie zgodne z plikami gry, żadne sprzeczne
   (twierdzenia, których pliki nie obejmują, nie psują statusu; ich liczba jest w zapisie sprawdzenia),
 - **poprawione**: coś było sprzeczne. Błędne linie dostają dopisek „[sprzeczne z plikami gry —
-  patrz Poprawka N]” (nic nie jest usuwane), a przed stopką notatki jest sekcja
+  patrz Poprawka N]” (nic nie jest usuwane), a na końcu notatki jest sekcja
   „Poprawka z plików gry:” z poprawną wartością i `plik:linia`.
 
 Każdy wynik dla modelu zaczyna się etykietą: `[fakt z plików gry]`, `[rada graczy · sprawdzone
 w plikach]`, `[rada graczy · poprawione — patrz Poprawka]`, `[rada graczy · do sprawdzenia]`,
 `[przepis jak w grze]`, `[własna notatka · pewność]`. Polityka w poleceniu systemowym: liczby
 i warunki zawsze z faktów z plików gry albo prosto z plików gry; rady „do sprawdzenia” to tylko
-podpowiedź kierunku. `knowledge_search` ma filtr `shelf` (np. tylko „fakty z plików gry”).
+podpowiedź kierunku.
 
 Nagłówek notatki (JSON w liniach `klucz: wartość`) ma nowe pola:
 
@@ -50,7 +72,7 @@ zainstalowana gra ma tę samą wersję co przy zapisie (`game_version`). Wersję
 z `launcher-settings.json` w folderze gry (`"rawVersion": "v1.37.5.0"`), a gdy gry nie znajdzie,
 przyjmuje stałą projektu 1.37.5 (`eu4_supporter/knowledge/version.py`).
 
-- Notatki z półki zapisane przy innej wersji gry nie pokazują się w `knowledge_search` i nie są
+- Notatki z półki zapisane przy innej wersji gry nie pokazują się w spisie i nie są
   używane jako „podobne pytanie”. Przepisy na interfejs i notatki bez półki pokazują się zawsze.
 - Pamięć dokładna (`wiedza\cache\odpowiedzi.jsonl`) ma klucz z wersją gry. Do tego bezpiecznik
   365 dni: trzyma surową odpowiedź dostawcy (tymczasowe linki Google, widżet sugestii Google,
@@ -76,8 +98,8 @@ Dla zespołu:
    muszą wskazać `plik:linia` z pokazanych fragmentów, inaczej werdykt zmienia się na
    „nie do sprawdzenia” (bez oceniania z pamięci); „sprzeczne” bez poprawnej wartości też.
 4. **Zapis** (`apply_report`): status, ewentualna poprawka, zapis sprawdzenia; fakty (zgodne
-   i sprzeczne z poprawną wartością) jako notatki „fakty z plików gry” z tagami tematu i kraju rady
-   oraz `z_weryfikacji`, źródło `gra:ścieżka`, bez duplikatów po tytule (najwyżej 5 na radę). Gdy
+   i sprzeczne z poprawną wartością) jako notatki „fakty z plików gry” z tagami tematu rady
+   oraz `z_weryfikacji` (kraj tylko przy plikach jednego kraju), źródło `gra:ścieżka`, bez duplikatów po tytule (najwyżej 5 na radę). Gdy
    treść rady zmieniła się w trakcie sprawdzania, wynik jest odrzucany.
 
 Kiedy biegnie: po każdej nowej notatce z `community_research` **w tle** (odpowiedź wraca do modelu
@@ -96,5 +118,8 @@ najgorszy przypadek to ok. 0,003 USD, typowo 0,001 USD. Koszt w polach `verify_*
   Plik zmienia się dopiero przy następnym zapisie albo sprawdzeniu notatki.
 - Wtrącone odnośniki z odpowiedzi modelu („([reddit.com](https://…?utm_source=openai))”) i parametry
   `utm_*` są usuwane przy odczycie i zapisie notatki (źródła są osobną listą w nagłówku).
+- Rady sprzed 30 grudnia 2026 (bez pola `question`): przy odczycie pytanie i rok przechodzą ze stopki do nagłówka,
+  linijki ze stanem tamtej kampanii znikają, a tytuł „Rady graczy…”, zwykle ucięty, zastępuje pierwsze zdanie pytania. Rada, z której
+  nic by nie zostało, jest pomijana. Fakty z `common/` tracą tag kraju odziedziczony po radzie.
 - Wpisy pamięci z `"patch": "1.37"` są czytane jako 1.37.5 i działają dalej.
 - Stare rady sprawdzisz poleceniem `python -m eu4_supporter.community verify` (`--dry-run` pokazuje listę).

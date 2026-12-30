@@ -376,7 +376,7 @@ async def test_agent_runs_reddit_tools_locally_without_pausing(tmp_path):
     await agent.ask(1, "Kogo na rywali?")
     assert isinstance(events[-1], TurnFinished)
     assert bridge.calls == [] and bridge.pause_calls == 0 and not [e for e in events if isinstance(e, ActionDone)]
-    assert tools_seen[0][-5:] == ["knowledge_search", "knowledge_save", "knowledge_list_tags",
+    assert tools_seen[0][-4:] == ["knowledge_open", "knowledge_save",
                                   "reddit_search", "reddit_thread"]
     found = model.seen[1][-1]["content"][0]
     assert "is_error" not in found and "https://www.reddit.com/r/eu4/comments/a1/" in found["content"][0]["text"]
@@ -464,7 +464,7 @@ def test_prompt_order_and_web_domains_without_reddit():
         assert not any("reddit" in d for d in tool["allowed_domains"])
         assert "eu4.paradoxwikis.com" in tool["allowed_domains"] and "forum.paradoxplaza.com" in tool["allowed_domains"]
     policy = SYSTEM_PROMPT[SYSTEM_PROMPT.index("Wiedza zamiast zgadywania"):]
-    assert policy.index("knowledge_search") < policy.index("reddit_search") < policy.index("reddit_thread") \
+    assert policy.index("knowledge_open") < policy.index("reddit_search") < policy.index("reddit_thread") \
         < policy.index("web_search") < policy.index("knowledge_save")
     assert "1.35" in policy and "stary patch" in policy and "permalink" in policy
 

@@ -1,5 +1,5 @@
 """Wiedza Supportera: notatki (strategia ze źródłami, przepisy na interfejs gry, fakty z plików),
-wyszukiwanie BM25 i narzędzia ``knowledge_*`` dla modelu."""
+spis tytułów i narzędzia ``knowledge_*`` dla modelu, wyszukiwanie BM25 dla pamięci rad."""
 
 from eu4_supporter.knowledge.search import BM25Retriever, Retriever, tokenize
 from eu4_supporter.knowledge.store import KnowledgeBase, KnowledgeError, Note, NoteSource, SaveResult, SearchHit

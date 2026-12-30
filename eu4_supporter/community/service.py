@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import logging
 import re
@@ -46,7 +47,7 @@ from eu4_supporter.community.cache import (
 )
 from eu4_supporter.community.prompt import MAX_SEARCHES
 from eu4_supporter.community.researcher import (
-    FOLLOW_UP_ARROW, NO_FOLLOW_UP, NO_KEYS, render_for_model, to_note,
+    NO_FOLLOW_UP, NO_KEYS, for_later, render_for_model, to_note,
 )
 from eu4_supporter.community.subject import (
     canonical_about, canonical_question, is_advisor, is_event, named, sent_question, still_valid,
@@ -59,6 +60,7 @@ from eu4_supporter.community.verify import (
     NoteVerifier, VerifierUnavailable, apply_report, correction_section,
 )
 from eu4_supporter.community.verify_models import VerifyModelError
+from eu4_supporter.knowledge.general import FOLLOW_UP_ARROW, short_title
 from eu4_supporter.knowledge.store import STATUS_CORRECTED, KnowledgeBase, KnowledgeError, Note
 from eu4_supporter.knowledge.version import GAME_VERSION, canonical_version
 
@@ -256,11 +258,11 @@ class CommunityService:
         text = "".join(line + "\n" for line in lead)
         text += f"{label}(z pamięci, {entry.day.isoformat()}) Ta sama rada była już wyszukana; nic nie kosztowała.\n"
         if entry.about and normalize_question(entry.question) != normalize_question(question):
-            text += (f"Zapisana jako odpowiedź na: „{entry.question}”. Gdy nie dotyczy tego, o co pyta gracz, "
+            text += (f"Zapisana jako „{note.title if note is not None else short_title(entry.question)}”. Gdy nie dotyczy tego, o co pyta gracz, "
                      "dopytaj przez follow_up_of.\n")
-        text += render_for_model(entry.result)
-        if note is not None and note.status == STATUS_CORRECTED and (fix := correction_section(note.body)):
-            text += "\n" + fix + "\nLiczby i warunki z poprawki mają pierwszeństwo przed radą powyżej."
+        text += render_for_model(entry.result if note is None else replace(entry.result, summary_pl=note.body))   # z poprawkami
+        if note is not None and note.status == STATUS_CORRECTED:
+            text += "\nLiczby i warunki z poprawki mają pierwszeństwo przed resztą rady."
         if entry.note_id:
             text += f"\nJest już w notatkach (id: {entry.note_id})."
         return CommunityAnswer(text=text, origin="cache", question=question, country_tag=tag,
@@ -405,7 +407,8 @@ class CommunityService:
         result, searches, usd, retried = paid
         return await self._finish(result, question=question, tag=tag, root_question=question, follow_up=None,
                                   topics=topics, searches=searches, usd=usd, retried=retried,
-                                  grounded=is_grounded(result), verify=verify, about=about, game_year=game_year)
+                                  grounded=is_grounded(result), verify=verify, about=about, game_year=game_year,
+                                  situation=situation)
 
     async def _fresh_follow_up(self, question: str, parent: ThreadNode, tag: str | None, asked: str,
                                lead: list[str], situation: str = "",
@@ -454,7 +457,8 @@ class CommunityService:
             grounded = is_grounded(result)
         return await self._finish(result, question=asked, tag=tag, root_question=parent.root_question,
                                   follow_up=(*parent.path, question), topics=None, searches=searches, usd=usd,
-                                  retried=retried, grounded=grounded, lead=lead, persist=persist, game_year=game_year)
+                                  retried=retried, grounded=grounded, lead=lead, persist=persist, game_year=game_year,
+                                  situation=situation)
 
     async def _paid(
         self, call: Callable[[], Awaitable[ResearchResult]], question: str, tag: str | None, *,
@@ -504,8 +508,9 @@ class CommunityService:
                       follow_up: Sequence[str] | None, topics: Sequence[str] | None, searches: int, usd: float,
                       retried: bool, grounded: bool, lead: Sequence[str] = (),
                       persist: bool = True, verify: VerifyMode = "background",
-                      about: str | None = None, game_year: int | None = None) -> CommunityAnswer:
-        """Odpowiedź ze źródłem: notatka + pamięć; bez źródeł: oznaczona i niezapisana.
+                      about: str | None = None, game_year: int | None = None, situation: str = "") -> CommunityAnswer:
+        """Odpowiedź ze źródłem: notatka + pamięć; bez źródeł: oznaczona i niezapisana. Zapamiętujemy tylko to, co nie
+        zależy od stanu tej kampanii (``for_later``).
         ``persist=False``: pokazujemy, ale bez notatki i bez pamięci (dopytanie bez własnych źródeł)."""
         common = dict(question=question, country_tag=tag, result=result, searches=searches,
                       estimated_usd=round(usd, 6), retried=retried)
@@ -517,13 +522,14 @@ class CommunityService:
 
         trusted = any(is_trusted(s) for s in result.sources)
         note_id, saved = None, False
-        if persist and trusted and self.kb is not None:
+        later = for_later(result, situation) if persist else None
+        if later is not None and trusted and self.kb is not None:
             topics = topics or detect_topics(" ".join((root_question, *(follow_up or ()))))
-            note_id, saved = await asyncio.to_thread(self._save_note, result, named(question, about), tag, topics,
-                                                     game_year)
-        if persist:
+            note_id, saved = await asyncio.to_thread(self._save_note, later, named(question, about), tag, topics,
+                                                     game_year, about)
+        if later is not None:
             try:  # rzecz z gry albo treść pytania, nigdy jedno i drugie: te same słowa bywają o różnych rzeczach
-                await asyncio.to_thread(self.cache.put, root_question, tag, self.patch, result, note_id,
+                await asyncio.to_thread(self.cache.put, root_question, tag, self.patch, later, note_id,
                                         follow_up=follow_up, about=about, game_year=game_year)
             except OSError:
                 log.exception("Nie można zapisać pamięci odpowiedzi")
@@ -550,13 +556,24 @@ class CommunityService:
         return CommunityAnswer(text="\n".join(lines), origin="fresh" if trusted else "weak", note_id=note_id,
                                note_saved=saved, search_entry_html=result.search_entry_html, **common)
 
-    def _save_note(self, result: ResearchResult, question: str, tag: str | None,
-                   topics: Sequence[str] | None, game_year: int | None = None) -> tuple[str | None, bool]:
+    def _own_title(self, title: str, question: str, about: str | None) -> str:
+        """Zapis pod tym samym tytułem zastępuje treść, a krótkie tytuły się powtarzają. Zastąpić wolno tylko radę na
+        to samo pytanie albo o tej samej rzeczy z gry; inna dostaje numer."""
+        for number in itertools.count(1):
+            candidate = title if number == 1 else f"{title} ({number})"
+            known = self.kb.find_by_title(candidate) if self.kb is not None else None
+            if known is None or normalize_question(known.question) == normalize_question(question) \
+                    or about is not None and about in self.cache.abouts_of(known.id):
+                return candidate
+        raise AssertionError
+
+    def _save_note(self, result: ResearchResult, question: str, tag: str | None, topics: Sequence[str] | None,
+                   game_year: int | None = None, about: str | None = None) -> tuple[str | None, bool]:
         assert self.kb is not None
         try:
             note = to_note(result, question, tag, topics=list(topics) if topics else detect_topics(question),
                            game_year=game_year)
-            saved = self.kb.save(**note)
+            saved = self.kb.save(**{**note, "title": self._own_title(note["title"], note["question"], about)})
         except (CommunityError, KnowledgeError, OSError) as exc:
             log.warning("Nie zapisałem rady graczy jako notatki: %s", exc)
             return None, False

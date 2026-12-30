@@ -7,15 +7,14 @@ import json
 from typing import Any
 
 from eu4_supporter.contracts import ToolOutcome, ToolSpec
+from eu4_supporter.knowledge.general import MAX_SHORT_TITLE, good_title, without_campaign
 from eu4_supporter.knowledge.store import (
-    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MAX_TITLE, MIN_TITLE, SHELVES,
-    KnowledgeBase, KnowledgeError,
+    CONFIDENCES, KINDS, MAX_BODY, MAX_SOURCES, MAX_TAG, MAX_TAGS, MIN_TITLE, KnowledgeBase, KnowledgeError,
 )
 
-SEARCH_TOOL = "knowledge_search"
+OPEN_TOOL = "knowledge_open"
 SAVE_TOOL = "knowledge_save"
-TAGS_TOOL = "knowledge_list_tags"
-MAX_LIMIT = 8
+MAX_OPEN = 4
 
 KIND_SCHEMA = {
     "type": "string", "enum": list(KINDS),
@@ -25,30 +24,25 @@ KIND_SCHEMA = {
 
 KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
-        name=SEARCH_TOOL,
+        name=OPEN_TOOL,
         kind="read",
         description=(
-            "Searches your own knowledge notes (Polish) before you decide or click: strategy advice with "
-            "sources, measured recipes for the game's interface, facts from the game files. Query in Polish "
-            "or English keywords: the topic of the player's question. Optional filters: kind, tag (a country "
-            "tag or a topic; knowledge_list_tags lists them). Answers with the best "
-            "notes, their confidence, sources and date. Every note starts with a label: its shelf and status, "
-            "e.g. \"[fakt z plików gry]\" (read from the game files: certain), \"[rada graczy · sprawdzone w "
-            "plikach]\", \"[rada graczy · poprawione — patrz Poprawka]\" (the body has a correction from the game "
-            "files: trust the correction, not the marked lines) or \"[rada graczy · do sprawdzenia]\" (a hint "
-            "only: check numbers and conditions before relying on them). Filter with shelf=\"fakty z plików gry\" "
-            "when you need an exact number or condition."
+            "Opens your own notes (Polish) by their numbers from the list of titles that stands before the player's "
+            "question. Use it when a title is about what the player asks or about the choice you are weighing, before you "
+            "ask community_research or search the web; open all the notes you need in one call. Do not use it to look "
+            "around: a title that is not about the question means there is no note. Every note starts with a label: "
+            "\"[fakt z plików gry]\" (read from the game files: certain), \"[rada graczy · sprawdzone w plikach]\", "
+            "\"[rada graczy · poprawione — patrz Poprawka]\" (the body has a correction from the game files: trust the "
+            "correction, not the marked lines) or \"[rada graczy · do sprawdzenia]\" (a hint only: check numbers and "
+            "conditions before relying on them)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "minLength": 2, "maxLength": 300},
-                "kind": KIND_SCHEMA,
-                "tag": {"type": "string", "minLength": 1, "maxLength": MAX_TAG},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 5},
-                "shelf": {"type": "string", "enum": list(SHELVES)},
+                "numbers": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1,
+                            "maxItems": MAX_OPEN},
             },
-            "required": ["query"],
+            "required": ["numbers"],
             "additionalProperties": False,
         },
     ),
@@ -56,16 +50,19 @@ KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
         name=SAVE_TOOL,
         kind="read",
         description=(
-            "Saves a short, actionable note (Polish) for later games. A note with the same title is updated: "
-            "its body is replaced and the new sources are added to the old ones. kind=strategia needs at least "
+            "Saves a short, actionable note (Polish) for later games. You will pick it from a list by its title alone, "
+            f"so make the title short, complete and about one thing (at most {MAX_SHORT_TITLE} characters). A note with "
+            "the same title is updated: its body is replaced and the new sources are added to the old ones. Add a "
+            "country tag only when the note does not hold for other countries. kind=strategia needs at least "
             "one source: a web address (Reddit, the EU4 wiki, the Paradox forum) or \"gra:<file path>\" when "
-            "the advice follows from the game files. Do not save one campaign's state (gold, dates) or "
+            "the advice follows from the game files. Never save one campaign's state (amounts of money, dates, names of "
+            "advisors, what this player has) or "
             f"guesses; use confidence \"do sprawdzenia\" when unsure. Body at most {MAX_BODY} characters."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "title": {"type": "string", "minLength": MIN_TITLE, "maxLength": MAX_TITLE},
+                "title": {"type": "string", "minLength": MIN_TITLE, "maxLength": MAX_SHORT_TITLE},
                 "kind": KIND_SCHEMA,
                 "body": {"type": "string", "minLength": 1, "maxLength": MAX_BODY},
                 "tags": {
@@ -90,17 +87,11 @@ KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
             "additionalProperties": False,
         },
     ),
-    ToolSpec(
-        name=TAGS_TOOL,
-        kind="read",
-        description="Lists the tags used in your knowledge notes with counts, and how many notes of each kind exist.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-    ),
 )
 KNOWLEDGE_NAMES = frozenset(spec.name for spec in KNOWLEDGE_SPECS)
 
 PROGRESS_NOTES = {
-    SEARCH_TOOL: "Sprawdzam swoje notatki…",
+    OPEN_TOOL: "Sprawdzam swoje notatki…",
     SAVE_TOOL: "Zapisuję notatkę na przyszłość…",
 }
 
@@ -111,46 +102,76 @@ def _text(value: Any) -> list[dict[str, Any]]:
 
 
 class KnowledgeTools:
-    """Obsługa narzędzi ``knowledge_*`` na danej bazie."""
+    """Spis notatek przed pytaniem i obsługa narzędzi ``knowledge_*`` na danej bazie."""
 
     def __init__(self, kb: KnowledgeBase) -> None:
         self.kb = kb
+        self.opened: set[str] = set()
+        """Notatki, które model widział już przy tym pytaniu. Przy następnym mogą wrócić: odczytów wtedy nie ma."""
+        self._numbers: list[str] = []   # numer w spisie - 1 -> id notatki
+        self._country: str | None = None
+        self._state = ""
+
+    def index(self, country_tag: str | None, state: str = "") -> str:
+        """Spis tytułów na nowe pytanie. ``state``: stan gry, którego nie wolno zapisać w notatce. Gdy gra nie podaje
+        kraju, zostaje ostatni znany."""
+        self._country = country_tag or self._country
+        self._state, self._numbers = state, []
+        self.opened.clear()
+        groups, left_out = self.kb.index(self._country)
+        lines = []
+        for name, notes in groups.items():
+            lines.append(f"{name}:")
+            for note in notes:
+                self._numbers.append(note.id)
+                lines.append(f"{len(self._numbers)}. {note.title}")
+        if not lines:
+            return ""
+        if left_out:
+            lines.append(f"(Najstarszych notatek, których tu nie ma: {left_out}.)")
+        return f"[Twoje notatki, spis tytułów. Treść otwiera {OPEN_TOOL} po numerze.]\n" + "\n".join(lines)
 
     def specs(self) -> list[ToolSpec]:
         return list(KNOWLEDGE_SPECS)
 
     def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         try:
-            if name == SEARCH_TOOL:
-                return self._search(args)
+            if name == OPEN_TOOL:
+                return self._open(args)
             if name == SAVE_TOOL:
                 return self._save(args)
-            if name == TAGS_TOOL:
-                return ToolOutcome(_text({"tags": self.kb.tags(), "kinds": self.kb.kinds()}))
         except KnowledgeError as exc:
             return ToolOutcome(_text(f"Notatka odrzucona: {exc}"), is_error=True)
         except OSError as exc:
             return ToolOutcome(_text(f"Nie udało się zapisać notatki na dysku: {exc}"), is_error=True)
         return ToolOutcome(_text(f"Unknown tool: {name}"), is_error=True)
 
-    def _search(self, args: dict[str, Any]) -> ToolOutcome:
-        limit = min(MAX_LIMIT, max(1, int(args.get("limit") or 5)))
-        hits = self.kb.search(str(args["query"]), kind=args.get("kind"), tag=args.get("tag"), limit=limit,
-                              shelf=args.get("shelf") or None)
-        if not hits:
-            return ToolOutcome(_text({
-                "notes": [],
-                "hint": ("Brak pasujących notatek. Przy decyzji strategicznej poszukaj w sieci (Reddit, wiki, "
-                         "forum; wpisy z 1.35+) i zapisz krótką notatkę ze źródłami."),
-            }))
-        notes = [{**hit.note.to_dict(game_version=self.kb.game_version), "score": round(hit.score, 2)}
-                 for hit in hits]
-        return ToolOutcome(_text({"notes": notes}))
+    def _open(self, args: dict[str, Any]) -> ToolOutcome:
+        parts, found = [], False
+        for number in dict.fromkeys(args["numbers"]):
+            note_id = self._numbers[number - 1] if number <= len(self._numbers) else ""
+            if note_id and note_id in self.opened:
+                found = True
+                parts.append(f"{number}. Tę notatkę masz już wyżej, w tej samej odpowiedzi.")
+            elif note_id and (note := self.kb.use(note_id)) is not None:
+                found = True
+                self.opened.add(note_id)
+                parts.append(f"{number}. {note.for_model(self.kb.game_version)}")
+            else:
+                parts.append(f"{number}. Nie ma takiego numeru w spisie.")
+        return ToolOutcome(_text("\n\n".join(parts)), is_error=not found)
 
     def _save(self, args: dict[str, Any]) -> ToolOutcome:
         if any(str(args[name]).lstrip().startswith("Gracz ") for name in ("title", "body")):
             # notatki obowiązują we wszystkich kampaniach, a to są słowa z jednej
             return ToolOutcome(_text("Nie zapisano: to ustalenie z graczem, a nie wiedza o grze."), is_error=True)
+        if not good_title(str(args["title"])):
+            return ToolOutcome(_text("Nie zapisano: tytuł ma być krótki, pełny i bez dat ani kwot z tej kampanii."),
+                               is_error=True)
+        _, state = without_campaign(str(args["body"]), self._state)
+        if state:
+            return ToolOutcome(_text("Nie zapisano: notatka ma obowiązywać w każdej kampanii, a to jest stan tej jednej: "
+                                     + " / ".join(state) + ". Zapisz zasadę bez tych kwot i dat."), is_error=True)
         result = self.kb.save(
             title=str(args["title"]), kind=str(args["kind"]), body=str(args["body"]),
             tags=args.get("tags") or [], sources=args.get("sources") or [],

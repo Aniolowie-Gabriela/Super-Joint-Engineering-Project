@@ -10,6 +10,16 @@ MAX_SEARCHES = 3
 """Gemini nie ma parametru limitu wyszukiwań (płatnych za każde zapytanie), więc prosimy w poleceniu.
 To miękki limit; OpenAI ma dodatkowo twardy ``max_tool_calls``."""
 
+NOTE_RULES = """\
+After the answer add a note for other campaigns, because this player's situation will never repeat. Exactly this form:
+Notatka: <title in Polish, at most 60 characters: a complete phrase that names the one thing the note is about>
+Dotyczy: <the country tag, only if the note does not hold for other countries; otherwise "każdy">
+- <the same advice as 2-5 lines that hold in every campaign>
+The note must stand without the game state: no amounts of money, income, dates or years of this campaign, no names of \
+advisors, rulers or armies, nothing about what this player has, is or plans. When the advice depends on the \
+situation, write the condition instead ("gdy pensja nie przekracza jednej piątej dochodu", "gdy Francja jest rywalem")."""
+"""Bez tego notatka o doradcach niosła do następnych rozmów skarbiec i nadwyżkę z jednego dnia jednej kampanii."""
+
 INSTRUCTION = f"""\
 You research what experienced Europa Universalis IV (EU4) players recommend. Your notes go to an assistant that \
 sees the player's game and writes the final answer, so bring what the game screen does not show.
@@ -35,6 +45,9 @@ steps, a trap, what people regret;
 - never invent numbers: give a number only if a source or the state gives it;
 - never quote or name Reddit or forum usernames;
 - no introduction and no closing remarks.
+
+{NOTE_RULES}
+
 The very last line must be "Patch: <version>" with the patch the advice is about (for example \
 "Patch: 1.36"), or "Patch: nieznany" if the sources do not say.
 If you find nothing relevant, answer with the single word {EMPTY_MARKER}.
@@ -86,7 +99,8 @@ FOLLOW_UP_CONTEXT_CAP = 3000
 FOLLOW_UP_NATIVE = f"""\
 The player asks a follow-up question about your research above. Run a new web search focused on \
 this follow-up; the earlier results are context, not proof. Keep the same rules: answer in \
-Polish, at most 6 short lines starting with "- ", no usernames, no invented numbers, the last line \
+Polish, at most 6 short lines starting with "- ", no usernames, no invented numbers, then the note for other \
+campaigns in the same form ("Notatka: ", "Dotyczy: ", lines) about this follow-up, and the last line \
 "Patch: <version>" (or "Patch: nieznany"). If you find nothing relevant, answer with the single word \
 {EMPTY_MARKER}."""
 

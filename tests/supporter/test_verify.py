@@ -217,7 +217,8 @@ def test_legacy_notes_get_shelf_status_version_and_lose_tracking_links(tmp_path)
     advice = kb.get("rady-graczy-pol-rywale")
     assert (advice.shelf, advice.status, advice.game_version) == (SHELF_ADVICE, STATUS_UNCHECKED, "1.37.5")
     assert "utm_source" not in advice.body and "([reddit.com]" not in advice.body
-    assert advice.body.splitlines()[1] == "- Dania lub Zakon na początek."
+    assert advice.body.splitlines()[-1] == "- Dania lub Zakon na początek."   # stopka z pytaniem przeszła do nagłówka
+    assert advice.question == "których sąsiadów mieć za rywali?"
     assert advice.label("1.37.5") == "[rada graczy · do sprawdzenia]"
     assert kb.get("fakt").shelf == SHELF_FACTS and kb.get("fakt").label() == "[fakt z plików gry]"
     assert kb.get("przepis").shelf == "" and kb.get("przepis").label() == "[przepis jak w grze]"
@@ -234,8 +235,7 @@ def test_labels_for_statuses_and_other_game_version(tmp_path) -> None:
     corrected = kb.apply_verification(note.id, expected_body=updated.body, status=STATUS_CORRECTED)
     assert corrected.label() == "[rada graczy · poprawione — patrz Poprawka]"
     assert corrected.label("1.38.0").endswith("· zapisana dla wersji 1.37.5, gra ma 1.38.0]")
-    data = corrected.to_dict(game_version="1.37.5")
-    assert next(iter(data)) == "label" and data["shelf"] == SHELF_ADVICE and data["status"] == STATUS_CORRECTED
+    assert corrected.for_model("1.37.5").startswith(corrected.label("1.37.5") + " ")
     again = parse_note((kb.user_dir / f"{note.id}.md").read_text(encoding="utf-8"), fallback_id="x")
     assert (again.shelf, again.status, again.game_version) == (SHELF_ADVICE, STATUS_CORRECTED, "1.37.5")
 
@@ -261,7 +261,7 @@ def test_model_saved_notes_get_shelves(tmp_path) -> None:
         kb.save(title="Zła półka", kind="strategia", body="x", sources=[{"url": REDDIT}], shelf=SHELF_FACTS)
 
 
-def test_search_hides_shelf_notes_of_other_game_version_and_filters_by_shelf(tmp_path) -> None:
+def test_notes_from_a_shelf_hide_when_the_game_version_changes(tmp_path) -> None:
     kb = make_kb(tmp_path)
     kb.save(title="Rzeczpospolita wymagania", kind="fakt_z_plikow", body="adm_tech 10, stabilność 1.",
             confidence="pewne")
@@ -272,10 +272,8 @@ def test_search_hides_shelf_notes_of_other_game_version_and_filters_by_shelf(tmp
     titles = {h.note.title for h in kb.search("Rzeczpospolita")}
     assert titles == {"Rzeczpospolita wymagania", "Rzeczpospolita przepis"}  # przepis bez półki: zawsze
     assert len(kb.search("Rzeczpospolita", include_stale=True)) == 3
-    tools = KnowledgeTools(kb)
-    found = json.loads(tools.call("knowledge_search", {"query": "Rzeczpospolita", "shelf": SHELF_FACTS})
-                       .content[0]["text"])["notes"]
-    assert [n["title"] for n in found] == ["Rzeczpospolita wymagania"] and found[0]["label"] == "[fakt z plików gry]"
+    index = KnowledgeTools(kb).index("POL")
+    assert "Rzeczpospolita wymagania" in index and "Rzeczpospolita przepis" in index and "Rzeczpospolita rada" not in index
 
 
 def test_legacy_cache_entries_keep_working_under_the_version_rule(tmp_path) -> None:
@@ -332,7 +330,6 @@ async def test_contradiction_marks_line_adds_correction_and_saves_facts(tmp_path
     fix = correction_section(updated.body)
     assert fix.startswith(CORRECTION_HEADER)
     assert "technologii administracyjnej 10" in fix and "decisions/TheCommonwealth.txt:8" in fix and "1.37.5" in fix
-    assert updated.body.rstrip().splitlines()[-1].startswith("Pytanie: ")  # stopka zostaje na końcu
     assert updated.verification["counts"] == {"zgodne": 1, "sprzeczne": 1, "nie do sprawdzenia": 1}
     # model widział tylko twierdzenia do sprawdzenia i fragmenty plików gry, a nie strategię
     judge = model.calls[1]
