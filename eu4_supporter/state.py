@@ -161,13 +161,16 @@ def number(text: str) -> float | None:
     return value * {"k": 1e3, "m": 1e6}.get(text[found.end():found.end() + 1].lower(), 1)
 
 
+ADVICE = "rady"
+
 HISTORY_SPEC = ToolSpec(
     name=HISTORY_TOOL,
     description=(
-        "Wcześniejsze wartości jednego pola stanu gry z tej kampanii, z datami i numerami odczytów. Kiedy użyć: gdy "
-        "odpowiedź zależy od tego, jak coś się zmieniało (ile złota ubyło, od kiedy ktoś jest rywalem, co gracz "
-        "przestawił). Kiedy nie: do aktualnych wartości, bo te masz przy pytaniu gracza."),
-    input_schema={"type": "object", "properties": {"field": {"type": "string", "enum": list(FIELDS)}},
+        "Wcześniejsze wartości jednego pola stanu gry z tej kampanii, z datami i numerami odczytów, albo wszystkie twoje "
+        "rady (field: rady). Kiedy użyć: gdy odpowiedź zależy od tego, jak coś się zmieniało (ile złota ubyło, od kiedy "
+        "ktoś jest rywalem, co gracz przestawił). Kiedy nie: do aktualnych wartości i ostatnich rad, bo te masz przy "
+        "pytaniu gracza."),
+    input_schema={"type": "object", "properties": {"field": {"type": "string", "enum": [*FIELDS, ADVICE]}},
                   "required": ["field"], "additionalProperties": False},
     kind="read",
 )

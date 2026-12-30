@@ -116,7 +116,7 @@ def make(turns, memory=None):
 
 
 def asked(model: FakeModel, step: int = -1) -> str:
-    return model.seen[step][-1]["content"][-1]["text"]
+    return "\n".join(block["text"] for block in model.seen[step][-1]["content"])
 
 
 async def test_every_question_carries_a_fresh_numbered_state() -> None:

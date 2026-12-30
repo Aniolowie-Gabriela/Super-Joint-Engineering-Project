@@ -90,7 +90,8 @@ def of(events, kind):
 
 
 def last_question(model) -> list[str]:
-    return [b["text"] for b in model.seen[-1][-1]["content"]]
+    """Dopiski programu i samo pytanie, bez stanu gry."""
+    return model.seen[-1][-1]["content"][-1]["text"].split("\n\n")
 
 
 ANSWER = "<glos>Zatrudnię Jana, bo jest tani.</glos>\n\nZatrudnię Jana."
@@ -275,7 +276,7 @@ async def test_stop_in_the_middle_tells_what_was_done():
 async def test_a_new_talk_closes_the_proposal():
     agent, _, _, events = await proposed("hire")
     agent.reset()
-    assert events[-1] == ProposalClosed(1) and agent.messages == [] and agent._before_next == []
+    assert events[-1] == ProposalClosed(1) and agent.history == [] and agent._before_next == []
 
 
 # --------------------------------------------------------------------------- z przeglądu
@@ -379,11 +380,11 @@ async def test_a_stopped_answer_does_not_claim_that_something_was_changed():
     await asyncio.sleep(0.02)
     task.cancel()
     await asyncio.wait({task})
-    assert "Niczego w grze nie zmieniłem" in agent.messages[-1]["content"][0]["text"] and agent.proposal is None
+    assert "Niczego w grze nie zmieniłem" in agent.history[-1]["content"][0]["text"] and agent.proposal is None
 
 
 async def test_a_task_with_too_many_steps_tells_the_model_that_the_proposal_is_gone():
-    agent, game, model, events = make(tool_turn(use("hire")), text_turn("Dobrze."))
+    agent, game, model, events = make(tool_turn(use("hire")), tool_turn(use("hire")), tool_turn(use("hire")), text_turn("Dobrze."))
     agent.max_steps = 1
     await agent.ask(1, "Ustaw to")
     assert agent.proposal is None and of(events, ProposalShown) == []

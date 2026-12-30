@@ -36,8 +36,9 @@ COMMUNITY_DOMAINS = ("eu4.paradoxwikis.com", "forum.paradoxplaza.com")
 """Strony dla web_search/web_fetch. Bez reddit.com: robot Anthropic dostaje tam odmowę (400
 "not accessible to our user agent"); Reddit idzie przez oficjalne API (narzędzia reddit_*)."""
 
-MAX_AGENT_STEPS = 40
-"""Ile razy w jednej odpowiedzi Supporter może sięgnąć po narzędzia."""
+MAX_AGENT_STEPS = 6
+"""Ile razy w jednej odpowiedzi Supporter może sięgnąć po narzędzia (za jednym razem po kilka). U testera do trzech
+kroków gracz czekał średnio 18 s, a powyżej sześciu minutę. Potem odpowiada z tego, co ma."""
 
 
 def tester_mode() -> bool:

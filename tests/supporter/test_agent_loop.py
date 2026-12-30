@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from eu4_supporter.agent.loop import Agent, pending_tool_uses
+from eu4_supporter.agent.loop import Agent
 from eu4_supporter.contracts import (
     ActionDone, AnswerDelta, GameStatus, ModelError, ModelTurn, Progress, Spoken, ToolOutcome, ToolSpec, ToolUse,
     TurnFailed, TurnFinished, TurnStarted, TurnStopped,
@@ -115,7 +115,7 @@ async def test_answer_without_tools():
     assert isinstance(events[0], TurnStarted)
     done = events[-1]
     assert isinstance(done, TurnFinished) and done.answer_markdown == "Masz 120 dukatów."
-    first_user = model.seen[0][0]["content"][0]["text"]
+    first_user = "\n".join(block["text"] for block in model.seen[0][0]["content"])
     assert "Polska" in first_user and "1444.11.11" in first_user and "Ile mam złota?" in first_user
     assert bridge.pause_calls == 0 and not agent.busy
 
@@ -167,7 +167,7 @@ async def test_model_error_rolls_back_history():
     agent, _bridge, _model, events = make([ModelError("Brak internetu.", "conn")])
     await agent.ask(1, "Hej")
     assert isinstance(events[-1], TurnFailed) and events[-1].message_pl == "Brak internetu."
-    assert agent.messages == [] and not agent.busy
+    assert agent.messages == agent.history == [] and not agent.busy
 
 
 async def test_model_error_after_action_keeps_trace():
@@ -175,8 +175,7 @@ async def test_model_error_after_action_keeps_trace():
     agent, bridge, _model, events = make([tool_turn(use), ModelError("Brak internetu.", "conn")])
     await agent.ask(1, "Zrób coś")
     assert isinstance(events[-1], TurnFailed)
-    assert "Kliknąłem: a" in agent.messages[0]["content"][0]["text"]
-    assert agent.messages[-1]["role"] == "assistant"
+    assert "Kliknąłem: a" in agent._before_next[0] and agent.history == []
     assert bridge.resume_calls == 1
 
 
@@ -201,7 +200,7 @@ async def test_pause_turn_continues():
 
 
 async def test_step_limit():
-    uses = [tool_turn(ToolUse(f"t{i}", "tongs_player", {})) for i in range(3)]
+    uses = [tool_turn(ToolUse(f"t{i}", "tongs_player", {})) for i in range(5)]
     agent, _b, _m, events = make(uses)
     agent.max_steps = 3
     await agent.ask(1, "x")
@@ -220,9 +219,7 @@ async def test_stop_mid_tool_releases_input_and_keeps_history_valid():
         await task
     assert bridge.stopped and bridge.resume_calls == 1
     assert isinstance(events[-1], TurnStopped)
-    assert pending_tool_uses(agent.messages) == []
-    roles = [m["role"] for m in agent.messages]
-    assert roles[-1] == "assistant" and not agent.busy
+    assert [m["role"] for m in agent.history] == ["user", "assistant"] and not agent.busy
 
 
 async def test_game_and_files_are_read_at_the_same_time_but_windows_in_order():
@@ -252,7 +249,7 @@ async def test_model_knows_the_game_is_not_there():
     agent, bridge, model, _events = make([text_turn("ok")])
     bridge.status = lambda: _value(GameStatus("no_game", "Uruchom EU4 przez Anvil."))
     await agent.ask(1, "Jakie idee dla Polski?")
-    asked = model.seen[0][-1]["content"][0]["text"]
+    asked = "\n".join(block["text"] for block in model.seen[0][-1]["content"])
     assert "niedostępna" in asked and "Uruchom EU4 przez Anvil." in asked and "Jakie idee dla Polski?" in asked
 
 

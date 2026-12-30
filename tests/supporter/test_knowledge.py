@@ -278,14 +278,13 @@ def test_prompt_asks_for_knowledge_before_choices():
 COMPACTION = {"type": "compaction", "content": "Streszczenie: gracz gra Polską.", "signature": "sig"}
 
 
-async def test_compaction_block_is_kept_in_history_and_sent_back(kb):
-    compacted = ModelTurn(content=[COMPACTION, {"type": "text", "text": "Dalej."}], stop_reason="end_turn",
-                          tool_uses=[], text="Dalej.")
-    agent, _b, model, _events, _tools = make_agent([compacted, text_turn("Druga.")], kb)
+async def test_the_blocks_of_one_answer_go_back_exactly_as_they_came(kb):
+    """API odrzuca myśli modelu, gdy zmieniło się cokolwiek przed nimi."""
+    first = ModelTurn(content=[COMPACTION, {"type": "tool_use", "id": "t", "name": "tongs_player", "input": {}}],
+                      stop_reason="tool_use", tool_uses=[ToolUse("t", "tongs_player", {})], text="")
+    agent, _b, model, _events, _tools = make_agent([first, text_turn("Druga.")], kb)
     await agent.ask(1, "Pierwsze")
-    await agent.ask(2, "Drugie")
-    assert agent.messages[1]["content"][0] is COMPACTION
-    assert model.seen[1][1]["content"][0] is COMPACTION
+    assert model.seen[1][1]["content"] is first.content
 
 
 def test_compaction_block_survives_turn_conversion():
@@ -412,8 +411,8 @@ def test_prompt_sets_things_only_on_command_and_with_consent():
 
 def test_prompt_treats_the_list_as_the_players_words_and_names_no_topic():
     flat = " ".join(SYSTEM_PROMPT.split())
-    section = flat[flat.index("Ustalenia z graczem:"):flat.index("Jak odpowiadasz:")]
-    assert "Zwykle niczego nie zapisujesz" in section and "Gdy nie dotyczy, nie wspominaj o nim" in section
+    section = flat[flat.index("Ustalenia z graczem:"):flat.index("Twoje rady:")]
+    assert "Większość pytań niczego takiego nie mówi" in section and "Gdy nie dotyczy, nie wspominaj o nim" in section
     assert not any(ch.isdigit() for ch in section)
 
 

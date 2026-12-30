@@ -1,22 +1,25 @@
-"""Długa rozmowa ma być tania i dalej pamiętać: streszczenie po odpowiedzi, krótki start po przerwie, ustalenia."""
+"""Każde pytanie dostaje kontekst złożony od nowa: rozmowa bez odczytów, listy z kampanii, świeży stan gry."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from dataclasses import replace
 
 from eu4_supporter.agent import loop as loop_mod
 from eu4_supporter.agent.claude import COMMUNITY_TOOLS
-from eu4_supporter.agent.loop import COMPACT_AT, ON_DEMAND, PAUSE_MIN_TOKENS, Agent, api_tool
+from eu4_supporter.agent.loop import CACHED, COMPACT_AT, KEPT, LAST_STEP, NO_MORE_STEPS, ON_DEMAND, STOPPED, Agent, api_tool
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT
-from eu4_supporter.contracts import AnswerDelta, ConversationReset, GameStatus, ModelError, MemoryNote, Progress, ToolSpec, ToolUse, TurnFinished
+from eu4_supporter.config import MAX_AGENT_STEPS
+from eu4_supporter.contracts import (
+    AnswerDelta, ConversationReset, GameStatus, MemoryNote, ModelError, ModelTurn, Progress, ToolSpec, ToolUse, TurnFinished,
+)
 from eu4_supporter.game.bridge import ADVISOR_TOOLS, CONSENT_TOOLS
 from eu4_supporter.knowledge import KNOWLEDGE_NAMES
 from tests.supporter.test_agent_loop import NOW, FakeBridge, FakeModel, text_turn, tool_turn
 from tests.supporter.test_memory import World, status, world  # noqa: F401 - world to fixture
 
-LASTING = PAUSE_MIN_TOKENS + 2_000   # za mało na streszczenie, za dużo, żeby płacić za to po przerwie od nowa
 SUMMARY = [{"type": "compaction", "content": "Streszczenie", "signature": "s"}]
 
 
@@ -47,16 +50,19 @@ def big(text: str, tokens: int = COMPACT_AT + 5_000):
 
 def make(turns, summaries=(), memory=None):
     events: list = []
-    clock = {"now": 1000.0}
     model = Model(turns, summaries)
     notes: list[str] = []
-    agent = Agent(Bridge(), model, events.append, clock=lambda: NOW, wall=lambda: clock["now"], memory=memory,
-                  on_note=lambda turn, line: notes.append(line))
-    return agent, model, events, clock, notes
+    agent = Agent(Bridge(), model, events.append, clock=lambda: NOW, memory=memory, on_note=lambda turn, line: notes.append(line))
+    return agent, model, events, notes
 
 
 def texts(message) -> list[str]:
     return [block["text"] for block in message["content"]]
+
+
+def said(model, step: int = -1) -> str:
+    """Wszystko, co poszło do modelu w tym kroku."""
+    return json.dumps(model.seen[step], ensure_ascii=False)
 
 
 async def settled(agent) -> None:
@@ -64,36 +70,112 @@ async def settled(agent) -> None:
         await asyncio.wait({agent._tidy})
 
 
-async def test_a_long_talk_is_summarised_after_the_answer_not_before_it():
-    agent, model, events, _, _ = make([big("Pierwsza."), text_turn("Druga.")], [SUMMARY])
+# --------------------------------------------------------------------------- z czego składa się zapytanie
+
+async def test_earlier_reads_and_thoughts_are_gone_but_the_talk_stays():
+    thought = {"type": "thinking", "thinking": "", "signature": "x"}
+    call = ToolUse("t1", "tongs_player", {})
+    reading = ModelTurn(content=[thought, {"type": "tool_use", "id": "t1", "name": call.name, "input": {}}], stop_reason="tool_use",
+                        tool_uses=[call], text="")
+    agent, model, _, _ = make([reading, text_turn("<glos>Bierz.</glos>\n\nWeź sojusz."), text_turn("Dwa.")])
+    await agent.ask(1, "Kogo?")
+    assert "signature" in said(model, 1) and "tool_result" in said(model, 1)       # w trakcie odpowiedzi nic nie znika
+    assert model.seen[1][:1] == model.seen[0]                                       # tylko dopisywane
+    await agent.ask(2, "Czemu?")
+    sent = model.seen[2]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+    assert "signature" not in said(model) and "tool_result" not in said(model)
+    assert texts(sent[0]) == ["[Data w grze: 1450.5.1]\nKogo?"] and texts(sent[1]) == ["<glos>Bierz.</glos>\n\nWeź sojusz."]
+    assert said(model).count("Stan gry, odczyt nr") == 1 and "odczyt nr 2" in said(model)   # jedna wartość na pole
+
+
+async def test_the_past_is_the_same_every_time_so_the_cache_works():
+    agent, model, _, _ = make([text_turn(f"Odpowiedź {n}.") for n in range(4)])
+    for n in range(4):
+        await agent.ask(n + 1, f"Pytanie {n}")
+
+    def plain(messages):
+        return [{**m, "content": [{k: v for k, v in b.items() if k != "cache_control"} for b in m["content"]]} for m in messages]
+
+    for earlier, later in zip(model.seen, model.seen[1:]):
+        past = plain(earlier[:-1])
+        assert plain(later)[:len(past)] == past
+        marked = [b for m in later for b in m["content"] if "cache_control" in b]
+        assert marked == [later[-2]["content"][-1]] and marked[0]["cache_control"] == CACHED
+    assert "cache_control" not in json.dumps(agent.history)
+
+
+async def test_twenty_questions_need_no_summary():
+    agent, model, _, _ = make([big("Odpowiedź.", 60_000) for _ in range(22)])
+    for n in range(22):
+        await agent.ask(n + 1, "Pytanie")
+    assert agent._tidy is None and model.summarised == [] and len(agent.history) == 44
+
+
+async def test_the_size_that_counts_is_the_one_without_this_answers_reads():
+    first = replace(tool_turn(ToolUse("t", "tongs_player", {})), context_tokens=30_000)
+    agent, model, _, _ = make([first, big("Dużo odczytów.")], [SUMMARY])
     await agent.ask(1, "Pytanie")
+    assert agent._context == 30_000 and agent._tidy is None
+
+
+# --------------------------------------------------------------------------- limit kroków
+
+async def test_after_the_last_step_the_model_answers_with_what_it_has():
+    steps = [tool_turn(ToolUse(f"t{n}", "tongs_player", {})) for n in range(MAX_AGENT_STEPS)]
+    agent, model, events, _ = make([*steps, text_turn("Weź to, ale nie sprawdziłem floty.")])
+    await agent.ask(1, "Co wybrać?")
+    assert events[-1].answer_markdown == "Weź to, ale nie sprawdziłem floty."
+    assert LAST_STEP not in said(model, MAX_AGENT_STEPS - 1) and model.seen[-1][-1]["content"][-1]["text"] == LAST_STEP
+    assert model.seen[-1][-1]["content"][0]["type"] == "tool_result"   # wyniki narzędzi muszą stać pierwsze
+
+
+async def test_a_model_that_keeps_reading_is_refused_once_and_then_stopped():
+    steps = [tool_turn(ToolUse(f"t{n}", "tongs_player", {})) for n in range(MAX_AGENT_STEPS + 2)]
+    agent, model, events, _ = make(steps)
+    await agent.ask(1, "Co wybrać?")
+    assert len(agent.bridge.calls) == MAX_AGENT_STEPS and NO_MORE_STEPS in said(model, MAX_AGENT_STEPS + 1)
+    assert "zbyt wielu kroków" in events[-1].answer_markdown and len(agent.history) == 2
+
+
+async def test_a_search_in_the_web_is_not_a_step():
+    paused = ModelTurn(content=[{"type": "text", "text": "x"}], stop_reason="pause_turn", tool_uses=[], text="")
+    steps = [turn for n in range(MAX_AGENT_STEPS) for turn in (paused, tool_turn(ToolUse(f"t{n}", "tongs_player", {})))]
+    agent, _, events, _ = make([*steps, text_turn("Gotowe.")])
+    await agent.ask(1, "x")
+    assert events[-1].answer_markdown == "Gotowe."
+
+
+# --------------------------------------------------------------------------- streszczenie jako zabezpieczenie
+
+async def test_a_huge_talk_is_summarised_after_the_answer_and_keeps_the_last_questions():
+    agent, model, events, _ = make([text_turn("Raz."), text_turn("Dwa."), text_turn("Trzy."), big("Cztery."), text_turn("Pięć.")], [SUMMARY])
+    for n in range(4):
+        await agent.ask(n + 1, f"Pytanie {n}")
     assert isinstance(events[-1], TurnFinished) and model.summarised == []   # gracz ma już odpowiedź
     await settled(agent)
-    assert len(model.summarised[0]) == 2 and agent.messages == [{"role": "assistant", "content": SUMMARY}]
-    await agent.ask(2, "to drugie")
-    assert model.seen[1][0]["content"] is SUMMARY and len(model.seen[1]) == 2
-    last, question = texts(model.seen[1][1])   # bez tego „to drugie” trafiałoby w próżnię
-    assert last.startswith(loop_mod.LAST_EXCHANGE) and "Gracz (1450.5.1): Pytanie\nTy: Pierwsza." in last
-    assert question.endswith("to drugie") and agent._before_next == [] and agent._settled == []
+    assert len(model.summarised[0]) == 8 and agent.history[0] == {"role": "assistant", "content": SUMMARY}
+    await agent.ask(5, "to drugie")
+    sent = model.seen[4]
+    assert sent[0]["content"] is SUMMARY and len(sent) == 1 + 2 * KEPT + 1
+    assert "Pytanie 1" in texts(sent[1])[0] and texts(sent[-2]) == ["Cztery."]   # „to drugie” ma do czego się odnieść
 
 
-async def test_a_short_talk_is_left_alone():
-    agent, model, _, _, _ = make([big("Krótka.", COMPACT_AT - 1_000)])
-    await agent.ask(1, "Pytanie")
-    assert agent._tidy is None and model.summarised == []
+async def test_a_summary_alone_goes_back_unchanged():
+    assert loop_mod.past([{"role": "assistant", "content": SUMMARY}]) == [{"role": "assistant", "content": SUMMARY}]
 
 
 async def test_a_new_question_does_not_wait_for_the_summary():
-    agent, model, _, _, _ = make([big("Pierwsza."), text_turn("Druga.")], [SUMMARY])
+    agent, model, _, _ = make([big("Pierwsza."), text_turn("Druga.")], [SUMMARY])
     model.wait = asyncio.Event()
     await agent.ask(1, "Pytanie")
     await asyncio.sleep(0)
     await agent.ask(2, "Szybko dalej")
-    assert len(model.seen[1]) == 3 and texts(agent.messages[-1]) == ["Druga."]   # cała rozmowa, nic nie zginęło
+    assert len(model.seen[1]) == 3 and texts(agent.history[-1]) == ["Druga."]   # cała rozmowa, nic nie zginęło
 
 
 async def test_a_very_long_talk_waits_once_so_it_cannot_grow_forever():
-    agent, model, events, _, _ = make([big("Pierwsza.", 2 * COMPACT_AT + 10_000), text_turn("Druga.")], [SUMMARY])
+    agent, model, events, _ = make([big("Pierwsza.", 2 * COMPACT_AT + 10_000), text_turn("Druga.")], [SUMMARY])
     model.wait = asyncio.Event()
     await agent.ask(1, "Pytanie")
     turn = asyncio.create_task(agent.ask(2, "Szybko dalej"))
@@ -104,85 +186,40 @@ async def test_a_very_long_talk_waits_once_so_it_cannot_grow_forever():
     assert model.seen[1][0]["content"] is SUMMARY
 
 
-async def test_a_failed_summary_keeps_everything_and_the_second_one_starts_short():
-    agent, model, _, _, _ = make([big("Pierwsza."), big("Druga."), text_turn("Trzecia.")])
-    await agent.ask(1, "Raz")
-    await settled(agent)
-    assert len(agent.messages) == 2
-    await agent.ask(2, "Dwa")
-    await settled(agent)
-    assert agent.messages == []
-    await agent.ask(3, "Trzy")
-    recap = texts(model.seen[2][0])[0]
-    assert "Gracz (1450.5.1): Raz" in recap and "Ty: Druga." in recap and "to były rady" in recap
+async def test_failed_summaries_only_cut_the_oldest_questions():
+    agent, _, _, _ = make([big("Odpowiedź.") for _ in range(50)])
+    for n in range(50):
+        await agent.ask(n + 1, f"Pytanie {n}")
+        await settled(agent)
+    assert len(agent.history) <= 2 * (loop_mod.KEPT_WITHOUT_SUMMARY + 2) and "Pytanie 49" in texts(agent.history[-2])[0]
+    assert agent.history[0]["role"] == "user"
 
 
-async def test_after_a_long_break_the_talk_starts_short_but_remembers():
-    agent, model, _, clock, _ = make([big("<glos>Bierz.</glos>\n\nWeź " + "a" * 2000, LASTING), text_turn("Dalej."),
-                                      text_turn("Koniec.")])
-    await agent.ask(1, "Raz")
-    clock["now"] += 58 * 60
-    agent._context = LASTING
-    await agent.ask(2, "Przed godziną")
-    assert len(model.seen[1]) == 3
-    clock["now"] += 60 * 60
-    agent._context = LASTING
-    await agent.ask(3, "Po przerwie")
-    sent = model.seen[2]
-    assert len(sent) == 1
-    recap, question = texts(sent[0])
-    assert "Raz" in recap and "Przed godziną" in recap and "<glos>" not in recap and "a" * 1501 not in recap
-    assert question.endswith("Po przerwie")
-
-
-async def test_an_earlier_summary_survives_the_break():
-    agent, model, _, clock, _ = make([big("Raz."), big("Dwa.", LASTING), text_turn("Trzy.")], [SUMMARY])
+async def test_consent_does_not_stop_the_summary():
+    agent, model, _, _ = make([big("Raz.")], [SUMMARY])
+    model.wait = asyncio.Event()
     await agent.ask(1, "1")
+    await agent.carry_out(2, 1)
+    assert agent._tidy is not None and not agent._tidy.done()
+    model.wait.set()
     await settled(agent)
-    await agent.ask(2, "2")
-    clock["now"] += 2 * 60 * 60
-    await agent.ask(3, "3")
-    assert model.seen[2][0]["content"] is SUMMARY and len(model.seen[2]) == 2
+    assert agent.history[0]["content"] is SUMMARY
 
 
-async def test_a_cheap_talk_goes_on_after_the_break():
-    agent, model, _, clock, _ = make([big("Raz.", PAUSE_MIN_TOKENS - 2_000), text_turn("Dwa.")])
-    await agent.ask(1, "1")
-    clock["now"] += 5 * 60 * 60
-    await agent.ask(2, "2")
-    assert len(model.seen[1]) == 3
+# --------------------------------------------------------------------------- co zostaje po przerwanej odpowiedzi
 
-
-async def test_what_was_set_in_the_game_survives_the_break():
-    """Bez tego model po przerwie czyta własne „ustawię” i nie wie, że to już zrobione albo odrzucone."""
-    agent, model, _, clock, _ = make([big("Ustawię edykt.", LASTING), big("Dalej wojsko.", LASTING), text_turn("Tak."), text_turn("Trzy.")])
+async def test_what_was_set_in_the_game_stays_in_the_talk():
+    """Bez tego model czyta własne „ustawię” i nie wie, że to już zrobione albo odrzucone."""
+    agent, model, _, _ = make([text_turn("Ustawię edykt."), text_turn("Dalej wojsko."), text_turn("Tak.")])
     await agent.ask(1, "Ustaw edykt")
     agent._before_next.append("[Supporter wykonał za zgodą gracza: edykt w Mazowszu.]")
     await agent.ask(2, "Co dalej?")
-    clock["now"] += 2 * 60 * 60
     await agent.ask(3, "Co z Mazowszem?")
-    recap = texts(model.seen[2][0])[0]
-    assert "Ty: Ustawię edykt." in recap and "[Supporter wykonał za zgodą gracza: edykt w Mazowszu.]" in recap
-    clock["now"] += 2 * 60 * 60
-    agent._context = LASTING
-    await agent.ask(4, "A teraz?")
-    recap = texts(model.seen[3][0])[0]
-    assert recap.count("edykt w Mazowszu") == 1 and recap.count(loop_mod.RESUMED) == 1   # wznowienia się nie zagnieżdżają
-
-
-async def test_after_a_summary_old_settled_changes_are_left_to_the_summary():
-    agent, model, _, _, _ = make([text_turn("Raz."), big("Dwa."), text_turn("Trzy.")], [SUMMARY])
-    await agent.ask(1, "1")
-    agent._before_next.append("[Gracz nie zgodził się na: edykt.]")
-    await agent.ask(2, "2")
-    assert agent._settled == ["[Gracz nie zgodził się na: edykt.]"]
-    await settled(agent)
-    assert agent._settled == [] and len(agent._before_next) == 1
-    assert [question for _, question, _ in agent._recent] == ["2"]   # „Ustawię…” bez wyniku byłoby po przerwie zagadką
+    assert said(model).count("edykt w Mazowszu") == 1 and agent._before_next == []
 
 
 async def test_a_new_conversation_started_in_the_middle_gets_nothing_from_the_old_one():
-    agent, model, _, _, _ = make([text_turn("Ustawię edykt."), text_turn("Dalej.")])
+    agent, model, _, _ = make([text_turn("Ustawię edykt.")])
     await agent.ask(1, "Ustaw edykt")
     agent._before_next.append("[Supporter wykonał za zgodą gracza: edykt w Mazowszu.]")
     waiting = asyncio.Event()
@@ -197,39 +234,33 @@ async def test_a_new_conversation_started_in_the_middle_gets_nothing_from_the_ol
     turn.cancel()
     agent.reset()   # tak robi runtime: czyści rozmowę, zanim przerwana odpowiedź zdąży posprzątać
     await asyncio.gather(turn, return_exceptions=True)
-    assert agent._settled == agent._before_next == agent._recent == []
+    assert agent.history == agent._before_next == agent.messages == []
 
 
-async def test_failed_answers_neither_repeat_the_last_exchange_nor_shorten_the_talk():
-    heavy = replace(tool_turn(ToolUse("t", "tongs_state", {})), context_tokens=LASTING)
-    broken = ModelError("Brak internetu.")
-    agent, model, _, clock, _ = make([big("Raz."), heavy, broken, heavy, broken, text_turn("Dwa.")], [SUMMARY])
+async def test_a_failed_answer_leaves_no_trace_and_the_notes_wait_for_the_next_question():
+    agent, model, _, _ = make([text_turn("Raz."), ModelError("Brak internetu."), text_turn("Dwa.")])
     await agent.ask(1, "1")
-    await settled(agent)
-    for turn in (2, 3):
-        await agent.ask(turn, "Nieudane")
-        assert agent._context == 0   # nieudana tura zniknęła z rozmowy, więc jej rozmiar też
-        clock["now"] += 2 * 60 * 60
-    await agent.ask(4, "Teraz")
-    sent = "\n".join(texts(model.seen[-1][-1]))
-    assert sent.count("Gracz (1450.5.1): 1") == 1 and sent.count(loop_mod.LAST_EXCHANGE) == 1
+    agent._before_next.append("[Gracz nie zgodził się na: edykt.]")
+    await agent.ask(2, "Nieudane")
+    assert len(agent.history) == 2
+    await agent.ask(3, "Teraz")
+    assert "Nieudane" not in said(model) and "Gracz nie zgodził się na: edykt" in texts(model.seen[-1][-1])[-1]
 
 
-async def test_two_failed_summaries_do_not_hide_that_the_campaign_changed(world: World):
-    await world.see(status(date="1450.5.1"))
-    agent, _, events, _, _ = make([big("Raz."), big("Dwa.")], memory=world.memory)
-    for turn in (1, 2):
-        await agent.ask(turn, str(turn))
-        await settled(agent)
-    assert agent.messages == [] and len(agent._recent) == 2
-    world.memory.switches += 1
-    await agent.follow_campaign(status(date="1450.5.1"))
-    assert any(isinstance(event, ConversationReset) for event in events)
+async def test_a_stopped_answer_stays_as_a_question_without_an_answer():
+    agent, model, _, _ = make([])
+    started = asyncio.Event()
 
+    async def slow(**_):
+        started.set()
+        await asyncio.Event().wait()
 
-def test_the_limits_fit_together():
-    """Rozmowa po streszczeniu i krótka rozmowa po przerwie muszą się mieścić pod progami, inaczej sprzątałaby się w kółko."""
-    assert 20_000 < PAUSE_MIN_TOKENS < COMPACT_AT
+    model.stream_turn = slow
+    turn = asyncio.create_task(agent.ask(1, "Co dalej?"))
+    await started.wait()
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    assert [texts(m) for m in agent.history] == [["[Data w grze: 1450.5.1]\nCo dalej?"], [STOPPED]]
 
 
 def test_rare_tools_are_loaded_only_when_the_model_looks_for_them():
@@ -247,153 +278,115 @@ MARKED = "<glos>Dobrze.</glos>\n\nWeź drugą.\n\n<ustalenie cytat=\"nie chcę k
 
 
 async def test_a_decision_is_saved_with_the_answer_and_never_shown_as_a_mark(world: World):
-    agent, model, events, _, notes = make([text_turn(MARKED), text_turn("Dwa."), text_turn("Trzy.")], memory=world.memory)
+    agent, model, events, notes = make([text_turn(MARKED), text_turn("Dwa."), text_turn("Trzy."), text_turn("Cztery.")], memory=world.memory)
     await agent.ask(1, "Co wybrać? Pamiętaj, nie chcę kolonii.")
     assert events[-1].answer_markdown == "Weź drugą."
     assert all("ustalenie" not in e.text for e in events if isinstance(e, AnswerDelta))
     assert world.notes == [MemoryNote(1, "Zapamiętałem: „Gracz nie chce kolonii.”")]
     assert any(note.startswith("PAMIĘĆ: zapisane") for note in notes)
-    await agent.ask(2, "A teraz?")
-    assert "nr 1 | 1450.5.1 | Gracz nie chce kolonii." in texts(model.seen[1][-1])[0]
-    assert "USTALENIA DLA MODELU: nr 1" in notes
-    await agent.ask(3, "I dalej?")
-    assert len(texts(model.seen[2][-1])) == 1                      # ta sama lista nie idzie drugi raz
+    for turn in (2, 3):   # lista idzie za każdym razem, nie tylko po zmianie
+        await agent.ask(turn, "A teraz?")
+        assert "nr 1 | 1450.5.1 | Gracz nie chce kolonii." in texts(model.seen[-1][-1])[0]
     world.memory.undo(1)
-    agent.model.turns.append(text_turn("Cztery."))
     await agent.ask(4, "No i?")
-    assert texts(model.seen[3][-1])[0] == loop_mod.LIST_EMPTIED
+    assert not any("Ustalenia z graczem" in text for text in texts(model.seen[-1][-1]))
 
 
-async def test_a_quick_undo_is_told_to_the_model(world: World):
-    """Znacznik zostaje w rozmowie, więc bez tego model dalej trzymałby się cofniętej decyzji."""
-    agent, model, _, _, _ = make([text_turn(MARKED), text_turn("Dwa.")], memory=world.memory)
-    await agent.ask(1, "Pamiętaj, nie chcę kolonii.")
-    world.memory.undo(1)
-    await agent.ask(2, "A teraz?")
-    assert texts(model.seen[1][-1])[0] == loop_mod.LIST_EMPTIED
+async def test_the_goal_hidden_in_a_question_can_be_saved(world: World):
+    mark = "Tak, sprzedaj.\n\n<ustalenie cytat=\"żeby mieć na armię lądową\">Gracz woli armię lądową niż flotę.</ustalenie>"
+    agent, _, _, _ = make([text_turn(mark)], memory=world.memory)
+    await agent.ask(1, "a nie lepiej sprzedać okręty żeby mieć na armię lądową?")
+    assert world.texts == ["Gracz woli armię lądową niż flotę."]
 
 
-async def test_a_decision_removed_after_the_summary_is_told_to_the_model(world: World):
-    await world.see(status(date="1450.5.1"))
-    world.tell()
-    agent, model, _, _, _ = make([big("Raz."), text_turn("Dwa.")], [SUMMARY], memory=world.memory)
-    await agent.ask(5, "1")
-    await settled(agent)
-    world.memory.forget("1")
-    await agent.ask(6, "2")
-    assert texts(model.seen[1][-1])[0] == loop_mod.LIST_EMPTIED
-
-
-async def test_with_the_game_off_the_list_comes_back_when_the_model_lost_it(world: World):
-    await world.see(status(date="1450.5.1"))
-    world.tell()
-    agent, model, _, clock, _ = make([big("Raz.", LASTING), big("Dwa.", LASTING), text_turn("Trzy.")], memory=world.memory)
-    await agent.ask(5, "1")
-    off = GameStatus("no_game", "Gra jest wyłączona.")
-    agent.bridge.now = off
-    await agent.ask(6, "2")
-    assert len(texts(model.seen[1][-1])) == 1                      # model dalej ma ją w rozmowie
-    clock["now"] += 2 * 60 * 60
-    await agent.ask(7, "Jaki plan na jutro?")
-    assert any("Ustalenia z graczem" in text for text in texts(model.seen[2][0]))
-
-
-async def test_with_the_game_off_an_unsaved_decision_is_not_called_off(world: World):
-    """Bez gry nie ma kampanii, więc nie ma gdzie zapisać. „Lista jest pusta” brzmiałoby jak odwołanie słów gracza."""
-    agent, model, _, _, _ = make([text_turn(MARKED), text_turn("Dwa.")], memory=world.memory)
-    agent.bridge.now = GameStatus("no_game", "Gra jest wyłączona.")
-    await agent.ask(1, "Pamiętaj, nie chcę kolonii.")
-    await agent.ask(2, "Jaki plan na jutro?")
-    assert len(texts(model.seen[1][-1])) == 1
-
-
-async def test_no_decisions_mean_no_extra_text(world: World):
-    agent, model, _, _, _ = make([text_turn("Raz.")], memory=world.memory)
+async def test_no_lists_mean_no_extra_text(world: World):
+    agent, model, _, _ = make([text_turn("Raz.")], memory=world.memory)
     await agent.ask(1, "Co wybrać?")
-    assert len(texts(model.seen[0][0])) == 1
+    assert len(texts(model.seen[0][0])) == 2   # stan gry i pytanie
 
 
-async def test_a_failed_answer_saves_nothing_and_the_list_is_sent_again(world: World):
+async def test_after_closing_the_game_the_lists_stay_and_in_the_menu_they_go(world: World):
     await world.see(status(date="1450.5.1"))
     world.tell()
-    agent, model, _, _, _ = make([ModelError("Brak internetu."), text_turn("Raz.")], memory=world.memory)
-    await agent.ask(5, "Pytanie")
-    await agent.ask(6, "Pytanie")
-    assert "Gracz nie chce kolonii" in texts(model.seen[1][-1])[0]
-
-
-async def test_closing_the_game_does_not_tell_the_model_that_the_decisions_are_gone(world: World):
-    await world.see(status(date="1450.5.1"))
-    world.tell()
-    agent, model, _, _, _ = make([text_turn("Raz."), text_turn("Dwa."), text_turn("Trzy.")], memory=world.memory)
-    await agent.ask(5, "1")
+    agent, model, _, _ = make([text_turn("Raz."), text_turn("Dwa.")], memory=world.memory)
     agent.bridge.now = GameStatus("no_game", "Włącz EU4.")
-    await agent.ask(6, "2")
-    agent.bridge.now = status(date="1450.5.1")
-    await agent.ask(7, "3")
-    assert len(texts(model.seen[1][-1])) == len(texts(model.seen[2][-1])) == 1
-
-
-async def test_the_list_comes_back_after_a_summary(world: World):
-    await world.see(status(date="1450.5.1"))
-    world.tell()
-    agent, model, _, _, _ = make([big("Raz."), text_turn("Dwa.")], [SUMMARY], memory=world.memory)
-    await agent.ask(5, "1")
-    await settled(agent)
-    await agent.ask(6, "2")
-    assert "Gracz nie chce kolonii" in texts(model.seen[1][-1])[0]
+    await agent.ask(5, "Jaki plan na jutro?")
+    assert "Gracz nie chce kolonii" in said(model) and "niedostępna" in said(model)
+    agent.bridge.now = GameStatus("menu", "Wczytaj grę.")
+    await agent.ask(6, "A teraz?")
+    assert "Gracz nie chce kolonii" not in said(model)
 
 
 async def test_a_question_right_after_loading_another_campaign_carries_nothing_over(world: World):
-    agent, model, events, _, _ = make([text_turn(MARKED), text_turn("Nowa.")], memory=world.memory)
+    agent, model, events, _ = make([text_turn(MARKED + ADVISED), text_turn("Nowa.")], memory=world.memory)
     world.save(date="1450.5.1")
     await world.see(status(date="1450.5.1"), times=2)
     await agent.ask(1, "Wiesz, nie chcę kolonii.")
     agent.bridge.now = status(date="1444.11.11", tag="FRA", session=2)
     await agent.ask(2, "Kim gram?")
     assert ConversationReset(loop_mod.OTHER_CAMPAIGN) in events
-    assert len(model.seen[1]) == 1 and len(texts(model.seen[1][0])) == 1
+    assert len(model.seen[1]) == 1 and len(texts(model.seen[1][0])) == 2
     assert events[-1].answer_markdown == "Nowa."
 
 
 async def test_the_watcher_starts_a_new_talk_only_when_nobody_waits(world: World):
-    agent, _, events, _, _ = make([text_turn("Raz.")], memory=world.memory)
+    agent, _, events, _ = make([text_turn("Raz.")], memory=world.memory)
     await agent.ask(1, "Raz?")
     agent.busy = True
     await agent.follow_campaign(status(date="1444.11.11", tag="FRA", session=2))
-    assert agent.messages
+    assert agent.history
     agent.busy = False
     await agent.follow_campaign(status(date="1444.11.11", tag="FRA", session=2))
-    assert agent.messages == [] and events[-1] == ConversationReset(loop_mod.OTHER_CAMPAIGN)
+    assert agent.history == [] and events[-1] == ConversationReset(loop_mod.OTHER_CAMPAIGN)
 
 
-async def test_stop_during_a_web_search_does_not_spoil_the_next_question():
-    waiting = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}
-    agent, _, _, _, _ = make([])
-    agent.messages = [{"role": "user", "content": [{"type": "text", "text": "x"}]}, {"role": "assistant", "content": [waiting]}]
-    await agent._after_stop(0)
-    assert [m["role"] for m in agent.messages] == ["user", "assistant"] and waiting not in agent.messages[-1]["content"]
+# --------------------------------------------------------------------------- rady Supportera
+
+ADVISED = "\n<rada podstawa=\"siła robocza 9,267, złoto 899\">Weź kompanię najemną zamiast werbować piechotę.</rada>"
 
 
-async def test_stop_after_a_search_asked_together_with_another_tool():
-    waiting = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}
-    use = {"type": "tool_use", "id": "t1", "name": "x", "input": {}}
-    agent, _, _, _, _ = make([])
-    question = {"role": "user", "content": [{"type": "text", "text": "x"}]}
-    agent.messages = [question, {"role": "assistant", "content": [waiting, use]},
-                      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": []}]}]
-    await agent._after_stop(0)
-    assert agent.messages[0] is question and len(agent.messages) == 2 and agent.messages[1]["role"] == "assistant"
+async def test_advice_comes_back_with_every_question_and_the_player_never_sees_it(world: World):
+    agent, model, events, notes = make([text_turn("Weź najemników." + ADVISED), text_turn("Dwa."),
+                                        text_turn("Trzy.\n<rada nr=\"1\" status=\"przyjęta\" cytat=\"wezmę ich\"></rada>"), text_turn("Cztery.")],
+                                       memory=world.memory)
+    await agent.ask(1, "Mam mało ludzi, co robić?")
+    assert events[-1].answer_markdown == "Weź najemników." and all("rada" not in e.text for e in events if isinstance(e, AnswerDelta))
+    assert any(note.startswith("RADA: zapisane") for note in notes)
+    await agent.ask(2, "Co dalej?")
+    line = "rada nr 1 | 1450.5.1, odczyt nr 1 | czeka | Weź kompanię najemną zamiast werbować piechotę. | podstawa: siła robocza 9,267, złoto 899"
+    assert line in texts(model.seen[1][-1])[0]
+    await agent.ask(3, "Dobra, wezmę ich.")
+    await agent.ask(4, "Komu wypowiedzieć wojnę?")
+    assert line.replace("czeka", "przyjęta") + " | gracz: „wezmę ich”" in texts(model.seen[3][-1])[0]
 
 
-async def test_consent_does_not_stop_the_summary():
-    """Same zgody jedna po drugiej: streszczenie kończy się w tle, a wynik zmiany i tak trafia do modelu."""
-    agent, model, _, _, _ = make([big("Raz.", 170_000)], [SUMMARY])
-    model.wait = asyncio.Event()
+async def test_advice_survives_a_new_talk_a_summary_and_a_restart(world: World):
+    world.save(date="1450.5.1")
+    await world.see(status(date="1450.5.1"), times=2)
+    agent, model, _, _ = make([big("Raz." + ADVISED), text_turn("Dwa."), text_turn("Trzy.")], [SUMMARY], memory=world.memory)
     await agent.ask(1, "1")
-    await agent.carry_out(2, 1)
-    assert agent._tidy is not None and not agent._tidy.done()
-    model.wait.set()
     await settled(agent)
-    assert agent.messages[0]["content"] is SUMMARY
+    await agent.ask(2, "2")
+    assert "rada nr 1" in texts(model.seen[1][-1])[0]
+    agent.reset()
+    await agent.ask(3, "3")
+    assert len(model.seen[2]) == 1 and "rada nr 1" in texts(model.seen[2][0])[0]
+    again, model, _, _ = make([text_turn("Raz.")], memory=world.start())
+    await again.ask(1, "Co dalej?")
+    assert "rada nr 1" in texts(model.seen[0][0])[0]
 
+
+async def test_advice_without_a_known_campaign_lives_as_long_as_the_talk():
+    agent, model, _, _ = make([text_turn("Raz." + ADVISED), text_turn("Dwa.")])
+    await agent.ask(1, "1")
+    await agent.ask(2, "2")
+    assert "rada nr 1" in texts(model.seen[1][-1])[0]
+    agent.reset()
+    assert agent._advices.items == []
+
+
+async def test_the_model_can_read_all_its_advice():
+    agent, model, _, _ = make([text_turn("Raz." + ADVISED), tool_turn(ToolUse("h", "campaign_history", {"field": "rady"})), text_turn("Dwa.")])
+    await agent.ask(1, "1")
+    await agent.ask(2, "Co mi radziłeś?")
+    assert "Weź kompanię najemną" in model.seen[2][-1]["content"][0]["content"][0]["text"]

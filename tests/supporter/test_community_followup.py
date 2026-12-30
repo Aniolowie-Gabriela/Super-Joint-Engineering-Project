@@ -448,7 +448,8 @@ async def test_agent_progress_memory_first_network_only_when_paying(tmp_path, kb
 
 def test_prompt_has_follow_up_paragraph() -> None:
     flat = " ".join(SYSTEM_PROMPT.split())
-    assert ("Możesz dopytać badacza w tym samym wątku (follow_up_of = id badania), maks. 3 razy, gdy odpowiedź "
+    # id badania znika razem z odczytami, więc dopytać można tylko w tej samej odpowiedzi
+    assert ("W tej samej odpowiedzi możesz dopytać badacza w jego wątku (follow_up_of = id badania), gdy odpowiedź "
             "jest ogólna, sprzeczna albo nie dotyczy sytuacji gracza.") in flat
     policy = SYSTEM_PROMPT[SYSTEM_PROMPT.index("Wiedza zamiast zgadywania"):SYSTEM_PROMPT.index("Jak odpowiadasz")]
     assert "follow_up_of" in policy

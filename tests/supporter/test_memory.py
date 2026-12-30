@@ -107,6 +107,8 @@ def test_an_unclosed_mark_is_dropped_and_never_shown():
     ("po wojnie idę na Moskwę", "po wojnie idę na Moskwę"),
     ("nie chcę kolonii", "Nie chcę kolonii, którą opcję wybrać?"),
     ("Idę w ląd", "Idę w ląd."),
+    ("żeby oszczędzać rekrutów", "a nie lepiej wziąć najemników żeby oszczędzać rekrutów?"),   # cel w środku pytania
+    ("oszczędzać rekrutów", "Czy brać najemników, żeby oszczędzać rekrutów?"),
 ])
 def test_what_the_player_said(quote, question):
     assert said(quote, question) == ""
@@ -121,6 +123,7 @@ def test_what_the_player_said(quote, question):
     ("Rozumiem, dzięki", "Rozumiem, dzięki."),
     ("Tak, zgadzam się", "Tak, zgadzam się."),
     ("Warto iść w kolonie", "Warto iść w kolonie?"),
+    ("nie lepiej wziąć najemników", "a nie lepiej wziąć najemników żeby oszczędzać rekrutów?"),
     ("Mam zaatakować Moskwę", "Mam zaatakować Moskwę?"),
     ("po co mi ta flota", "po co mi ta flota"),
     ("co teraz mam zrobić", "co teraz mam zrobić"),
@@ -172,7 +175,7 @@ async def test_a_full_list_keeps_the_oldest_entry(world):
         world.tell(f"Nie chcę wojny numer {n}.", f"Gracz nie chce wojny numer {n}.", f"Nie chcę wojny numer {n}", turn=n)
     assert "lista pełna" in world.tell(turn=99)[0]
     assert len(world.texts) == MAX_ENTRIES and world.texts[0].endswith("numer 0.")
-    assert "Lista jest pełna" in world.memory.for_model("1450.5.1")[1]
+    assert "Lista jest pełna" in world.memory.for_model("1450.5.1")
 
 
 async def test_asking_to_remember_always_gets_an_answer(world):
@@ -224,8 +227,7 @@ async def test_a_deleted_entry_can_come_back(world):
 async def test_the_model_gets_dates_quotes_and_who_wins(world):
     await world.see(status(date="1444.11.11"))
     world.tell()
-    mark, text = world.memory.for_model("1486.1.5")
-    assert mark == ((1, "Gracz nie chce kolonii.", False),)
+    text = world.memory.for_model("1486.1.5")
     assert "ważniejszy jest stan gry" in text
     assert "nr 1 | 1444.11.11, 41 lat temu | Gracz nie chce kolonii. | jego słowa: „Nie chcę kolonii”]" in text
 
@@ -234,10 +236,10 @@ async def test_a_reload_of_an_older_save_keeps_what_the_player_wants(world):
     """Przegrana bitwa i wczytanie zapisu to codzienność. Pominięcie wpisu mówiło modelowi: „lista jest pusta”."""
     await world.see(status(date="1450.8.5"))
     world.tell()
-    before = world.memory.for_model("1450.8.6")[0]
+    assert "starszy zapis" not in world.memory.for_model("1450.8.6")
     await world.see(status(date="1450.1.1"))
-    mark, text = world.memory.for_model("1450.1.1")
-    assert mark != before and "Gracz nie chce kolonii." in text and "gracz wczytał starszy zapis" in text
+    text = world.memory.for_model("1450.1.1")
+    assert "Gracz nie chce kolonii." in text and "gracz wczytał starszy zapis" in text
 
 
 async def test_the_answer_that_ends_after_the_game_was_closed_still_saves(world):
@@ -268,7 +270,7 @@ async def test_nothing_is_saved_or_sent_without_a_campaign(world):
     for state in (OFF, MENU):
         await world.see(state)
         assert world.memory.apply(1, "Nie chcę kolonii.", [Mark(None, "Nie chcę kolonii", "Gracz nie chce kolonii.")], None) == []
-        assert world.memory.for_model(None) == ((), "")
+        assert world.memory.for_model(None) == ""
     assert world.events == []
 
 

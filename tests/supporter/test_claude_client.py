@@ -9,7 +9,6 @@ import httpx2
 import pytest
 
 from eu4_supporter.agent.claude import ClaudeClient, first_line, player_message, request_tools, to_model_turn
-from eu4_supporter.agent.loop import waiting_for_search
 
 
 def test_turn_collects_tool_uses_text_and_cited_sources():
@@ -99,12 +98,6 @@ def test_a_found_tool_goes_back_to_the_model_with_its_search():
     assert rest.content == [*found, fallback, text]
 
 
-def test_a_search_for_a_tool_cut_in_the_middle_is_seen():
-    asked = {"role": "assistant", "content": [NS(type="server_tool_use", id="s1", name="tool_search_tool_regex", input={})]}
-    answer = {"role": "assistant", "content": [NS(type="tool_search_tool_result", tool_use_id="s1", content=None)]}
-    assert waiting_for_search([asked]) and not waiting_for_search([asked, answer])
-
-
 async def test_tools_and_conversation_stay_cached_between_questions():
     seen = {}
 
@@ -130,5 +123,5 @@ async def test_tools_and_conversation_stay_cached_between_questions():
 
     client = ClaudeClient(client=NS(beta=NS(messages=NS(stream=stream))))
     await client.stream_turn(system="s", messages=[], tools=[], on_progress=print, on_text=print)
-    # gracz pyta co kilkanaście minut: domyślne 5 minut wygasałoby przed każdym pytaniem
-    assert seen["cache_control"]["ttl"] == seen["system"][0]["cache_control"]["ttl"] == "1h"
+    # na godzinę tylko stałe polecenie z narzędziami; rozmowa i odczyty na 5 minut (zapis za 1,25x zamiast 2x)
+    assert seen["system"][0]["cache_control"]["ttl"] == "1h" and seen["cache_control"] == {"type": "ephemeral"}

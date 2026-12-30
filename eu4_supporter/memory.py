@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from eu4_supporter.advice import Advice, AdviceLog
 from eu4_supporter.agent.marks import Mark
 from eu4_supporter.campaign import Save, campaign_key, date_key, read_save, save_folders, saves
 from eu4_supporter.config import data_dir, replace_file
@@ -49,12 +50,20 @@ _QUESTIONS = frozenset(
     .split())
 _FILLERS = frozenset("no to a i okej ok dobra dobrze hej wiec".split())
 _CLAUSE = re.compile(r"[.,;:!?…]|\b(?:bo|ale|więc|jednak|ponieważ)\b", re.IGNORECASE)
+_PURPOSE = re.compile(r"\b(?:żeby|zeby|aby)\b", re.IGNORECASE)
+"""„Wziąć najemników, żeby oszczędzać rekrutów?” to pytanie, ale jego druga część mówi, na czym graczowi zależy."""
 _SENTENCE = re.compile(r"[^.!?…]+[.!?…]*")
 _ASKED = re.compile(r"\b(?:za)?pamietaj|\bzanotuj|\bzapisz (?:sobie|to|ze)\b")
 
 
 def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", fold(text))
+
+
+def _parts(text: str) -> list[tuple[list[str], bool]]:
+    """Części zdania jako (słowa, czy to cel)."""
+    return [(words, n > 0) for clause in _CLAUSE.split(text) for n, part in enumerate(_PURPOSE.split(clause))
+            if (words := _words(part))]
 
 
 def said(quote: str, question: str) -> str:
@@ -66,12 +75,13 @@ def said(quote: str, question: str) -> str:
         return "za krótki cytat"
     clauses, asks = [], []
     for sentence in _SENTENCE.findall(question):
-        parts = [words for part in _CLAUSE.split(sentence) if (words := _words(part))]
-        clauses += parts
-        asks += _asking(parts, sentence.rstrip()[-1:])
+        parts = _parts(sentence)
+        clauses += [words for words, _ in parts]
+        asked = iter(_asking([words for words, goal in parts if not goal], sentence.rstrip()[-1:]))
+        asks += [False if goal else next(asked) for _, goal in parts]
     spoken = [(word, n) for n, clause in enumerate(clauses) for word in clause]
     # spójniki, na których dzielimy, gracz mógł powiedzieć w środku cytatu
-    wanted = [word for part in _CLAUSE.split(quote) for word in _words(part)]
+    wanted = [word for words, _ in _parts(quote) for word in words]
     size = len(wanted)
     at = next((i for i in range(len(spoken) - size + 1) if [w for w, _ in spoken[i:i + size]] == wanted), None)
     if not size or at is None:
@@ -110,11 +120,12 @@ class Book:
     next_nr: int = 1
     entries: list[Entry] = field(default_factory=list)
     state: StateLog = field(default_factory=StateLog)
+    advice: AdviceLog = field(default_factory=AdviceLog)
 
     @property
     def worth_keeping(self) -> bool:
         """Same odczyty nie są warte pliku: każde zajrzenie do gry na próbę zostawiałoby po sobie nową kampanię."""
-        return bool(self.entries)
+        return bool(self.entries or self.advice.items)
 
 
 @dataclass(frozen=True)
@@ -272,7 +283,8 @@ class CampaignMemory:
         assert book is not None
         mine = [entry for entry in book.entries if entry.run == self._run]
         reads = [read for read in book.state.reads if read.run == self._run]
-        if target is None and len(mine) == len(book.entries):
+        advice = [item for item in book.advice.items if item.run == self._run]
+        if target is None and len(mine) == len(book.entries) and len(advice) == len(book.advice.items):
             book.key = key
             if book.worth_keeping:
                 self._write(book)
@@ -284,15 +296,17 @@ class CampaignMemory:
             target.entries.append(replace(entry, nr=target.next_nr))
             target.next_nr += 1
         book.entries = [entry for entry in book.entries if entry not in mine]
+        target.advice.take(advice)
+        book.advice.items = [item for item in book.advice.items if item not in advice]
         target.state.take(reads)
         book.state = StateLog([read for read in book.state.reads if read.run != self._run], book.state.next_nr)
         self.book = target
         self._undo.clear()
         self._removed.clear()
         if self._write(target):
-            if book.key is None and not book.entries:
+            if book.key is None and not book.worth_keeping:
                 self._path(book.id).unlink(missing_ok=True)   # tymczasowa lista weszła w całości do właściwej
-            elif mine:
+            elif mine or advice:
                 self._write(book)
         self.publish()
         return mistaken
@@ -313,7 +327,8 @@ class CampaignMemory:
                      for r in raw.get("reads", ())]
             return Book(book_id, raw.get("key"), str(raw.get("tag", "")), str(raw.get("country", "")), raw.get("last_date"),
                         max([int(raw.get("next_nr", 1)), *(e.nr + 1 for e in entries)]), entries,
-                        StateLog(reads, int(raw.get("next_read", 1))))
+                        StateLog(reads, int(raw.get("next_read", 1))),
+                        AdviceLog([Advice(**item) for item in raw.get("advice", ())], int(raw.get("next_advice", 1))))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -361,6 +376,7 @@ class CampaignMemory:
             self._dump(self._path(book.id), {
                 "id": book.id, "key": book.key, "tag": book.tag, "country": book.country, "last_date": book.last_date,
                 "next_nr": book.next_nr, "entries": [asdict(entry) for entry in book.entries],
+                "next_advice": book.advice.next_nr, "advice": [asdict(item) for item in book.advice.items],
                 "next_read": book.state.next_nr, "reads": [asdict(read) for read in book.state.reads]})
             if book is self.book:
                 self._bind_run()
@@ -371,8 +387,13 @@ class CampaignMemory:
 
     # ------------------------------------------------------------------ zmiany
 
-    def keep_state(self, book: Book) -> None:
-        """Odczyty trafiają do pliku dopiero przy odpowiedzi, a nie przy każdym z nich."""
+    @property
+    def known(self) -> Book | None:
+        """Kampania, o której jest rozmowa. Po wyłączeniu gry dalej ta ostatnia, w menu gry już żadna."""
+        return self.book if self.live or self._listed else None
+
+    def keep(self, book: Book) -> None:
+        """Rady i odczyty stanu trafiają do pliku raz na odpowiedź."""
         if book.worth_keeping:
             self._write(book)
 
@@ -492,22 +513,19 @@ class CampaignMemory:
         self._emit(MemoryChanged(True, tuple(
             MemoryEntry(str(e.nr), e.text, e.date, removed) for e, removed in sorted(rows, key=lambda r: r[0].nr)), problem))
 
-    def for_model(self, date: str | None) -> tuple[tuple[tuple[int, str, bool], ...], str]:
-        """(odcisk listy, tekst dla modelu). Wpis z przyszłości znaczy, że gracz wczytał starszy zapis: dalej tego
-        chce, ale to, na co się powoływał, mogło się w tej grze jeszcze nie zdarzyć."""
-        entries = self.book.entries if self.book is not None else []
-        mark = tuple((e.nr, e.text, bool(date) and date_key(e.date) > date_key(date)) for e in entries)
+    def for_model(self, date: str | None) -> str:
+        """Lista przy pytaniu gracza. Wpis z przyszłości znaczy, że gracz wczytał starszy zapis: dalej tego chce, ale
+        to, na co się powoływał, mogło się w tej grze jeszcze nie zdarzyć."""
+        entries = self.known.entries if self.known is not None else []
         if not entries:
-            return mark, ""
+            return ""
         lines = ["[Ustalenia z graczem z tej kampanii. Obowiązuje tylko ta, najnowsza lista. Gdy stan gry mówi co innego, "
                  "ważniejszy jest stan gry."]
-        for e, (_, _, later) in zip(entries, mark):
+        for e in entries:
+            later = bool(date) and date_key(e.date) > date_key(date)
             when = ", ".join(t for t in (e.date or "", years_ago(e.date, date),
                                          "później niż teraz w grze: gracz wczytał starszy zapis" if later else "") if t)
             lines.append(" | ".join(t for t in (f"nr {e.nr}", when, e.text, f"jego słowa: „{e.quote}”") if t))
-        if len(self.book.entries) >= MAX_ENTRIES:
+        if len(entries) >= MAX_ENTRIES:
             lines.append("Lista jest pełna: nowy wpis tylko w miejsce innego, z jego numerem.")
-        return mark, "\n".join(lines) + "]"
-
-
-LIST_EMPTIED = "[Ustalenia z graczem: lista jest teraz pusta, wcześniejsza nie obowiązuje.]"
+        return "\n".join(lines) + "]"

@@ -319,11 +319,9 @@ def cost(model: str, usage: Any) -> float:
 
 
 def talk_so_far(agent: Any, turns: Iterable[Turn]) -> None:
-    from eu4_supporter.agent.prompts import game_context_line
+    from eu4_supporter.agent.loop import asked_text, remember
     for turn in turns:
-        context = game_context_line(date=turn.date, country=turn.country, paused=True)
-        agent.messages += [{"role": "user", "content": [{"type": "text", "text": f"{context}\n\n{turn.question}"}]},
-                           {"role": "assistant", "content": [{"type": "text", "text": turn.said}]}]
+        remember(agent.history, asked_text(turn.date, turn.question), turn.said)
 
 
 def knowledge_before(recording: Recording, turn: Turn, folder: Path) -> Any:

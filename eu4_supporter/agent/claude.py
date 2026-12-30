@@ -51,8 +51,8 @@ powodem decyzji, i podaj przy niej datę z gry;
 - sprawy zakończone, które nie wpływają na dalszą grę.
 
 Jeśli rozmowa zaczyna się od wcześniejszego streszczenia albo ostatnich pytań sprzed przerwy, przenieś z nich \
-wszystko, co nadal obowiązuje, a gdy coś się zmieniło, zapisz tylko nową wersję. Listy ustaleń z graczem nie \
-przepisuj: dostaniesz ją osobno, aktualną. Słowa gracza \
+wszystko, co nadal obowiązuje, a gdy coś się zmieniło, zapisz tylko nową wersję. List ustaleń i rad nie \
+przepisuj: dostajesz je osobno, aktualne. Słowa gracza \
 oddawaj blisko tego, jak je powiedział; swoje wyjaśnienia skracaj do wniosku. Nie dopisuj niczego, czego nie \
 było w rozmowie. Po polsku, w krótkich punktach, najwyżej 600 słów. Gdy brakuje miejsca, skracaj najpierw \
 punkt 7, nigdy 2, 3 i 5.
@@ -60,9 +60,11 @@ punkt 7, nigdy 2, 3 i 5.
 """Zastępuje domyślne polecenie API. Streszczenia nigdy nie pokazujemy graczowi: może powtórzyć wszystko z rozmowy."""
 
 CACHE: dict[str, Any] = {"type": "ephemeral", "ttl": "1h"}
-"""Gracz pyta co kilka albo kilkanaście minut, a domyślna pamięć promptu żyje 5: każde pytanie płaciłoby
-od nowa za polecenie, opis narzędzi (razem ok. 18 tys. tokenów, zmierzone 2026-12-28) i całą rozmowę. Godzinna kosztuje
-2x cenę wejścia zamiast 1,25x przy zapisie, a zwraca się już przy drugim pytaniu."""
+"""Polecenie i opis narzędzi (ok. 18 tys. tokenów, zmierzone 2026-12-28) są stałe, więc trzymamy je godzinę: gracz
+czasem pyta co kilkanaście minut."""
+TALK_CACHE: dict[str, Any] = {"type": "ephemeral"}
+"""Rozmowa i odczyty: 5 minut. Zapis na godzinę kosztuje 2x cenę wejścia zamiast 1,25x, a odczyty i tak znikają
+po odpowiedzi. Dłuższe znaczniki muszą stać przed krótszymi: polecenie jest zawsze pierwsze."""
 
 COMMUNITY_TOOLS: list[dict[str, Any]] = [
     {
@@ -171,7 +173,6 @@ class ClaudeClient:
             async with self._client.beta.messages.stream(
                 model=self.main_model,
                 max_tokens=64000,
-                # osobny znacznik: „Nowa rozmowa” dalej korzysta z zapamiętanych narzędzi i poleceń
                 system=[{"type": "text", "text": system, "cache_control": CACHE}],
                 messages=messages,
                 tools=request_tools(tools),
@@ -179,7 +180,7 @@ class ClaudeClient:
                 fallbacks="default",
                 thinking={"type": "adaptive", "display": "updates"},
                 output_config={"effort": "medium"},
-                cache_control=CACHE,
+                cache_control=TALK_CACHE,
             ) as stream:
                 async for event in stream:
                     self._forward(event, on_progress, on_text)
@@ -217,7 +218,7 @@ class ClaudeClient:
                 betas=BETAS,
                 thinking={"type": "adaptive", "display": "updates"},
                 output_config={"effort": "medium"},
-                cache_control=CACHE,
+                cache_control=TALK_CACHE,
                 compaction={"type": "summarize", "instructions": COMPACTION_INSTRUCTIONS},
             ) as stream:
                 message = await stream.get_final_message()
