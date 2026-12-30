@@ -73,16 +73,17 @@ class AdviceLog:
                                          mark.status or WAITS, _cut(mark.quote), date if mark.status else None))
                 self.next_nr += 1
                 continue
-            self.items = [replace(item, text=_cut(mark.text) or item.text, basis=_cut(mark.basis) or item.basis)
+            self.items = [replace(item, status=mark.status or item.status, said=_cut(mark.quote) or item.said,
+                                  text=_cut(mark.text) or item.text, basis=_cut(mark.basis) or item.basis,
+                                  changed=date if mark.status else item.changed)
                           if item.nr == mark.nr else item for item in self.items]
-            if mark.status:
-                self.settle(mark.nr, mark.status, _cut(mark.quote), date)
         self.items = self.items[-MAX_KEPT:]
         return report
 
-    def settle(self, nr: int, status: str, said: str, date: str | None) -> None:
-        self.items = [replace(item, status=status, said=said or item.said, changed=date or item.date) if item.nr == nr else item
-                      for item in self.items]
+    def add(self, text: str, status: str, said: str, *, date: str | None, run: str | None, read: int) -> None:
+        """Wpis od programu, a nie od modelu."""
+        self.items = [*self.items, Advice(self.next_nr, _cut(text), "", date, run, read, status, said, date)][-MAX_KEPT:]
+        self.next_nr += 1
 
     def _problem(self, mark: AdviceMark, question: str, new: int) -> str:
         if mark.status and mark.status not in STATUSES:

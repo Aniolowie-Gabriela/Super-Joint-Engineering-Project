@@ -133,6 +133,7 @@ class StateLog:
         """Wcześniejsze wartości pola, od najnowszej. Bez tych, które gracz cofnął, wczytując starszy zapis: z każdej
         gry liczy się tylko to, co było przed datą, od której zaczęła się następna."""
         rows: list[Read] = []
+        skipped: list[Read] = []
         edge, newer = date, None
         for read in reversed(self.reads):
             if newer is not None and read.run != newer.run and newer.date and not (edge and date_key(edge) < date_key(newer.date)):
@@ -140,10 +141,16 @@ class StateLog:
             newer = read
             if name in read.values and not (edge and date_key(read.date) > date_key(edge)):
                 rows.append(read)
+            elif name in read.values and not (date and date_key(read.date) > date_key(date)):
+                skipped.append(read)
         if not rows:
             return f"Pole „{name}”: nie mam żadnego odczytu z tej kampanii."
         lines = [f"- {read.values[name]} ({read.date or 'data nieznana'}, odczyt nr {read.nr}, {read.at[:16].replace('T', ' ')})"
                  for read in rows[:MAX_LINES]]
+        if skipped:   # z samych dat nie wiadomo, którą z gier gracz potem ciągnął
+            first, last = (pick((read.date or "" for read in skipped), key=date_key) for pick in (min, max))
+            lines.append(f"Pominięte odczyty z {first}–{last}: gracz wczytał potem starszy zapis i nie wiadomo, z której gry "
+                         "pochodzą. Historia może mieć tu lukę.")
         return "\n".join([f"Pole „{name}” w tej kampanii, od najnowszej wartości. Podane są tylko zmiany:", *lines])
 
 

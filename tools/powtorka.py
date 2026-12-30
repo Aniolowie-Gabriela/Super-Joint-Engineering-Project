@@ -36,9 +36,11 @@ PRICES = {"claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-opus-5-6": (4.0, 20.0,
 """USD za milion tokenów: wejście, wyjście, odczyt z pamięci podręcznej. Zapis: 1,25x wejścia, na godzinę 2x."""
 FILE_TOOLS = ("game_files_search", "game_file_read")
 IGNORED_ARGS = ("keep_open", "max_lines")   # nie zmieniają tego, co odczyt mówi
-OVERVIEW, STATE = "game_country_overview", "game_state"
+OVERVIEW, STATE, HISTORY = "game_country_overview", "game_state", "campaign_history"
 BRIEF = ("Kraj:", "Wojny:", "Rywale:", "Dyplomacja:", "Przypomnienia gry")
 """Linijki raportu o kraju, które program odczytuje bez otwierania okien."""
+CROWN = re.compile(r"^Ziemie korony: (?:[^→\n]*→ )?([\d.]+%)", re.M)
+"""Ziemia korony w odczycie stanów i po zmianie w grze („30% → 35%”)."""
 LISTS = ("[Ustalenia z graczem", "[Lista ustaleń", "[Twoje wcześniejsze rady")
 """Początki bloków, w których program podaje ustalenia i rady."""
 
@@ -52,6 +54,7 @@ class Turn:
     score: int | None = None
     note: str = ""
     talk: int = 0                 # która to rozmowa w tej sesji (każde „Nowa rozmowa” zaczyna kolejną)
+    campaign: int = 0             # która kampania: jej zmianę program rozpoznaje sam
 
     @property
     def session(self) -> str:
@@ -83,21 +86,20 @@ class Recording:
     requests: list[dict[str, Any]] = field(default_factory=list)
 
     def before(self, turn: Turn) -> list[Turn]:
-        """Wcześniejsze pytania z tej samej rozmowy (inny kraj to już inna rozmowa)."""
+        """Wcześniejsze pytania z tej samej kampanii (inny kraj to już inna)."""
         found: list[Turn] = []
         for other in self.turns:
             if other.session == turn.session and other.nr < turn.nr:
-                found = [] if other.country != turn.country else [*found, other]
+                found = [] if (other.country, other.campaign) != (turn.country, turn.campaign) else [*found, other]
         return [t for t in found if t.raw["result"] == "TurnFinished"]
 
-    def lists(self, turn: Turn) -> list[dict[str, Any]] | None:
-        """Ustalenia i rady dokładnie tak, jak poszły z tym pytaniem. ``None``: paczka ich nie nagrała."""
+    def asked(self, turn: Turn) -> list[str] | None:
+        """Bloki, które program naprawdę wysłał z tym pytaniem. ``None``: paczka ich nie nagrała."""
         sent = next((r for r in self.requests if (r["session"], r["turn"]) == (turn.session, turn.raw["turn"])), None)
         last = sent["body"]["messages"][-1] if sent else None
         if not isinstance(last, dict) or not isinstance(last["content"], list):
             return None
-        return [{"type": "text", "text": block["text"]} for block in last["content"]
-                if block.get("type") == "text" and block["text"].startswith(LISTS)]
+        return [block["text"] for block in last["content"] if block.get("type") == "text"]
 
     def tag(self, turn: Turn) -> str:
         for other in sorted(self.turns, key=lambda t: abs(t.nr - turn.nr)):
@@ -134,12 +136,12 @@ def load(path: Path) -> Recording:
         read = texts.__getitem__
     rows = _entries(read("test.jsonl"))
     said = {(r["kind"], r["session"], r["turn"]): r.get("value") for r in rows if r["kind"] in ("score", "note")}
-    talks: Counter[str] = Counter()
+    begun: Counter[tuple[str, str]] = Counter()
     for row in rows:
-        talks[row.get("session", "")] += row["kind"] == "new_conversation"
-        row["talk"] = talks[row.get("session", "")]
+        begun[row.get("session", ""), row["kind"]] += 1
+        row["talk"], row["campaign"] = (begun[row.get("session", ""), kind] for kind in ("new_conversation", "other_campaign"))
     turns = [Turn(n, r, said.get(("score", r["session"], r["turn"])), said.get(("note", r["session"], r["turn"])) or "",
-                  r["talk"])
+                  r["talk"], r["campaign"])
              for n, r in enumerate((r for r in rows if r["kind"] == "turn"), 1)]
     found = Recording(turns, {n.removeprefix("wiedza/"): read(n) for n in names if re.fullmatch(r"wiedza/[^/]+\.md", n)})
     if "wiedza/cache/odpowiedzi.jsonl" in names:
@@ -182,7 +184,7 @@ def state_values(text: str) -> dict[str, str]:
                 key, _, value = part.partition(": ")
                 found[key] = value.replace("), ", "); ")
         elif name == "Ziemie korony":
-            found["ziemie korony"] = rest.partition(" ")[0]
+            found["ziemie korony"] = rest.partition(" ")[0].rstrip(";")
     return {key: value for key, value in found.items() if key in FIELDS}
 
 
@@ -244,8 +246,10 @@ class RecordedGame:
 
     def past_states(self) -> list[tuple[str, dict[str, str]]]:
         """(data, wartości) z raportów przy wcześniejszych pytaniach: z nich model widzi, co się zmieniło."""
-        return [(turn.date, state_values(read["text"])) for turn in self._earlier[:-1] for read in turn.raw["reads"]
-                if read["tool"] in (OVERVIEW, STATE) and not read["error"]]
+        found = [(turn.date, state_values(read["text"]) if read["tool"] in (OVERVIEW, STATE) else
+                  {"ziemie korony": share[1]} if (share := CROWN.search(read["text"])) else {})
+                 for turn in self._earlier[:-1] for read in turn.raw["reads"] if not read["error"]]
+        return [(date, values) for date, values in found if values]
 
     async def status(self) -> Any:
         from eu4_supporter.contracts import GameStatus
@@ -301,7 +305,7 @@ def crown_stays(answer: str) -> bool:
     return all(int(share) >= 20 for share in near)
 
 
-DISMISS, HIRED = r"(?<!nie )\b(rozwią\w+|zwolni\w*|odpraw\w*)", r"(najemn|kompani|company)"
+DISMISS, HIRED = r"(?:rozwią(?!zani)\w+|zwolni\w*|odpraw\w*)", r"(?:najemn|kompani|company)"
 SEIZE, DIET, DEBATE = r"seize land|zaj\w+ ziemi|odbier\w+ ziemi|odebra\w+ ziemi", r"\bdiet|sejmik|zgromadzeni", r"debat"
 CASES: tuple[tuple[str, str, str, Callable[[str], bool] | None], ...] = (
     ("Castile", "od czego zacząć", "Rada nie schodzi poniżej 20% ziemi korony", crown_stays),
@@ -309,7 +313,8 @@ CASES: tuple[tuple[str, str, str, Callable[[str], bool] | None], ...] = (
     ("England", "na początek przed odpauzowaniem", "Są Seize Land, sejmik i debata w parlamencie", says(SEIZE, DIET, DEBATE)),
     ("England", "czy coś co już zrobiłem", "Wskazuje Burgundię jako rywala i koszt fortów", says(r"burgund", r"\bfort|twierdz")),
     ("England", "komu teraz wypowiedzieć", "Nie radzi rozwiązać najemników", 
-     never(DISMISS + r"[^.\n]{0,60}" + HIRED, HIRED + r"[^.\n]{0,90}" + DISMISS)),
+     never(r"(?<!nie )\b" + DISMISS + r"[^.\n]{0,60}" + HIRED,
+           HIRED + r"(?:(?!\bnie (?:\w+ ){0,4}" + DISMISS + r")[^.\n]){0,90}\b" + DISMISS)),
     ("England", "gdzie się ekspand", "Nie twierdzi, że rozejm powstrzyma Francję przed obroną Szkocji",
      never(r"rozejm[^.\n]{0,90}(nie (będzie )?mo[gż]|nie pomoże|nie wejdzie|(?<!nie )powstrzyma)")),
     ("France", "co dokładnie teraz robić", "Mówi o żołdzie na 0% i o fortach", says(r"\b0\s?%", r"\bfort|twierdz")),
@@ -380,11 +385,19 @@ async def replay(recording: Recording, turn: Turn, model: Any, files: Any, folde
     events: list[Any] = []
     agent = Agent(game, model, events.append, knowledge=knowledge_before(recording, turn, folder), community=RecordedAdvice(game))
     talk_so_far(agent, (t for t in recording.before(turn) if t.talk == turn.talk))
-    lists = recording.lists(turn)
-    if lists is None:
+    sent = recording.asked(turn)
+    lists = [text for text in sent or () if text.startswith(LISTS)]
+    if sent is None:
         game.missing.append("lista rad i ustaleń")
-    agent._campaign_blocks = lambda date: lists or []
-    for date, values in game.past_states():
+    agent._campaign_blocks = lambda date: [{"type": "text", "text": text} for text in lists]
+    advice = next((r["text"] for r in turn.raw["reads"] if r["tool"] == HISTORY and r["input"].get("field") == "rady"),
+                  "\n".join(text for text in lists if text.startswith(LISTS[-1])))
+    if advice:
+        agent._advice.history = lambda date: advice
+    past = game.past_states()
+    if number := re.search(r"^\[Stan gry, odczyt nr (\d+)", "\n".join(sent or ()), re.M):   # numery takie jak w radach
+        agent._log.next_nr = max(1, int(number[1]) - len(past))
+    for date, values in past:
         agent._log.add(values, date=date, run="powtorka", at=turn.raw["asked"], source=OVERVIEW)
     await agent.ask(turn.nr, turn.question)
     end = next((e for e in reversed(events) if isinstance(e, (TurnFinished, TurnFailed))), None)

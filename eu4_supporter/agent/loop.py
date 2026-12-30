@@ -150,7 +150,6 @@ class Agent:
         self._failed_summaries = 0
         self._log = StateLog()              # odczyty i rady, gdy nie widać kampanii
         self._advice = AdviceLog()
-        self._advised: tuple[AdviceLog, list[int]] | None = None   # rady z ostatniej odpowiedzi
 
     def reset(self) -> None:
         self._stop_tidying()
@@ -219,23 +218,20 @@ class Agent:
         if book is not shown:   # rozpoznana w trakcie odpowiedzi: numery dotyczą innej listy
             marks = [mark for mark in marks if mark.nr is None]
         log_, states = (book.advice, book.state) if book is not None else (self._advice, self._log)
-        first = log_.next_nr
         for line in log_.apply(marks, question, date=status.date, run=status.run, read=states.next_nr - 1):
             self._note(turn_id, f"RADA: {line}")
         if unread := unreadable_advice(answer):
             self._note(turn_id, f"RADA: nieczytelne znaczniki ({unread})")
-        self._advised = log_, list(range(first, log_.next_nr))
         if book is not None:
             self.memory.keep(book)
 
-    def _settle_advice(self, status: str, said: str = "", date: str | None = None) -> None:
-        """Gracz zdecydował o propozycji przyciskiem albo głosem, bez modelu. Przy kilku radach nie wiadomo, której to
-        dotyczy, więc zostają."""
-        (log_, numbers), self._advised = self._advised or (None, []), None
-        if log_ is self._advices and len(numbers) == 1:
-            log_.settle(numbers[0], status, said, date)
-            if self._book is not None:
-                self.memory.keep(self._book)
+    def _keep_decision(self, proposal: Proposal, status: str, said: str = "") -> None:
+        """Zgoda i odmowa przyciskiem albo głosem omijają model, więc wpisuje je program, swoimi słowami. Której rady
+        dotyczyły, nie zgaduje."""
+        self._advices.add("; ".join(call.line_pl for call in proposal.calls), status, said, date=proposal.date,
+                          run=proposal.run, read=self._states.next_nr - 1)
+        if self._book is not None:
+            self.memory.keep(self._book)
 
     @property
     def _book(self) -> Book | None:
@@ -289,7 +285,6 @@ class Agent:
         tools: list[dict[str, Any]] = []
         actions: list[JournalEntry] = []
         self._asked_aloud = False
-        self._advised = None
         paused_by_luna = False
         speed_touched = False
         self.sink(TurnStarted(turn_id, question))
@@ -397,7 +392,8 @@ class Agent:
                 self._keep_advice(turn_id, last_text, question, status, shown)
             if draft:
                 calls = tuple(draft.values())
-                self.proposal = Proposal(turn_id, calls, status.run, status.player_tag, time.monotonic(), not asks)
+                self.proposal = Proposal(turn_id, calls, status.run, status.player_tag, time.monotonic(), not asks,
+                                         status.date)
                 self._note(turn_id, "PROPOZYCJA: " + "; ".join(call.line_pl for call in calls))
                 self.sink(ProposalShown(turn_id, tuple(call.line_pl for call in calls), plain_yes=not asks))
             self.sink(TurnFinished(turn_id, answer, sources, tuple(actions)))
@@ -436,7 +432,7 @@ class Agent:
 
     def decline(self, proposal_id: int) -> None:
         if self.proposal is not None and self.proposal.id == proposal_id:
-            self._settle_advice(REFUSED, "Nie")
+            self._keep_decision(self.proposal, REFUSED, "Nie")
             self.drop_proposal("[Gracz nie zgodził się na: {lines}. Nic nie zostało ustawione.]")
 
     def watch_game(self, status: GameStatus) -> None:
@@ -518,7 +514,7 @@ class Agent:
             before.append(for_model(groups, date))
             report = for_player(groups)
             if all_done(groups):
-                self._settle_advice(DONE, date=date)
+                self._keep_decision(proposal, DONE)
                 self.sink(Spoken(turn_id, "Zrobione."))
             else:   # kto tylko słucha, musi usłyszeć o kłopocie, a nie o tym, co się udało
                 trouble = first_words(for_player({**groups, "done": []}))

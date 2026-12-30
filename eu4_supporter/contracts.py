@@ -79,6 +79,7 @@ class Proposal:
     player_tag: str | None
     made_at: float                   # time.monotonic()
     plain_yes: bool = True           # False: w odpowiedzi było też inne pytanie, więc samo „tak” nie wystarcza
+    date: str | None = None          # w grze
 
 
 # --------------------------------------------------------------------------- gra

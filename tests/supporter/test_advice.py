@@ -84,7 +84,10 @@ def test_what_is_not_taken(mark: AdviceMark, why: str) -> None:
 @pytest.mark.parametrize(("quote", "question", "taken"), [
     ("wziąć najemników", "Czy wziąć najemników?", False), ("a", "A co z Francją?", False), ("ok", "Ok, a co z flotą?", False),
     ("nie", "Czemu nie widzę okna?", False), ("Tak", "Tak. Co dalej?", True), ("Biorę", "Biorę, co dalej?", True),
-    ("Nie", "Nie, wolę flotę.", True), ("wezmę ich", "Dobra, wezmę ich.", True)])
+    ("Nie", "Nie, wolę flotę.", True), ("wezmę ich", "Dobra, wezmę ich.", True), ("Tak, zrób to", "Tak, zrób to.", True),
+    ("Nie, dziękuję", "Nie, dziękuję. Co z flotą?", True), ("Nie, dziękuję", "Nie, dziękuję?", False),
+    ("Nie chcę najemników", "Nie chcę najemników i co teraz?", True), ("Biorę", "Biorę a jak z flotą?", True),
+    ("wziąć najemników", "Mam wziąć najemników i kiedy?", False)])
 def test_a_question_is_not_a_decision(quote: str, question: str, taken: bool) -> None:
     log = AdviceLog()
     put(log, new())

@@ -111,6 +111,8 @@ def test_an_unclosed_mark_is_dropped_and_never_shown():
     ("oszczędzać rekrutów", "Czy brać najemników, żeby oszczędzać rekrutów?"),
     ("żebym nie tracił rekrutów", "Wziąć najemników, żebym nie tracił rekrutów?"),
     ("nie iść w kolonie", "Mówię, żeby nie iść w kolonie."),
+    ("szybciej skolonizować Amerykę", "Co radzisz, żeby szybciej skolonizować Amerykę?"),
+    ("mieć silną armię", "Którego doradcę polecasz żeby mieć silną armię?"),
 ])
 def test_what_the_player_said(quote, question):
     assert said(quote, question) == ""
@@ -128,6 +130,8 @@ def test_what_the_player_said(quote, question):
     ("nie lepiej wziąć najemników", "a nie lepiej wziąć najemników żeby oszczędzać rekrutów?"),
     ("rozwiązać najemników", "Radziłeś, żeby rozwiązać najemników?"),   # słowa Supportera, nie cel gracza
     ("rozwiązać najemników", "Dlaczego mówiłeś żeby rozwiązać najemników?"),
+    ("rozwiązać najemników", "Czyli radzisz, żeby rozwiązać najemników?"),
+    ("rozwiązać najemników", "Po co radziłeś, żeby rozwiązać najemników?"),
     ("Czy warto iść w kolonie żeby mieć więcej złota", "Czy warto iść w kolonie żeby mieć więcej złota"),
     ("Mam zaatakować Moskwę", "Mam zaatakować Moskwę?"),
     ("po co mi ta flota", "po co mi ta flota"),

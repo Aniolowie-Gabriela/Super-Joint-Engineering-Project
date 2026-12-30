@@ -55,6 +55,10 @@ _PURPOSE = re.compile(r"\b(?:żeby|zeby|aby)(?:m|śmy|smy)?\b", re.IGNORECASE)
 _TOLD = re.compile(r"\b((?:m[oó]wi|powiedzia|(?:do|po)?radzi|ka[zż]|polec|sugerow|proponow)\w*)[\s,]+(?:[żz]eby|aby)\w*",
                    re.IGNORECASE)
 """„Radziłeś, żeby rozwiązać najemników?” to pytanie o słowa Supportera, a nie cel gracza."""
+_WANTS = re.compile(r"(?<!po )\b(?:co|kogo|jak(?:i|a|ą|ie|ich|iego|iej)|kt[oó]r\w+)\b[^.,;:!?…]*$", re.IGNORECASE)
+"""„Co radzisz, żeby skolonizować Amerykę?” to już cel gracza."""
+_NEXT = re.compile(r"\s+(?=i co (?:dalej|teraz|potem)\b|a (?:co|jak)\b)", re.IGNORECASE)
+"""„Biorę najemników i co dalej?”: decyzja i pytanie jednym tchem, bez przecinka."""
 _SENTENCE = re.compile(r"[^.!?…]+[.!?…]*")
 _ASKED = re.compile(r"\b(?:za)?pamietaj|\bzanotuj|\bzapisz (?:sobie|to|ze)\b")
 
@@ -65,7 +69,7 @@ def _words(text: str) -> list[str]:
 
 def _parts(text: str) -> list[tuple[list[str], bool]]:
     """Części zdania jako (słowa, czy to cel)."""
-    text = _TOLD.sub(r"\1", text)
+    text = _TOLD.sub(lambda told: told[0] if _WANTS.search(text[:told.start()]) else told[1], text)
     return [(words, n > 0) for clause in _CLAUSE.split(text) for n, part in enumerate(_PURPOSE.split(clause))
             if (words := _words(part))]
 
@@ -96,12 +100,15 @@ def said(quote: str, question: str) -> str:
 def decided(quote: str, question: str) -> bool:
     """Czy gracz tymi słowami przyjął albo odrzucił radę. Krótkie „tak”, „nie”, „biorę” liczy się tylko jako osobna
     część wypowiedzi: „a” z „A co z Francją?” nie jest decyzją."""
+    question = _NEXT.sub(", ", question)
     words, answer = _words(quote), consent(quote)
     if answer is None and sum(map(len, words)) >= MIN_QUOTE_LETTERS:
         return not said(quote, question)
     if answer == "soft" or not words or set(words) <= _QUESTIONS | _FILLERS:
         return False
-    return any(_words(part) == words for part, end in re.findall(r"([^.,;:!?…]+)([.,;:!?…]?)", question) if end != "?")
+    parts = [[*_words(part), *(["?"] if end == "?" else [])]
+             for part, end in re.findall(r"([^.,;:!?…]+)([.,;:!?…]?)", question)]
+    return any(sum(parts[i:j], []) == words for i in range(len(parts)) for j in range(i + 1, len(parts) + 1))
 
 
 def _asking(parts: list[list[str]], end: str) -> list[bool]:

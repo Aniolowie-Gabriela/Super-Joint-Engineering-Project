@@ -420,20 +420,26 @@ async def test_a_mark_after_the_explanation_does_not_silence_the_question():
 
 
 async def test_no_and_yes_given_by_a_button_reach_the_list_of_advice():
-    agent, _, model, _ = await proposed("hire", answer=ANSWER + HIRE, then=(text_turn("Dobrze."),))
+    """Decyzja omija model. Program wpisuje ją swoimi słowami i nie zgaduje, której rady dotyczyła."""
+    fort = "\n<rada>Zbuduj fort w Smoleńsku przed wojną.</rada>"
+    agent, _, model, _ = await proposed("hire", answer=ANSWER + fort, then=(text_turn("Dobrze."),))
     agent.decline(1)
-    assert [(a.status, a.said) for a in agent._advices.items] == [("odrzucona", "Nie")]
     await agent.ask(2, "Co dalej?")
-    assert "odrzucona | Zatrudnij doradcę Jana." in model.seen[-1][-1]["content"][0]["text"]
-    agent, _, _, _ = await proposed("hire", answer=ANSWER + HIRE)
+    listed = model.seen[-1][-1]["content"][0]["text"]
+    assert "czeka | Zbuduj fort w Smoleńsku" in listed
+    assert "1450.1.1, odczyt nr 1 | odrzucona | Zatrudnić doradcę Jan za 15 dukatów | gracz: „Nie”" in listed
+    agent, _, _, _ = await proposed("hire", "budget", answer=ANSWER + fort)
     await agent.carry_out(2, 1)
-    assert [a.status for a in agent._advices.items] == ["zrobiona"]
+    assert [(a.status, a.text) for a in agent._advices.items] == [
+        ("czeka", "Zbuduj fort w Smoleńsku przed wojną."),
+        ("zrobiona", "Zatrudnić doradcę Jan za 15 dukatów; Ustawić utrzymanie armii na 100%")]
 
 
-async def test_a_no_does_not_touch_advice_it_may_not_be_about():
-    agent, _, _, _ = await proposed("hire", answer=ANSWER + HIRE + "\n<rada>Trzymaj sojusz z Węgrami.</rada>")
-    agent.decline(1)
-    assert [a.status for a in agent._advices.items] == ["czeka", "czeka"]
+async def test_a_change_that_failed_is_not_written_down_as_done():
+    agent, game, _, _ = await proposed("hire")
+    game.outcomes["hire"] = ToolOutcome([], is_error=True, summary="Za mało złota", changed="no")
+    await agent.carry_out(2, 1)
+    assert agent._advices.items == []
 
 
 async def test_what_a_change_left_in_the_game_is_the_newest_read():
@@ -441,4 +447,4 @@ async def test_what_a_change_left_in_the_game_is_the_newest_read():
     game.outcomes["hire"] = ToolOutcome([], summary="Zająłem ziemię stanów", changed="yes", values={"ziemie korony": "35%"})
     await agent.carry_out(2, 1)
     await agent.ask(3, "Co teraz?")
-    assert "ziemie korony 35% (odczyt nr" in model.seen[-1][-1]["content"][0]["text"]
+    assert any("ziemie korony 35% (odczyt nr" in block["text"] for block in model.seen[-1][-1]["content"])

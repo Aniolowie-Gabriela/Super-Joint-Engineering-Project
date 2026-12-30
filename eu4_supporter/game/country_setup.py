@@ -472,7 +472,7 @@ class CountrySetup:
         keep = bool(args.get("keep_open"))
         match name:
             case "game_country_overview":
-                return await self.overview(bool(args.get("keep_open")))
+                return await self.overview(keep, restore=self.p._kept_view() is None)
             case "game_rival_candidates":
                 return await self.rival_candidates()
             case "game_rivals_set":
@@ -778,7 +778,7 @@ class CountrySetup:
                     elif players:
                         if current and VIEWS[current] != view:
                             await part("powrót na zakładkę gracza", self.p._switch_tab(run, current))
-                        await self._leave(run, VIEWS.get(current or "", view), True)
+                        self.p.kept = None   # it is the player's window, not one left for the next step
                     else:
                         remaining = await self._leave(run, view, keep_open)
 

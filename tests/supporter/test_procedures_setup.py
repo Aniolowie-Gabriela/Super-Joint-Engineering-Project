@@ -1333,6 +1333,24 @@ async def test_a_list_of_privileges_closed_by_the_read_is_admitted(fake: SetupTo
     assert fake.window("countryestatesview") and "Lista przywilejów, którą miał otwartą, zamknęła się" in text(out)
 
 
+async def test_a_report_asked_for_by_the_model_leaves_the_players_window_too(fake: SetupTongs) -> None:
+    game = Game(fake)
+    game.tab = "economy"
+    game.open_country()
+    procs = run_procs(fake)
+    await procs.state(True)
+    out = await procs.call("game_country_overview", {})
+    assert fake.window(VIEWS["economy"]) and "Gracz miał otwarty widok kraju na zakładce Gospodarka" in text(out)
+
+
+async def test_a_report_still_closes_the_window_left_open_by_supporter(fake: SetupTongs) -> None:
+    Game(fake)
+    procs = run_procs(fake)
+    await procs.call("game_estates", {"keep_open": True})
+    out = await procs.call("game_country_overview", {})
+    assert not fake.window("countryview") and "Gracz miał otwarty" not in text(out)
+
+
 async def test_the_state_closes_the_view_it_opened_itself(fake: SetupTongs) -> None:
     Game(fake)
     out = await run_procs(fake).state(True)

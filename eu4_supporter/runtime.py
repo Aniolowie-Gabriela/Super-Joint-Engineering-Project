@@ -18,7 +18,7 @@ from eu4_supporter.agent.prompts import SYSTEM_PROMPT
 from eu4_supporter.community.tools import CommunityTools
 from eu4_supporter.config import Settings, data_dir, tester_mode
 from eu4_supporter.contracts import (
-    ActionDone, GameBridge, GameStatus, SupporterEvent, ModelClient, StatusChanged,
+    ActionDone, ConversationReset, GameBridge, GameStatus, SupporterEvent, ModelClient, StatusChanged,
     TurnFailed, TurnFinished, TurnStopped,
 )
 from eu4_supporter.knowledge.store import KnowledgeBase
@@ -316,6 +316,8 @@ class SupporterRuntime:
     def _emit(self, event: SupporterEvent) -> None:
         if isinstance(event, ActionDone):
             _append_journal(event)
+        if isinstance(event, ConversationReset):
+            tester.record("other_campaign")   # powtórka musi wiedzieć, gdzie program sam zaczął od nowa
         self._talks.event(event, self._last_game)
         try:
             self._ui_sink(event)

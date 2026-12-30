@@ -202,3 +202,5 @@ def test_what_happened_only_in_an_abandoned_game_is_not_history() -> None:
         add(log, date, run, złoto=gold)
     said = log.history("złoto", "1461.1.1")
     assert [gold for gold in ("400", "250", "300", "200", "900", "100") if f"- {gold} (" in said] == ["400", "250", "200", "100"]
+    assert "Pominięte odczyty z 1452.6.1–1455.1.1" in said and "lukę" in said
+    assert "Pominięte" not in log.history("złoto", "1451.6.1")   # późniejsze niż teraz w grze to nie luka

@@ -102,6 +102,18 @@ def test_only_the_tester_build_keeps_requests(monkeypatch, tmp_path) -> None:
         runtime._loop.close()
 
 
+def test_a_talk_started_over_by_the_program_is_in_the_recording(monkeypatch, tmp_path) -> None:
+    from eu4_supporter.contracts import ConversationReset
+    from eu4_supporter.runtime import SupporterRuntime
+    from tests.supporter.test_agent_loop import FakeBridge
+    monkeypatch.setenv("SUPPORTER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SUPPORTER_TESTER", "1")
+    runtime = SupporterRuntime(lambda _: None, bridge_factory=FakeBridge)
+    runtime._emit(ConversationReset("To inna kampania."))
+    runtime._loop.close()
+    assert json.loads((tmp_path / tester.FILE).read_text(encoding="utf-8").split("\n")[-2])["kind"] == "other_campaign"
+
+
 # ------------------------------------------------------------------ powtórka
 
 REPORT = """Stan kraju ENG, 1444.11.11:
@@ -214,12 +226,26 @@ async def test_replay_sends_the_same_lists_as_the_program_did(pack, tmp_path) ->
     assert [b["text"] for b in model.messages[-1]["content"]][:2] == lists and game.missing == []
 
 
+async def test_replay_keeps_the_read_numbers_and_answers_about_advice_as_recorded(pack, tmp_path) -> None:
+    second = pack.turns[1]
+    pack.turns[0].raw["reads"].append(read("game_estates", "Stany (3):\nZiemie korony: 35% (teraz: nic); akcje: brak."))
+    blocks = [{"type": "text", "text": t} for t in ("[Twoje wcześniejsze rady… rada nr 1 | … | Weź sojusz.]", "[Stan gry, odczyt nr 9, data…]", "Co mi radziłeś?")]
+    pack.requests = [{"session": "s", "turn": 2, "body": {"messages": [{"role": "user", "content": blocks}]}}]
+    model = FakeModel([tool_turn(ToolUse("h", "campaign_history", {"field": "rady"}), ToolUse("k", "campaign_history", {"field": "ziemie korony"})),
+                       text_turn("Sojusz.")])
+    await powtorka.replay(pack, second, model, None, tmp_path / "wiedza")
+    assert "[Stan gry, odczyt nr 9," in json.dumps(model.seen[0], ensure_ascii=False)
+    advice, crown = (b["content"][0]["text"] for b in model.seen[1][-1]["content"])
+    assert "Weź sojusz." in advice and "35% (1444.11.11, odczyt nr 8" in crown
+
+
 def test_a_new_conversation_and_a_cut_line_in_the_recording(tmp_path) -> None:
     (tmp_path / "test.jsonl").write_text("\n".join([
         json.dumps(turn(1, "Stara rozmowa", [])), json.dumps({"kind": "new_conversation", "session": "s", "turn": 0}),
-        '{"kind": "turn", "session": "s", "tu', json.dumps(turn(2, "Nowa", [])), json.dumps(turn(3, "Dalej", []))]), encoding="utf-8")
+        '{"kind": "turn", "session": "s", "tu', json.dumps({"kind": "other_campaign", "session": "s", "turn": 2}), json.dumps(turn(2, "Nowa", [])), json.dumps(turn(3, "Dalej", []))]), encoding="utf-8")
     pack = powtorka.load(tmp_path)
-    assert [(t.question, t.talk) for t in pack.turns] == [("Stara rozmowa", 0), ("Nowa", 1), ("Dalej", 1)]
+    assert [(t.question, t.talk, t.campaign) for t in pack.turns] == [("Stara rozmowa", 0, 0), ("Nowa", 1, 1), ("Dalej", 1, 1)]
+    assert pack.before(pack.turns[1]) == [] and pack.before(pack.turns[2]) == [pack.turns[1]]   # inna kampania: także bez stanu gry
 
 
 async def test_replay_leaves_out_the_talk_from_before_the_new_conversation(pack, tmp_path) -> None:
@@ -240,6 +266,9 @@ def test_wars_and_treaties_are_read_from_the_report() -> None:
     ("komu teraz wypowiedzieć", "Kompania najemna nie jest potrzebna do tej wojny i możesz ją rozwiązać.", False),
     ("komu teraz wypowiedzieć", "Najemników zwolnij zaraz po desancie.", False),
     ("komu teraz wypowiedzieć", "Nie rozwiązuj najemników, oszczędzają ludzi.", True),
+    ("komu teraz wypowiedzieć", "Kompania najemna (Free Company) nie jest potrzebna do tej wojny, więc po misji możesz ją rozwiązać.", False),
+    ("komu teraz wypowiedzieć", "Kompanię najemną zostaw na tę wojnę, nie ma sensu jej teraz rozwiązywać.", True),
+    ("komu teraz wypowiedzieć", "Najemnicy to dobre rozwiązanie na tę wojnę.", True),
     ("gdzie się ekspand", "Rozejm powstrzyma Francję.", False),
     ("gdzie się ekspand", "Rozejm Francji nie powstrzyma: może bronić Szkocji.", True)])
 def test_the_automatic_conditions(case, answer, passed) -> None:
