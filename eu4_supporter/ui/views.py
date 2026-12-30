@@ -49,6 +49,55 @@ class Fold(QWidget):
         self.parent().resized.emit()
 
 
+class StopKeyRow(QWidget):
+    """„Zatrzymywanie: Ctrl+Shift+X · Zmień”. Po „Zmień” czeka na jedną literę."""
+
+    capture_started = Signal()
+    chosen = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.name = label("", wrap=True, parent=self)
+        lay.addWidget(self.name, 1)
+        self.change = link_button(texts.STOP_KEY_CHANGE, parent=self)
+        self.change.clicked.connect(self.start)
+        lay.addWidget(self.change)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.waiting = False
+        self.set_key("X")
+
+    def set_key(self, key: str, saved: bool = False) -> None:
+        self._key, self.waiting = key, False
+        self.name.setText((texts.STOP_KEY_SAVED if saved else texts.STOP_KEY).format(key=key))
+        self.change.show()
+
+    def start(self) -> None:
+        self.waiting = True
+        self.name.setText(texts.STOP_KEY_PRESS)
+        self.change.hide()
+        self.capture_started.emit()
+        self.setFocus()
+
+    def busy(self, key: str) -> None:
+        self.name.setText(texts.STOP_KEY_BUSY.format(key=key))
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if not self.waiting:
+            super().keyPressEvent(event)
+        elif event.key() == Qt.Key.Key_Escape:
+            self.set_key(self._key)
+        elif Qt.Key.Key_A <= event.key() <= Qt.Key.Key_Z:   # z Ctrl+Shift albo sama litera
+            self.chosen.emit(chr(event.key()))
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        if self.waiting:
+            self.set_key(self._key)
+
+
 class SettingsView(QWidget):
     """Jedna krótka kolumna, bez zakładek i bez „Zapisz”: każda zmiana działa od razu."""
 
@@ -105,6 +154,9 @@ class SettingsView(QWidget):
             self.review.hide()
             self.review.marked.connect(self.resized)
             lay.addWidget(self.review)
+
+        self.stop_key = StopKeyRow(self)
+        lay.addWidget(self.stop_key)
 
         # klucze
         self.keys = Fold(self)

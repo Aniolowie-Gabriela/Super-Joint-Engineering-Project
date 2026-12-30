@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from eu4_supporter.config import tester_mode
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
 from eu4_supporter.ui.turn import TurnCard
@@ -121,7 +122,8 @@ class ScrollWindow(OverlayWindow):
         self.turns_lay = QVBoxLayout(conv_inner)
         self.turns_lay.setContentsMargins(0, 4, 6, 4)
         self.turns_lay.setSpacing(14)
-        self.intro = label(texts.EMPTY_CONVERSATION, wrap=True, parent=conv_inner)
+        self.intro = label(f"{texts.TEST_INTRO}\n\n{texts.EMPTY_CONVERSATION}" if tester_mode() else texts.EMPTY_CONVERSATION,
+                           wrap=True, parent=conv_inner)
         self.intro.setFont(theme.font(15))
         self.turns_lay.addWidget(self.intro)
         self.turns_lay.addStretch(1)

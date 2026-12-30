@@ -177,7 +177,7 @@ class TurnCard(QWidget):
         self.progress = label("", wrap=True, parent=self.work)
         self.progress.setFont(theme.font(14))
         wl.addWidget(self.progress)
-        self.stop_button = QPushButton(texts.STOP_IN_TURN, self.work)
+        self.stop_button = QPushButton(texts.STOP_IN_TURN.format(key="X"), self.work)
         self.stop_button.setObjectName("stop")
         self.stop_button.setFixedHeight(32)
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -369,8 +369,9 @@ class TurnCard(QWidget):
         self.progress.setText("… " + texts.STOPPING)
         self.stop_button.setEnabled(False)
 
-    def set_stop_hint(self, with_hotkey: bool) -> None:
-        self.stop_button.setText(texts.STOP_IN_TURN if with_hotkey else texts.STOP)
+    def set_stop_hint(self, key: str) -> None:
+        """``key``: litera skrótu; pusta, gdy zajął go inny program."""
+        self.stop_button.setText(texts.STOP_IN_TURN.format(key=key) if key else texts.STOP)
 
     def set_dimmed(self) -> None:
         self.dimmed = True

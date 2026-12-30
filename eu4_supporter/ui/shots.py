@@ -76,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     from eu4_supporter.quick_actions import QuickActions
     from eu4_supporter.ui import texts
+    from eu4_supporter.ui.line import LineMessage
     from eu4_supporter.ui.voice import VoiceInput
     from eu4_supporter.voice import BAD_KEY
     from eu4_supporter.ui.app import create_app
@@ -654,6 +655,20 @@ def main(argv: list[str] | None = None) -> int:
         w.handle_event(MemoryChanged(True, (*MEMORY, PLAN, replace(PLAN, id="plan-2", text_pl="Spłata pożyczek, gdy złoto od 400", removed=True))))
         w.open_settings()
         w.scroll.settings.show_from(w.scroll.settings_view.plans_title)
+        return w
+
+    @scene("73-skrot-zajety")
+    def _():
+        w = with_voice()
+        w.line.set("confirm", LineMessage(texts.STOP_KEY_TAKEN.format(key="X"), suffix=" ›"))
+        return w
+
+    @scene("74-ustawienia-nowy-skrot")
+    def _():
+        w = with_voice()
+        w.open_settings("stop_key")
+        w.scroll.settings_view.stop_key.start()
+        w.scroll.settings_view.stop_key.busy("Q")
         return w
 
     @scene("70-pasek-po-lewej")

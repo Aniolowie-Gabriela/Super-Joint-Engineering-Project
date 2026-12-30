@@ -16,7 +16,9 @@ from eu4_supporter.contracts import (  # noqa: E402
     ConversationReset, MemoryChanged, MemoryEntry, MemoryNote, Reminder, TurnFinished,
 )
 from eu4_supporter.ui import texts  # noqa: E402
+from eu4_supporter.ui.main_window import HOTKEY_STOP  # noqa: E402
 from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
+from eu4_supporter.ui.settings import UiSettings  # noqa: E402
 from eu4_supporter.ui.widgets import NoteRow  # noqa: E402
 
 NOTE = "Zapamiętałem: „Gracz nie chce kolonii, stawia na podboje na lądzie i nie da się od tego odwieść.”"
@@ -203,3 +205,47 @@ def test_a_reminder_never_talks_over_an_answer_or_the_player(make):
     before = list(w.speaker.said)
     w.handle_event(Reminder("Przypominam: Wojna z Granadą."))
     assert w.speaker.said == before and w.line.get("reminder") is not None
+
+
+# --------------------------------------------------------------------------- skrót „Zatrzymaj”
+
+def press(w, key) -> None:
+    QTest.keyClick(w.scroll.settings_view.stop_key, key)
+
+
+def test_a_taken_stop_key_is_said_before_it_is_needed_and_can_be_changed(make):
+    from tests.supporter.test_voice import Hotkeys
+    w = make()
+    w.hotkeys, w._stop_key_checked = Hotkeys(taken=("X", "Q")), False
+    w._sync_hotkeys()
+    assert line_text(w) == texts.STOP_KEY_TAKEN.format(key="X") + " ›" and HOTKEY_STOP not in w.hotkeys.on
+    row = w.scroll.settings_view.stop_key
+    w.open_settings("stop_key")
+    row.change.click()
+    assert row.name.text() == texts.STOP_KEY_PRESS
+    for key in (Qt.Key.Key_Q, Qt.Key.Key_A):                     # zajęty przez inny program i przez „Zapytaj”
+        press(w, key)
+        assert row.name.text() == texts.STOP_KEY_BUSY.format(key=chr(key)) and row.waiting
+    press(w, Qt.Key.Key_K)
+    assert row.name.text() == "Zatrzymywanie: Ctrl+Shift+K ✓" and w.ui_settings.stop_key == "K"
+    started(w, 1, "Co wybrać?")
+    w._sync_hotkeys()
+    assert w.hotkeys.on[HOTKEY_STOP] == ("K", False) and w.current.stop_button.text() == "Zatrzymaj (Ctrl+Shift+K)"
+    assert UiSettings.load().stop_key == "K"
+
+
+def test_escape_keeps_the_old_key(make):
+    w = make()
+    row = w.scroll.settings_view.stop_key
+    w.open_settings("stop_key")
+    row.change.click()
+    press(w, Qt.Key.Key_Escape)
+    assert row.name.text() == "Zatrzymywanie: Ctrl+Shift+X" and not row.waiting
+
+
+def test_the_tester_knows_that_talks_are_saved(make, monkeypatch):
+    monkeypatch.setenv("SUPPORTER_TESTER", "1")
+    w = make()
+    assert w.scroll.intro.text().startswith(texts.TEST_INTRO)
+    w._save_ui_settings()
+    assert json.loads(UiSettings.default_path().read_text(encoding="utf-8"))["save_talks"] is True

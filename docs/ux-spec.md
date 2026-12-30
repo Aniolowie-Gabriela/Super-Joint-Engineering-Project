@@ -442,7 +442,8 @@ staje w pasku nad linią, gdy tura się skończy (nigdy w zwoju, bo mógłby ją
 Widok zwoju „Ustawienia”: jedna kolumna, bez zakładek i bez „Zapisz”, każda zmiana działa od razu i pokazuje wynik
 obok. Przewija się dopiero, gdy pamięć kampanii jest długa albo wiersz rozwinięty. Wejścia: „Ustawienia” w nagłówku rozmowy (2 kliknięcia od gry), zasobnik.
 1. **„Czytaj odpowiedzi na głos”** (tylko z kluczem OpenAI).
-2. **„Zapisuj rozmowy na tym komputerze”**; link „Otwórz folder z rozmowami” dopiero po zaznaczeniu.
+2. **„Zapisuj rozmowy na tym komputerze”**; link „Otwórz folder z rozmowami” dopiero po zaznaczeniu. W wersji testowej
+   zapis działa zawsze: zamiast pola jest o tym zdanie w Ustawieniach i na początku pustej rozmowy.
 3. **„Klucze: zapisane ✓ ›”** i z prawej **„Wklej nowy klucz”**: od razu bierze klucz ze schowka, program sam rozpoznaje,
    czyj to klucz, a wynik stoi zaraz pod wierszem. Klik w wiersz rozwija stan każdego klucza, link „Skąd wziąć główny
    klucz? (otworzy stronę)” i „Usuń” przy kluczach rad graczy. Bez głównego klucza wiersz mówi „Brak głównego klucza”,
@@ -536,8 +537,11 @@ zatrzymuje pracy.
 
 **Skrót globalny Ctrl+Shift+X = Zatrzymaj** — ta sama mechanika `RegisterHotKey`, ale zarejestrowany tylko, gdy jest co
 przerwać: Supporter pracuje, mówi albo czeka na zgodę (wtedy znaczy „nie”), i tylko przy EU4/Supporterze na pierwszym
-planie. Działa bez myszy i bez fokusu — to wyjście awaryjne, gdy Supporter klika źle albo trzyma mysz. Zajęty: przycisk
-w karcie tury traci dopisek „(Ctrl+Shift+X)”.
+planie. Działa bez myszy i bez fokusu — to wyjście awaryjne, gdy Supporter klika źle albo trzyma mysz. Czy jest
+wolny, sprawdzamy raz, przy pierwszym wejściu do gry. Zajęty: linia „Skrót Ctrl+Shift+X jest zajęty. Zmień go ›”
+prowadzi do wiersza „Zatrzymywanie: Ctrl+Shift+X · Zmień” w Ustawieniach, a przycisk w karcie tury traci dopisek
+„(Ctrl+Shift+X)”. Po „Zmień” wystarczy nacisnąć literę (z Ctrl+Shift albo bez); zajęta: „Ctrl+Shift+Q jest zajęty. Naciśnij
+inną literę.”, Esc zostawia stary skrót. Litera w `ui.json`, klucz `stop_key`.
 
 **F8 = pytanie głosem** (stuknięcie albo trzymanie, stan 4a) — `RegisterHotKey` mówi tylko o wciśnięciu, więc puszczenie sprawdzamy
 co 30 ms przez `GetAsyncKeyState`. Zarejestrowany tylko z kluczem OpenAI i tylko wtedy, gdy na pierwszym planie

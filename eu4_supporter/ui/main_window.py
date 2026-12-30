@@ -34,7 +34,7 @@ from eu4_supporter.ui.keys import classify_key, key_in_question
 from eu4_supporter.ui.line import ChangeLine, LineMessage
 from eu4_supporter.ui.ribbon import Ribbon
 from eu4_supporter.ui.scroll import CONVERSATION, SETTINGS, ScrollWindow
-from eu4_supporter.ui.settings import UiSettings
+from eu4_supporter.ui.settings import UiSettings, valid_stop_key
 from eu4_supporter.ui.speech import Speaker
 from eu4_supporter.ui.rating import NoteBox, Review
 from eu4_supporter.ui.turn import FINISHED, PENDING, QUEUED, RUNNING, UNSENT, TurnCard
@@ -224,6 +224,7 @@ class MainWindow(QObject):
         self._pending_key: str | None = None        # klucz wklejony w czasie wczytywania (tylko w pamięci)
         self.hotkey_ask_taken = False
         self.hotkey_stop_taken = False
+        self._stop_key_checked = False
         self.hotkey_voice_taken = False
         self.voice = voice                # None: bez pytań głosem (testy)
         self.speaker = speaker
@@ -326,6 +327,9 @@ class MainWindow(QObject):
         sv.read_aloud.setChecked(self.ui_settings.read_aloud)
         sv.read_aloud_changed.connect(self._on_read_aloud)
         sv.save_talks.setChecked(self.ui_settings.save_talks)
+        sv.stop_key.set_key(self.ui_settings.stop_key)
+        sv.stop_key.capture_started.connect(lambda: self._activate(self.scroll))
+        sv.stop_key.chosen.connect(self._on_stop_key)
         sv.save_talks_changed.connect(self._on_save_talks)
         sv.talks_folder_requested.connect(self._open_talks)
         sv.talks_export_requested.connect(self._export_talks)
@@ -437,7 +441,7 @@ class MainWindow(QObject):
         self.bounce_timer.stop()
         self.current = card
         card.start(e.turn_id)
-        card.set_stop_hint(not self.hotkey_stop_taken)
+        card.set_stop_hint(self._stop_hint())
         self.line.clear("answer")
         self.line.set("progress", LineMessage(texts.READING, on_click=lambda: self.open_scroll(CONVERSATION)))
         self.thinking_timer.start()
@@ -1080,13 +1084,14 @@ class MainWindow(QObject):
         self._return_focus()
 
     def open_settings(self, section: str = "") -> None:
-        """``section``: "keys" albo "quick", czyli który wiersz od razu rozwinąć."""
+        """``section``: "keys", "quick" albo "stop_key", czyli od którego wiersza zacząć."""
         self._refresh_key_status()
         self.open_scroll(SETTINGS)
         sv = self.scroll.settings_view
-        row = {"keys": sv.keys, "quick": sv.quick}.get(section)
+        row = {"keys": sv.keys, "quick": sv.quick, "stop_key": sv.stop_key}.get(section)
         if row is not None:
-            row.open()
+            if section != "stop_key":
+                row.open()
             self.scroll.settings.show_from(row)
 
     def _paste_new_key(self, _card: TurnCard) -> None:
@@ -1774,6 +1779,13 @@ class MainWindow(QObject):
         if not self.hotkeys.available:
             return
         active = self.foreground_ok and not self.user_hidden
+        if active and not self._stop_key_checked:   # działa tylko w czasie pracy, a wtedy na wybieranie skrótu jest za późno
+            self._stop_key_checked = True
+            self.hotkey_stop_taken = not self._stop_key_free(self.ui_settings.stop_key)
+            if self.hotkey_stop_taken:
+                self.line.set("confirm", LineMessage(texts.STOP_KEY_TAKEN.format(key=self.ui_settings.stop_key), suffix=" ›",
+                                                     on_click=lambda: self.open_settings("stop_key")), timeout_ms=4 * CONFIRM_MS)
+            self._show_stop_key()
         if active:
             if not self.hotkeys.is_registered(HOTKEY_ASK) and not self.hotkey_ask_taken:
                 if not self.hotkeys.register(HOTKEY_ASK, "A"):
@@ -1784,10 +1796,9 @@ class MainWindow(QObject):
             self.hotkeys.unregister(HOTKEY_ASK)
         if active and (self.busy or self.speaking or self.proposal is not None):
             if not self.hotkeys.is_registered(HOTKEY_STOP) and not self.hotkey_stop_taken:
-                if not self.hotkeys.register(HOTKEY_STOP, "X"):
+                if not self.hotkeys.register(HOTKEY_STOP, self.ui_settings.stop_key):
                     self.hotkey_stop_taken = True
-                    if self.current is not None:
-                        self.current.set_stop_hint(False)
+                    self._show_stop_key()
         else:
             self.hotkeys.unregister(HOTKEY_STOP)
         if active and self.voice_ready and self.voice_window_ok and not self.hotkey_voice_taken:
@@ -1798,6 +1809,32 @@ class MainWindow(QObject):
                 self.line.set("confirm", LineMessage(texts.VOICE_HOTKEY_TAKEN), timeout_ms=CONFIRM_MS)
         else:
             self.hotkeys.unregister(HOTKEY_VOICE)
+
+    def _stop_key_free(self, key: str) -> bool:
+        self.hotkeys.unregister(HOTKEY_STOP)
+        free = self.hotkeys.register(HOTKEY_STOP, key)
+        self.hotkeys.unregister(HOTKEY_STOP)
+        return free
+
+    def _stop_hint(self) -> str:
+        return "" if self.hotkey_stop_taken else self.ui_settings.stop_key
+
+    def _show_stop_key(self) -> None:
+        self.ribbon.line.stop.setToolTip(texts.STOP_TIP.format(key=self._stop_hint()) if self._stop_hint() else "")
+        if self.current is not None:
+            self.current.set_stop_hint(self._stop_hint())
+
+    def _on_stop_key(self, key: str) -> None:
+        row = self.scroll.settings_view.stop_key
+        if not valid_stop_key(key) or self.hotkeys.available and not self._stop_key_free(key):
+            row.busy(key)
+            return
+        self.hotkey_stop_taken = False
+        self.ui_settings.stop_key = key
+        row.set_key(key, saved=True)
+        self._save_ui_settings()
+        self._show_stop_key()
+        self._sync_hotkeys()
 
     def _on_hotkey(self, hotkey_id: int) -> None:
         if hotkey_id == HOTKEY_STOP:

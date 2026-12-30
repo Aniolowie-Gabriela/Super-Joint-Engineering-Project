@@ -48,7 +48,7 @@ class LineRow(QWidget):
         lay.addWidget(self.link)
         self.stop = QPushButton(texts.STOP, self)
         self.stop.setObjectName("stop")
-        self.stop.setToolTip(texts.STOP_TIP)
+        self.stop.setToolTip(texts.STOP_TIP.format(key="X"))
         self.stop.setFixedSize(96, 28)
         self.stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop.setFocusPolicy(Qt.FocusPolicy.NoFocus)

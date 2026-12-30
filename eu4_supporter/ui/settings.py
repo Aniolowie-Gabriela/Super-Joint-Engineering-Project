@@ -22,6 +22,7 @@ LEGACY_MOUSE_LOCK_KEY = "lock_mouse"   # pierwsza wersja UI zapisywała pod tą 
 READ_ALOUD_KEY = "read_aloud"
 SIZE_KEY = "size"
 SAVE_TALKS_KEY = "save_talks"      # = talk_log.SETTING_KEY (sprawdza test)
+STOP_KEY_KEY = "stop_key"
 BAR_KEY = "bar"                    # {"screen": nazwa monitora albo "", "x": 0..1, "y": 0..1}
 
 
@@ -36,6 +37,10 @@ def _read(path: Path) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def valid_stop_key(key: object) -> bool:
+    return isinstance(key, str) and len(key) == 1 and "A" <= key <= "Z" and key != "A"   # Ctrl+Shift+A to pytanie
+
+
 def default_size() -> int:
     """Tester dostaje większe okno, bo pod odpowiedzią ma jeszcze ocenę i notatkę."""
     return geometry.SIZE + 1 if tester_mode() else geometry.SIZE
@@ -46,6 +51,7 @@ class UiSettings:
     lock_mouse: bool = True
     read_aloud: bool = True
     save_talks: bool = False
+    stop_key: str = "X"                               # litera do Ctrl+Shift, zatrzymuje Supportera
     bar_position: tuple[float, float] | None = None   # None: pasek w domyślnym miejscu nad minimapą
     size: int = field(default_factory=lambda: default_size())                         # która z geometry.SIZES
     bar_screen: str = ""                              # "" = okno gry (albo główny monitor, gdy gry nie ma)
@@ -69,6 +75,8 @@ class UiSettings:
         if isinstance(raw.get(READ_ALOUD_KEY), bool):
             settings.read_aloud = raw[READ_ALOUD_KEY]
         settings.save_talks = raw.get(SAVE_TALKS_KEY) is True
+        if valid_stop_key(raw.get(STOP_KEY_KEY)):
+            settings.stop_key = raw[STOP_KEY_KEY]
         if type(raw.get(SIZE_KEY)) is int and 0 <= raw[SIZE_KEY] < len(geometry.SIZES):
             settings.size = raw[SIZE_KEY]
         bar = raw.get(BAR_KEY)
@@ -87,7 +95,10 @@ class UiSettings:
         data.pop(LEGACY_MOUSE_LOCK_KEY, None)
         data[MOUSE_LOCK_KEY] = self.lock_mouse
         data[READ_ALOUD_KEY] = self.read_aloud
-        data[SAVE_TALKS_KEY] = self.save_talks
+        data[SAVE_TALKS_KEY] = self.save_talks or tester_mode()   # u testera zapis działa zawsze, więc plik mówi to samo
+        data.pop(STOP_KEY_KEY, None)
+        if self.stop_key != "X":
+            data[STOP_KEY_KEY] = self.stop_key
         data.pop(SIZE_KEY, None)
         if self.size != default_size():
             data[SIZE_KEY] = self.size
