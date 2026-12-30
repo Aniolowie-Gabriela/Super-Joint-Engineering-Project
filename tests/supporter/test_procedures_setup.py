@@ -142,9 +142,9 @@ class ScrollRows:
 
 # --------------------------------------------------------------------------- the scene
 
-TABS = ("court", "diplomacy", "economy", "estates", "military")
+TABS = ("court", "diplomacy", "economy", "estates", "military", "technology")
 VIEW_NAMES = {"court": "countrycourtview", "diplomacy": "countrydiplomacyview", "economy": "countryeconomyview",
-              "estates": "countryestatesview", "military": "countrymilitaryview"}
+              "estates": "countryestatesview", "military": "countrymilitaryview", "technology": "countrytechnologyview"}
 TRACK = {"x": 462, "w": 276, "h": 24}
 
 
@@ -202,6 +202,8 @@ class Game:
         self.alerts()
         self.balance = {"incomes_total": "8.20", "expenses_total": "7.10", "balance": "+1.10"}
         self.interest = ""
+        self.forts = ""
+        self.tech = {"adm": ("3", "0%"), "dip": ("3", "+10%"), "mil": ("4", "+20%")}
         fake.open(w("outliner", kind="window"))
 
     # ---- windows
@@ -349,8 +351,16 @@ class Game:
         self.confirm("Confirm Rival", f"By setting {name} as a rival, you will announce to the world that they are your "
                      "rival.\nAre you sure?", ok)  # localisation 1.37.5
 
+    def view_technology(self) -> dict[str, Any]:
+        tables = [w(f"countrytechnologyview_table_{kind}_tech", w("current_tech_level", text=level, kind="text"),
+                    w("time_value", text=extra, kind="text"), kind="window") for kind, (level, extra) in self.tech.items()]
+        return w("countrytechnologyview", self.close(), w("tables", *tables, kind="window"), kind="window")
+
     def view_economy(self) -> dict[str, Any]:
         rows = [w("countryeconomyview_listitem", w("name", text="Advisors", kind="text"), index=1, kind="window")]
+        if self.forts:
+            rows.append(w("countryeconomyview_listitem", w("name", text="Fort Maintenance", kind="text"),
+                          w("value", text=self.forts, kind="text"), index=21, kind="window"))
         if self.interest:
             rows.append(w("countryeconomyview_listitem", w("name", text="Interest", kind="text"),
                           w("value", text=self.interest, kind="text"), index=20, kind="window"))
@@ -1113,7 +1123,7 @@ def with_keys(game: Game, paused: bool = True) -> None:
         return lambda: game.show(t) if fake.window("countryview") else None
 
     fake.keys.update({"f1": game.shield, "1": tab("court"), "3": tab("diplomacy"), "4": tab("economy"),
-                      "k": tab("estates")})
+                      "k": tab("estates"), "6": tab("technology")})
     fake.paused = paused
 
 
@@ -1132,7 +1142,7 @@ async def test_setup_sequence_with_keep_open_reuses_one_country_view(fake: Setup
     assert "zostawiłem otwarty" in body and fake.window("countryview")
     # the only widget click: the military tab (no key); F1 opened, k and 4 switched
     assert [a["selector"] for a in calls_named(fake, "tongs_ui_click")] == ["countryview/countryview_tabs/tab_military"]
-    assert keys_pressed(fake) == ["f1", "k", "4"]
+    assert keys_pressed(fake) == ["f1", "k", "4", "6"]
 
     fake.calls.clear()
     out = await procs.call("game_estates", {"keep_open": True})

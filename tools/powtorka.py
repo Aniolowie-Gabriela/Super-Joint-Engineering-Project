@@ -380,7 +380,7 @@ def knowledge_before(recording: Recording, turn: Turn, folder: Path) -> Any:
 
 async def replay(recording: Recording, turn: Turn, model: Any, files: Any, folder: Path) -> tuple[str, RecordedGame]:
     from eu4_supporter.agent.loop import Agent
-    from eu4_supporter.contracts import TurnFailed, TurnFinished
+    from eu4_supporter.contracts import GameStatus, TurnFailed, TurnFinished
     game = RecordedGame(recording, turn, files)
     events: list[Any] = []
     agent = Agent(game, model, events.append, knowledge=knowledge_before(recording, turn, folder), community=RecordedAdvice(game))
@@ -398,7 +398,8 @@ async def replay(recording: Recording, turn: Turn, model: Any, files: Any, folde
     if number := re.search(r"^\[Stan gry, odczyt nr (\d+)", "\n".join(sent or ()), re.M):   # numery takie jak w radach
         agent._log.next_nr = max(1, int(number[1]) - len(past))
     for date, values in past:
-        agent._log.add(values, date=date, run="powtorka", at=turn.raw["asked"], source=OVERVIEW)
+        agent._remember_state(values, GameStatus("ok", "", date=date, run="powtorka"), OVERVIEW)
+        agent._alert.seen(item.nr for item in agent._alert.items)
     await agent.ask(turn.nr, turn.question)
     end = next((e for e in reversed(events) if isinstance(e, (TurnFinished, TurnFailed))), None)
     return (end.answer_markdown if isinstance(end, TurnFinished) else f"(błąd) {getattr(end, 'message_pl', '?')}"), game

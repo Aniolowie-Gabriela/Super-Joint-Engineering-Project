@@ -1,0 +1,156 @@
+# Progi i zasady EU4 Supportera. Jedyny plik, w którym się je zmienia. Po zmianie włącz program od nowa.
+#
+# [[prog]]: liczy go program przy każdym odczycie gry.
+#   pole      nazwa pola stanu gry (eu4_supporter/state.py, FIELDS)
+#   czesc     który suwak albo która liczba stanu, gdy pole ma ich kilka
+#   ponizej   alert, gdy wartość jest mniejsza          od   alert, gdy wartość jest taka albo większa
+#   wraca     dopiero po powrocie do tej wartości próg może zadziałać jeszcze raz
+#   gorzej_o  o ile musi się pogorszyć, żeby znów o nim mówić, choć był omówiony albo gracz tak chce
+#   kiedy     "pokój", "wojna" albo brak (zawsze); "plan wojny": tylko z bliskim planem wojny
+#   punkty    (technologia) ile punktów władzy musi mieć gracz, żeby w ogóle myśleć o zakupie
+#   zastepuje przypomnienia gry o tym samym, żeby nie mówić dwa razy
+#   bez_przypomnienia  tytuł przypomnienia gry, przy którym próg nie ma sensu
+#   granica   czego nie może spowodować rada Supportera; stoi w kontekście zawsze, gdy znamy wartość
+#   W tekstach: {wartosc} to liczba, {co} to stan albo rodzaj technologii.
+#
+# Nie dodawaj progów o dostępnych akcjach (sprzedaż tytułów) ani o samym posiadaniu pożyczek: tester bierze je celowo.
+
+[[prog]]
+id = "ziemia-korony"
+pole = "ziemie korony"
+ponizej = 20
+wraca = 22
+gorzej_o = 3
+alert = "Ziemia korony {wartosc}%, próg 20%"
+skutek = "autonomia prowincji rośnie co miesiąc o co najmniej 0,1, a podatki spadają o 15%"
+dzialanie = "zająć ziemię stanom (Seize Land), zanim gracz odda im cokolwiek więcej"
+granica = "ziemia korony ma teraz {wartosc}%, a nie może spaść poniżej 20%. Policz razem wszystko, co radzisz: każdy przywilej za ziemię i każdą sprzedaż tytułów"
+zastepuje = ["Low Crownland"]
+# Skutki: common/estate_crown_land/00_bonuses.txt, wersja 1.37.5. Próg: gra i tester.
+
+[[prog]]
+id = "zold-w-pokoju"
+pole = "suwaki budżetu"
+czesc = "Army Maintenance"
+od = 100
+wraca = 60
+gorzej_o = 1000
+kiedy = "pokój"
+alert = "Żołd armii {wartosc}% w pokoju"
+skutek = "gracz płaci pełny żołd, choć nikt nie walczy"
+dzialanie = "jeśli wojna nie jest blisko, zejść z żołdem do zera i wrócić do 100% kilka miesięcy przed wojną, bo morale odrasta powoli"
+# Próg: tester.
+
+[[prog]]
+id = "zold-na-wojnie"
+pole = "suwaki budżetu"
+czesc = "Army Maintenance"
+ponizej = 100
+wraca = 100
+gorzej_o = 20
+kiedy = "wojna"
+alert = "Żołd armii {wartosc}% w czasie wojny"
+skutek = "wojsko ma niższe morale i przegrywa bitwy, które mogłoby wygrać"
+dzialanie = "ustawić żołd armii na 100%"
+
+[[prog]]
+id = "zold-przed-wojna"
+pole = "suwaki budżetu"
+czesc = "Army Maintenance"
+ponizej = 100
+wraca = 100
+gorzej_o = 1000
+kiedy = "plan wojny"
+alert = "Żołd armii {wartosc}%, a wojna jest w planie na najbliższe miesiące"
+skutek = "morale odrasta powoli, więc armia ruszy na wojnę osłabiona"
+dzialanie = "ustawić żołd armii na 100% już teraz"
+
+[[prog]]
+id = "forty-w-pokoju"
+pole = "utrzymanie fortów"
+od = 1
+wraca = 0.5
+gorzej_o = 3
+kiedy = "pokój"
+bez_przypomnienia = "There are mothballed forts in your country!"
+alert = "Forty kosztują {wartosc} dukata miesięcznie w pokoju, żaden nie jest wyłączony"
+skutek = "gracz płaci za forty także tam, gdzie nikt mu nie grozi"
+dzialanie = "wyłączyć forty z dala od zagrożonej granicy, a włączyć je kilka miesięcy przed wojną"
+# Próg: tester.
+
+[[prog]]
+id = "wplyw-stanu"
+pole = "stany"
+czesc = "wpływ"
+od = 90
+wraca = 85
+gorzej_o = 5
+alert = "{co}: wpływ {wartosc}%"
+skutek = "od 100% stan może zacząć przejmować władzę w kraju"
+dzialanie = "nie dawać temu stanowi nowych przywilejów i obniżyć jego wpływ, na przykład zajmując ziemię"
+# 100%: common/disasters/estate_*_disaster.txt, wersja 1.37.5. 90%: tester.
+
+[[prog]]
+id = "technologia"
+pole = "technologia"
+od = 1
+wraca = 1
+gorzej_o = 1000
+punkty = 500
+alert = "Następna technologia {co} jest {wartosc} lat przed czasem"
+skutek = "kosztuje o 10% więcej za każdy rok, a gracz ma już dużo punktów i może chcieć ją kupić"
+dzialanie = "poczekać albo wydać punkty na coś innego, chyba że daje przewagę, której gracz potrzebuje już teraz"
+# 10% za rok: common/defines.lua, TECH_AHEAD_OF_TIME, wersja 1.37.5.
+
+[[prog]]
+id = "punkty-adm"
+pole = "punkty ADM"
+od = 850
+wraca = 750
+gorzej_o = 100
+alert = "Punkty administracyjne {wartosc}, limit 999"
+skutek = "powyżej limitu każdy następny punkt przepada"
+dzialanie = "wydać je: technologia, idee, stabilność, rdzenie albo rozwój prowincji"
+
+[[prog]]
+id = "punkty-dip"
+pole = "punkty DIP"
+od = 850
+wraca = 750
+gorzej_o = 100
+alert = "Punkty dyplomatyczne {wartosc}, limit 999"
+skutek = "powyżej limitu każdy następny punkt przepada"
+dzialanie = "wydać je: technologia, idee albo rozwój prowincji"
+
+[[prog]]
+id = "punkty-mil"
+pole = "punkty MIL"
+od = 850
+wraca = 750
+gorzej_o = 100
+alert = "Punkty wojskowe {wartosc}, limit 999"
+skutek = "powyżej limitu każdy następny punkt przepada"
+dzialanie = "wydać je: technologia, idee, dowódca albo rozwój prowincji"
+# 999: common/defines.lua, POWER_MAX. 85% to propozycja zespołu, nie dane z gry.
+
+
+# Przypomnienia gry, które mówią tylko, że coś da się kliknąć. Nie dostają stanu „nowy” ani „nieomówiony”.
+[przypomnienia]
+mozliwosci = [
+    "You can ", "Can ", "We can ", "National Decisions Available", "Free Policy Available", "You have loans",
+    "Mission fulfilled", "Defender of the Faith", "Enact a Golden Bull", "Countries wish to hire Condottieri",
+]
+
+
+# [[zasada]]: reguła ogólna bez liczby. Działa dopiero z zatwierdzona = true, wtedy trafia do polecenia modelu.
+# Propozycje z ocen testera 1-3 wypisuje tools/reguly.py; są też w paczce testera (propozycje-regul.toml).
+
+[[zasada]]
+zatwierdzona = false
+tresc = "Nie radź nadania trzech przywilejów naraz: policz razem, ile ziemi korony i absolutyzmu zabiorą."
+skad = "Francja 27.12 (ocena 2) i Kastylia 29.12 (ocena 1), ta sama rada"
+
+[[zasada]]
+zatwierdzona = false
+tresc = "Nie radź żołdu armii ustawionego na pół: w pokoju bez planu wojny zero, przed wojną i w jej trakcie 100%."
+skad = "Francja 28.12 (ocena 2) i Kastylia 29.12, ta sama rada"

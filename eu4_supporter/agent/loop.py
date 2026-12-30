@@ -13,10 +13,12 @@ from typing import Any, Callable
 import jsonschema
 
 from eu4_supporter import api_log
+from eu4_supporter import rules
 from eu4_supporter.advice import DONE, REFUSED, AdviceLog
-from eu4_supporter.agent.marks import MarkFilter, advice_marks, split_marks, unreadable_advice
+from eu4_supporter.agent.marks import MarkFilter, advice_marks, alert_marks, split_marks, unreadable_advice
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT, game_context_line
 from eu4_supporter.agent.spoken import SpokenSplitter, first_words, split_spoken
+from eu4_supporter.alerts import AlertLog
 from eu4_supporter.community.tools import (
     COMMUNITY_NAMES, PROGRESS_NOTES as COMMUNITY_NOTES, CommunityTools, not_configured as community_not_configured,
 )
@@ -150,6 +152,8 @@ class Agent:
         self._failed_summaries = 0
         self._log = StateLog()              # odczyty i rady, gdy nie widać kampanii
         self._advice = AdviceLog()
+        self._alert = AlertLog()
+        self._all_alerts = True             # nowa rozmowa, inna kampania, streszczenie: pełna lista alertów
 
     def reset(self) -> None:
         self._stop_tidying()
@@ -197,6 +201,7 @@ class Agent:
         if summary:
             self.history = [{"role": "assistant", "content": summary}, *history[-2 * KEPT:]]
             self._context, self._failed_summaries = 0, 0
+            self._all_alerts = True
             log.info("rozmowa streszczona")
             return
         self._failed_summaries += 1
@@ -211,12 +216,18 @@ class Agent:
             agreed = NO_DECISIONS   # gracz cofnął jedyny wpis albo program go odrzucił
         return [text_block(text) for text in (agreed, self._advices.for_model(date)) if text]
 
-    def _keep_advice(self, turn_id: int, answer: str, question: str, status: GameStatus, shown: Book | None) -> None:
+    def _keep_advice(self, turn_id: int, answer: str, question: str, status: GameStatus, shown: Book | None,
+                     alerts_shown: Sequence[int]) -> None:
         """``shown``: kampania, z której listę widział model. Wyjście do menu przed końcem odpowiedzi jej nie zmienia."""
         book = shown if shown is not None and self.memory.book is shown else self._book
         marks = advice_marks(answer)
+        alerts = book.alerts if book is not None else self._alert
         if book is not shown:   # rozpoznana w trakcie odpowiedzi: numery dotyczą innej listy
             marks = [mark for mark in marks if mark.nr is None]
+        else:
+            alerts.seen(alerts_shown)
+            for line in alerts.apply(alert_marks(answer), question):
+                self._note(turn_id, f"ALERT: {line}")
         log_, states = (book.advice, book.state) if book is not None else (self._advice, self._log)
         for line in log_.apply(marks, question, date=status.date, run=status.run, read=states.next_nr - 1):
             self._note(turn_id, f"RADA: {line}")
@@ -245,14 +256,30 @@ class Agent:
     def _states(self) -> StateLog:
         return self._book.state if self._book is not None else self._log
 
-    def _remember_state(self, values: dict[str, str], status: GameStatus, source: str) -> tuple[int, str]:
-        return self._states.add(values, date=status.date, run=status.run, source=source,
-                                at=self.clock().isoformat(timespec="seconds"))
+    @property
+    def _alerts(self) -> AlertLog:
+        return self._book.alerts if self._book is not None else self._alert
 
-    async def _state_block(self, turn_id: int, status: GameStatus, country: str | None, question: str) -> str:
-        """Świeży stan gry przy każdym pytaniu, żeby model nie odpowiadał z pamięci. Czyta program, nie model."""
+    def _remember_state(self, values: dict[str, str], status: GameStatus, source: str) -> tuple[int, str]:
+        nr, changes = self._states.add(values, date=status.date, run=status.run, source=source,
+                                       at=self.clock().isoformat(timespec="seconds"))
+        checked = rules.check(self._states.now(status.run), values, status.date)
+        self._alerts.update(checked, date=status.date, run=status.run, changes=changes)
+        return nr, changes
+
+    def _alert_block(self, whole: bool, run: str | None) -> tuple[str, list[int]]:
+        """Alerty ze stanem i granice rad. Numery: które alerty model zobaczy."""
+        now = self._states.now(run)
+        text, numbers = self._alerts.for_model(full=whole or self._all_alerts)
+        possible = rules.possible(now)
+        lines = [text, rules.limits(now), f"Gra podpowiada, że da się kliknąć: {'; '.join(possible)}." if possible else ""]
+        return "\n".join(line for line in lines if line), numbers
+
+    async def _state_block(self, turn_id: int, status: GameStatus, country: str | None, question: str) -> tuple[str, str, list[int]]:
+        """Świeży stan gry przy każdym pytaniu, żeby model nie odpowiadał z pamięci. Czyta program, nie model.
+        Zwraca (stan, alerty, numery pokazanych alertów)."""
         if status.code != "ok":
-            return game_context_line(date=status.date, country=country, paused=status.paused, problem=status.message_pl)
+            return game_context_line(date=status.date, country=country, paused=status.paused, problem=status.message_pl), "", []
         whole = about_the_whole(question)
         if whole:
             self.sink(Progress(turn_id, GAME_READ_NOTE))
@@ -264,13 +291,14 @@ class Agent:
         if outcome.is_error or not text:
             log.warning("Automatyczny odczyt stanu gry się nie udał: %s", text[:200])
             line = game_context_line(date=status.date, country=country, paused=status.paused)
-            return f"{line}\n{STATE_FAILED}"
+            return f"{line}\n{STATE_FAILED}", "", []
         nr, changes = self._remember_state(outcome.values, status, STATE_TOOL)
         if self.community is not None:
             self.community.situation.state(text, whole)
-        return "\n".join(part for part in (
-            state_head(nr, date=status.date, country=country, paused=status.paused, whole=whole), text,
+        state = "\n".join(part for part in (
+            state_head(nr, date=status.date, country=country, paused=status.paused, whole=whole), without_reminders(text),
             self._states.older(status.run, outcome.values), changes) if part)
+        return state, *self._alert_block(whole, status.run)
 
     async def ask(self, turn_id: int, question: str) -> None:
         """Obsługuje jedno pytanie. Wszystko, co gracz ma zobaczyć, idzie przez ``sink``."""
@@ -304,10 +332,11 @@ class Agent:
             country = status.player_name or status.player_tag
             if status.player_name and status.player_tag and status.player_tag not in status.player_name:
                 country = f"{status.player_name} ({status.player_tag})"  # tag dla narzędzi (community_research)
-            context = await self._state_block(turn_id, status, country, question)
+            context, alerts, alerts_shown = await self._state_block(turn_id, status, country, question)
             shown, lists = self._book, self._campaign_blocks(status.date)
             asked, told = asked_text(status.date, question, before), len(before)
-            self.messages = [*past(history), {"role": "user", "content": [*lists, text_block(context), text_block(asked)]}]
+            now = [text_block(text) for text in (context, alerts, asked) if text]
+            self.messages = [*past(history), {"role": "user", "content": [*lists, *now]}]
             self._context = 0
 
             answer, sources, marks, asks, last_text = "", (), [], False, ""
@@ -389,7 +418,8 @@ class Agent:
                 for line in self.memory.apply(turn_id, question, marks, book):
                     self._note(turn_id, f"PAMIĘĆ: {line}")
             if self.history is history and (self.memory is None or self.memory.switches == self._switches):
-                self._keep_advice(turn_id, last_text, question, status, shown)
+                self._keep_advice(turn_id, last_text, question, status, shown, alerts_shown)
+                self._all_alerts = False
             if draft:
                 calls = tuple(draft.values())
                 self.proposal = Proposal(turn_id, calls, status.run, status.player_tag, time.monotonic(), not asks,
@@ -751,6 +781,11 @@ def api_tool(spec: ToolSpec) -> dict[str, Any]:
     if spec.name in ON_DEMAND:
         tool["defer_loading"] = True
     return tool
+
+
+def without_reminders(text: str) -> str:
+    """Przypomnienia gry idą osobno, ze stanem (``AlertLog``). Druga, goła lista zachęcałaby do odhaczania."""
+    return "\n".join(line for line in text.split("\n") if not line.startswith("Przypomnienia gry ("))
 
 
 def asked_text(date: str | None, question: str, notes: Sequence[str] = ()) -> str:

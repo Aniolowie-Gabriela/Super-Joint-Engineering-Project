@@ -14,7 +14,7 @@ from eu4_supporter.agent.marks import advice_marks
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT
 from eu4_supporter.config import MAX_AGENT_STEPS
 from eu4_supporter.contracts import (
-    AnswerDelta, ConversationReset, GameStatus, MemoryNote, ModelError, ModelTurn, Progress, Spoken, ToolSpec, ToolUse, TurnFailed,
+    AnswerDelta, ConversationReset, GameStatus, MemoryNote, ModelError, ModelTurn, Progress, Spoken, ToolOutcome, ToolSpec, ToolUse, TurnFailed,
     TurnFinished,
 )
 from eu4_supporter.game.bridge import ADVISOR_TOOLS, CONSENT_TOOLS
@@ -492,3 +492,46 @@ async def test_a_number_from_the_old_list_does_not_touch_the_recognised_campaign
     model.stream_turn = slow
     await agent.ask(2, "Zrobione, co dalej?")
     assert [a.status for a in other.advice.items] == ["czeka"]
+
+
+# --------------------------------------------------------------------------- alerty
+
+class Alarmed(Bridge):
+    crown = "19%"
+
+    async def state(self, whole: bool):
+        return ToolOutcome([{"type": "text", "text": f"Kraj: złoto 120.\nPrzypomnienia gry (1): Za mało rywali.\nZiemie korony: {self.crown}."}],
+                           values={"złoto": "120", "przypomnienia gry": "Za mało rywali (Too few rivals)", "ziemie korony": self.crown})
+
+
+async def test_alerts_stand_between_the_state_and_the_question_and_quiet_down_once_told(world: World):
+    world.save(date="1450.5.1")
+    await world.see(status(date="1450.5.1"), times=2)
+    agent, model, _, notes = make([
+        text_turn('Zajmij ziemię.\n<alert nr="1" status="omówiony"/>'), text_turn("Tak."), text_turn("Oto całość."),
+        text_turn('Dobrze.\n<alert nr="2" status="gracz tak chce" cytat="Rywali celowo nie ustawiam"/>')], memory=world.memory)
+    agent.bridge = Alarmed()
+    await agent.ask(1, "Mogę wziąć kredyt?")
+    state, alerts, asked = texts(model.seen[0][-1])[-3:]
+    assert state.startswith("[Stan gry, odczyt nr 1") and "Przypomnienia gry (" not in state and asked.endswith("Mogę wziąć kredyt?")
+    assert "alert nr 1 | PRÓG | nowy" in alerts and "alert nr 2 | przypomnienie gry | nowy" in alerts
+    assert "nie może spaść poniżej 20%" in alerts and any("ALERT: zapisane" in note for note in notes)
+    await agent.ask(2, "A jaki kredyt?")
+    alerts = texts(model.seen[1][-1])[-2]
+    assert "alert nr 1 |" not in alerts and "Poza listą: 1" in alerts and "alert nr 2 | przypomnienie gry | trwa, nieomówiony" in alerts
+    await agent.ask(3, "Co jeszcze muszę zrobić?")
+    assert "alert nr 1 | PRÓG | omówiony | od 1450.5.1" in texts(model.seen[2][-1])[-2]
+    await agent.ask(4, "Rywali celowo nie ustawiam.")
+    again, model, _, _ = make([text_turn("Tak.")], memory=world.start())
+    again.bridge = Alarmed()
+    await again.ask(1, "Mogę wziąć kredyt?")   # po ponownym włączeniu pierwsze pytanie dostaje pełną listę
+    alerts = texts(model.seen[-1][-1])[-2]
+    assert "gracz tak chce | od 1450.5.1" in alerts and "gracz: „Rywali celowo nie ustawiam”" in alerts
+
+
+async def test_a_failed_answer_leaves_the_alerts_new():
+    agent, model, _, _ = make([ModelError("Błąd", "x"), text_turn("Tak.")])
+    agent.bridge = Alarmed()
+    for turn in (1, 2):
+        await agent.ask(turn, "Mogę wziąć kredyt?")
+    assert "alert nr 1 | PRÓG | nowy" in texts(model.seen[-1][-1])[-2]

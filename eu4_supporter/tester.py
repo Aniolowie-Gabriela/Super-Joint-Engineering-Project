@@ -65,9 +65,9 @@ def _entries() -> list[dict[str, Any]]:
     return found
 
 
-def summary() -> list[dict[str, Any]]:
+def summary(entries: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Tury z ostatnią oceną i notatką; na końcu uwagi do całego testu."""
-    entries = _entries()
+    entries = _entries() if entries is None else entries
     last: dict[tuple[str, Any, Any], Any] = {}
     for e in entries:
         if e.get("kind") in OPINIONS:
@@ -115,6 +115,7 @@ def export(target: Path, now: datetime | None = None) -> tuple[Path, int] | None
 
     Klucze API i nazwa konta Windows są wycinane."""
     from eu4_supporter.agent.prompts import SYSTEM_PROMPT
+    from eu4_supporter.rules import proposals
     from eu4_supporter.talk_log import KEYS
     rows = summary()
     if not rows:
@@ -133,6 +134,7 @@ def export(target: Path, now: datetime | None = None) -> tuple[Path, int] | None
     try:
         with ZipFile(tmp, "w", ZIP_DEFLATED) as archive:
             archive.writestr("oceny.csv", clean(_table(rows)))
+            archive.writestr("propozycje-regul.toml", clean(proposals(rows)))
             for file in sorted(files):
                 archive.writestr(file.relative_to(root).as_posix(), clean(file.read_text(encoding="utf-8", errors="replace")))
             archive.writestr("polecenie.txt", SYSTEM_PROMPT)

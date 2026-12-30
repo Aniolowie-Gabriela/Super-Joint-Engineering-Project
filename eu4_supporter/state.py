@@ -24,11 +24,11 @@ WINDOW_FIELDS = ("bilans", "ziemie korony")
 LISTS = ("rywale", "sojusze", "małżeństwa", "poddani", "wojny", "doradcy", "przypomnienia gry")
 """Pola z listą rozdzieloną średnikami: pokazujemy, co doszło i co zniknęło."""
 FIELDS = (
-    "złoto", "bilans", "dochody", "wydatki", "odsetki", "siła robocza", "stabilność", "prestiż", "legitymizacja", "korupcja",
+    "złoto", "bilans", "dochody", "wydatki", "odsetki", "utrzymanie fortów", "technologia", "siła robocza", "stabilność", "prestiż", "legitymizacja", "korupcja",
     "punkty ADM", "punkty DIP", "punkty MIL", "ziemie korony", "stany", "suwaki budżetu", *LISTS,
 )
 JUMPS = {"złoto": 50, "siła robocza": 1000, "punkty ADM": 50, "punkty DIP": 50, "punkty MIL": 50, "prestiż": 10,
-         "legitymizacja": 10, "bilans": 2}
+         "legitymizacja": 10, "bilans": 2, "utrzymanie fortów": 1}
 """Od jakiej różnicy podajemy poprzednią wartość (i musi to być co najmniej ćwierć poprzedniej). Reszta pól: przy
 każdej zmianie."""
 QUIET = frozenset({"dochody", "wydatki", "odsetki", "stany", "suwaki budżetu"})

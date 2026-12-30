@@ -80,7 +80,9 @@ from eu4_supporter.game.procedures import (
 
 # --------------------------------------------------------------------------- limits
 
-CAP_OVERVIEW = 220
+CAP_OVERVIEW = 240
+EXPENSES_PL = {"interest": "odsetki od pożyczek", "fort maintenance": "utrzymanie fortów"}
+"""Expenses the budget line names; each is a row of the economy view (measured 1.37.5, English UI)."""
 CAP_BRIEF = 70
 NEW_ALERTS, NEW_ALERTS_BRIEF = 5, 2   # tooltips of new alert icons per read (up to 12 steps each, once per icon)
 CAP_SETUP = 200
@@ -743,6 +745,7 @@ class CountrySetup:
             sliders: list[Slider] | None = None
             finance = ""
             generals: tuple[str, bool] | None = None
+            technology: list[tuple[str, str, str]] = []
             view = ""
             remaining: list[str] = []
             failed = True
@@ -756,6 +759,7 @@ class CountrySetup:
                         "estates": ("stany", lambda: self._read_estates(run)),
                         "economy": ("gospodarka", lambda: self._economy(run)),
                         "military": ("generałowie", lambda: self._generals(run)),
+                        "technology": ("technologia", lambda: self._technology(run)),
                     }
                     # the tab already shown first; the court last, where the next step (advisors) starts
                     order = sorted(readers, key=lambda t: (t != current, t == "court"))
@@ -772,6 +776,7 @@ class CountrySetup:
                     advisors, estates = got.get("court"), got.get("estates")
                     finance, sliders = got.get("economy") or ("", None)
                     generals = got.get("military")
+                    technology = got.get("technology") or []
                     self._saw_country(top, estates, sliders, generals)
                 failed = False
             finally:
@@ -812,6 +817,9 @@ class CountrySetup:
                 label, can = generals
                 lines.append(f"Generałowie: {label or '?'}; rekrutacja generała (50 MIL): "
                              f"{'dostępna' if can else 'niedostępna'}.")
+            if technology:
+                lines.append("Technologia (poziom; dopłata do ceny następnego, zwykle za wyprzedzanie czasu i brak instytucji): "
+                             + ", ".join(f"{kind} {level}" + (f" ({extra})" if extra else "") for kind, level, extra in technology) + ".")
             lines += notes
             if players and view:
                 where = f" na zakładce {TABS_PL[current]}" if current else ""
@@ -825,6 +833,8 @@ class CountrySetup:
                 lines.append(f"Zostały otwarte okna: {', '.join(remaining)}.")
             outcome = _outcome(lines, "Sprawdziłem stan kraju")
             outcome.values = self._values(top, seen_alerts, wars, diplomacy, tag, finance, sliders, advisors, estates)
+            if technology:
+                outcome.values["technologia"] = ", ".join(f"{kind} {level}" for kind, level, _ in technology)
             return outcome
 
         return await self.p._guarded(CAP_OVERVIEW, body)
@@ -891,7 +901,8 @@ class CountrySetup:
 
     def _alert_names(self, alerts: Iterable[_Alert]) -> list[str]:
         """An icon without a name says nothing to the model, so it is only counted (``_alerts_line``)."""
-        return [self.p._title_pl(a.known_title) or a.known_title for a in alerts if a.known_title]
+        return [f"{name} ({a.known_title})" if (name := self.p._title_pl(a.known_title)) else a.known_title
+                for a in alerts if a.known_title]
 
     @staticmethod
     def _wars_line(wars: list[str]) -> str:
@@ -1083,11 +1094,23 @@ class CountrySetup:
         nodes = await run.tree(VIEWS["economy"], depth=3, every=True)
         parts = [f"{pl} {text}" for name, pl in (("incomes_total", "dochody"), ("expenses_total", "wydatki"),
                                                  ("balance", "bilans")) if (text := _text(_named(nodes, name)))]
-        for row in _walk(nodes):
-            if _base(row) == "countryeconomyview_listitem" and "interest" in _norm(_text(_child(row, "name"))):
-                if value := _text(_child(row, "value")):
-                    parts.append(f"odsetki od pożyczek {value}")
+        for row in _rows(nodes, "countryeconomyview_listitem"):
+            if (name := EXPENSES_PL.get(_norm(_text(_child(row, "name"))))) and (value := _text(_child(row, "value"))):
+                parts.append(f"{name} {value}")
         return ("Budżet miesięczny: " + ", ".join(parts) + "." if parts else ""), sliders
+
+    async def _technology(self, run: _Run) -> list[tuple[str, str, str]]:
+        """(ADM/DIP/MIL, level, what the next one costs extra) from the technology view."""
+        nodes = await self._tree_until(run, VIEWS["technology"], depth=4)
+        found = []
+        for kind in ("ADM", "DIP", "MIL"):
+            table = _named(nodes, f"countrytechnologyview_table_{kind.lower()}_tech")
+            level = _text(_child(table, "current_tech_level"))
+            if level.isdecimal():
+                found.append((kind, level, _text(_child(table, "time_value"))))
+        if not found:
+            raise _Fail("Nie widzę poziomów technologii.", "countrytechnologyview: no current_tech_level")
+        return found
 
     async def _wars(self, run: _Run) -> list[str]:
         """The war score of each war, from the shields at the bottom right."""

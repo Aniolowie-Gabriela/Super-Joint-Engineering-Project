@@ -1,7 +1,8 @@
 """Ukryte znaczniki na końcu odpowiedzi: tak model zapisuje coś w kampanii bez dodatkowego zapytania.
 
 ``<ustalenie cytat="słowa gracza">Gracz …</ustalenie>`` to decyzja gracza, a ``<rada podstawa="…">…</rada>`` rada
-Supportera. Gracz znaczników nie widzi, a o tym, czy wpis wejdzie, decyduje kod (``memory.py`` i ``advice.py``).
+Supportera, a ``<alert nr="3" status="omówiony"/>`` mówi, o którym alercie była mowa. Gracz znaczników nie widzi, a o
+tym, czy wpis wejdzie, decyduje kod (``memory.py``, ``advice.py`` i ``alerts.py``).
 """
 
 from __future__ import annotations
@@ -9,15 +10,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-TAGS = ("<ustalenie", "<rada")
-_START = re.compile(r"<(?:ustalenie|rada)(?!\w)", re.I)
-_WHOLE = re.compile(r"""\s*<(ustalenie|rada)(?!\w)(?:"[^"]*"|[^">/]|/(?!>))*(?:/>|>(?:(?!<(?:ustalenie|rada)(?!\w)).)*?</\1\s*>)""",
-                    re.S | re.I)
+_NAMES = ("ustalenie", "rada", "alert")
+TAGS = tuple(f"<{name}" for name in _NAMES)
+_ANY = "|".join(_NAMES)
+_START = re.compile(rf"<(?:{_ANY})(?!\w)", re.I)
+_WHOLE = re.compile(rf"""\s*<({_ANY})(?!\w)(?:"[^"]*"|[^">/]|/(?!>))*(?:/>|>(?:(?!<(?:{_ANY})(?!\w)).)*?</\1\s*>)""", re.S | re.I)
 """Cały znacznik, także pusty ``<rada nr="1" status="zrobiona"/>``."""
 MAX_MARKS = 3
 MAX_ADVICE = 8
+MAX_ALERTS = 12
 _MARK = re.compile(r'<ustalenie(?:\s+nr="(\d{1,4})")?(?:\s+cytat="(.*?)")?\s*(?:/>|>(.*?)</ustalenie>)', re.S | re.I)
 _ADVICE = re.compile(r'<rada((?:\s+\w+="[^"]*")*)\s*(?:/>|>((?:(?!<rada).)*?)</rada>)', re.S | re.I)
+_ALERT = re.compile(r'<alert((?:\s+\w+="[^"]*")*)\s*/?>', re.S | re.I)
 _ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 
 
@@ -35,6 +39,13 @@ class AdviceMark:
     basis: str = ""    # wartości, na których rada się opiera
     status: str = ""
     quote: str = ""    # słowa gracza, gdy radę przyjął albo odrzucił
+
+
+@dataclass(frozen=True)
+class AlertMark:
+    nr: int
+    status: str
+    quote: str = ""    # słowa gracza, gdy sam tak chce
 
 
 def split_marks(answer: str) -> tuple[str, list[Mark]]:
@@ -58,6 +69,15 @@ def advice_marks(answer: str) -> list[AdviceMark]:
         found.append(AdviceMark(int(nr) if nr else None, _line(text), said.get("podstawa", ""), said.get("status", ""),
                                 said.get("cytat", "")))
     return found[:MAX_ADVICE]
+
+
+def alert_marks(answer: str) -> list[AlertMark]:
+    found = []
+    for attributes in _ALERT.findall(answer):
+        said = {name: _line(value) for name, value in _ATTRIBUTE.findall(attributes)}
+        if said.get("nr", "").isdecimal():
+            found.append(AlertMark(int(said["nr"]), said.get("status", ""), said.get("cytat", "")))
+    return found[:MAX_ALERTS]
 
 
 def unreadable_advice(answer: str) -> int:

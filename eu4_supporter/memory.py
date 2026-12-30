@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from eu4_supporter.advice import Advice, AdviceLog
+from eu4_supporter.alerts import AlertLog, Watch
 from eu4_supporter.agent.marks import Mark
 from eu4_supporter.campaign import Save, campaign_key, date_key, read_save, save_folders, saves
 from eu4_supporter.config import data_dir, replace_file
@@ -143,11 +144,12 @@ class Book:
     entries: list[Entry] = field(default_factory=list)
     state: StateLog = field(default_factory=StateLog)
     advice: AdviceLog = field(default_factory=AdviceLog)
+    alerts: AlertLog = field(default_factory=AlertLog)
 
     @property
     def worth_keeping(self) -> bool:
-        """Same odczyty nie są warte pliku: każde zajrzenie do gry na próbę zostawiałoby po sobie nową kampanię."""
-        return bool(self.entries or self.advice.items)
+        """Same odczyty i alerty nie są warte pliku: każde zajrzenie do gry na próbę zostawiałoby po sobie nową kampanię."""
+        return bool(self.entries or self.advice.items or any(alert.wanted for alert in self.alerts.items))
 
 
 @dataclass(frozen=True)
@@ -320,6 +322,7 @@ class CampaignMemory:
         book.entries = [entry for entry in book.entries if entry not in mine]
         target.advice.take(advice)
         book.advice.items = [item for item in book.advice.items if item not in advice]
+        target.alerts.merge(book.alerts.items if book.key is None else [i for i in book.alerts.items if i.run == self._run])
         target.state.take(reads)
         book.state = StateLog([read for read in book.state.reads if read.run != self._run], book.state.next_nr)
         self.book = target
@@ -350,7 +353,8 @@ class CampaignMemory:
             return Book(book_id, raw.get("key"), str(raw.get("tag", "")), str(raw.get("country", "")), raw.get("last_date"),
                         max([int(raw.get("next_nr", 1)), *(e.nr + 1 for e in entries)]), entries,
                         StateLog(reads, int(raw.get("next_read", 1))),
-                        AdviceLog([Advice(**item) for item in raw.get("advice", ())], int(raw.get("next_advice", 1))))
+                        AdviceLog([Advice(**item) for item in raw.get("advice", ())], int(raw.get("next_advice", 1))),
+                        AlertLog([Watch(**item) for item in raw.get("alerts", ())], int(raw.get("next_alert", 1))))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -399,6 +403,7 @@ class CampaignMemory:
                 "id": book.id, "key": book.key, "tag": book.tag, "country": book.country, "last_date": book.last_date,
                 "next_nr": book.next_nr, "entries": [asdict(entry) for entry in book.entries],
                 "next_advice": book.advice.next_nr, "advice": [asdict(item) for item in book.advice.items],
+                "next_alert": book.alerts.next_nr, "alerts": [asdict(item) for item in book.alerts.items],
                 "next_read": book.state.next_nr, "reads": [asdict(read) for read in book.state.reads]})
             if book is self.book:
                 self._bind_run()
