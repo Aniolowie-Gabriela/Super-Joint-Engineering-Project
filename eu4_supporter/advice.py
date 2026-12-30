@@ -23,8 +23,12 @@ OPEN = (WAITS, TAKEN)
 MIN_TEXT, MAX_TEXT = 8, 220
 MAX_NEW = 3
 MAX_SHOWN = 30
-"""Tyle rad widzi model przy pytaniu, najpierw niezamknięte. Resztę ma pod ręką w ``campaign_history``."""
+"""Niezamknięte rady widzi model zawsze, a do tylu wpisów dopełniamy zamkniętymi. Resztę podaje ``campaign_history``."""
+MAX_OPEN = 100
+"""Bezpiecznik: ok. 7 tys. tokenów w każdym pytaniu."""
 MAX_KEPT = 300
+
+_BRACKETS = str.maketrans("[]{}", "()()")   # lista stoi w nawiasie kwadratowym
 
 HEAD = ("[Twoje wcześniejsze rady z tej kampanii i to, co gracz z nimi zrobił. „czeka” znaczy, że nie wiadomo, czy ich "
         "posłuchał. Obowiązuje tylko ta, najnowsza lista.")
@@ -40,6 +44,7 @@ class Advice:
     read: int              # numer odczytu stanu gry, przy którym powstała
     status: str = WAITS
     said: str = ""         # decyzja gracza jego słowami
+    changed: str | None = None   # kiedy w grze dostała ten status
 
     @property
     def line(self) -> str:
@@ -65,24 +70,31 @@ class AdviceLog:
             if mark.nr is None:
                 new += 1
                 self.items.append(Advice(self.next_nr, _cut(mark.text), _cut(mark.basis), date, run, read,
-                                         mark.status or WAITS, _cut(mark.quote)))
+                                         mark.status or WAITS, _cut(mark.quote), date if mark.status else None))
                 self.next_nr += 1
                 continue
-            self.items = [replace(item, status=mark.status or item.status, said=_cut(mark.quote) or item.said,
-                                  text=_cut(mark.text) or item.text, basis=_cut(mark.basis) or item.basis)
+            self.items = [replace(item, text=_cut(mark.text) or item.text, basis=_cut(mark.basis) or item.basis)
                           if item.nr == mark.nr else item for item in self.items]
+            if mark.status:
+                self.settle(mark.nr, mark.status, _cut(mark.quote), date)
         self.items = self.items[-MAX_KEPT:]
         return report
+
+    def settle(self, nr: int, status: str, said: str, date: str | None) -> None:
+        self.items = [replace(item, status=status, said=said or item.said, changed=date or item.date) if item.nr == nr else item
+                      for item in self.items]
 
     def _problem(self, mark: AdviceMark, question: str, new: int) -> str:
         if mark.status and mark.status not in STATUSES:
             return "nieznany status"
-        if re.search(r"https?://|www\.|[<>\[\]{}]", mark.text + mark.basis):
+        if re.search(r"https?://|www\.|</?[a-z]", mark.text + mark.basis, re.I):   # sam znak „< 20%” jest w porządku
             return "adres albo znaczniki"
         if mark.status in (TAKEN, REFUSED) and not mark.quote:
             return "decyzja bez słów gracza"
         if mark.quote and not _contains(question, mark.quote):
             return "gracz tego nie powiedział"
+        if mark.status in (TAKEN, REFUSED) and not _decided(mark.quote, question):
+            return "to nie jest decyzja gracza"
         if mark.nr is not None:
             return "" if any(item.nr == mark.nr for item in self.items) else "nie ma takiego numeru"
         if len(mark.text) < MIN_TEXT:
@@ -101,9 +113,11 @@ class AdviceLog:
     def for_model(self, date: str | None) -> str:
         if not self.items:
             return ""
-        newest = sorted(self.items, key=lambda item: (item.status in OPEN, item.nr))[-MAX_SHOWN:]
-        left = len(self.items) - len(newest)
-        return "\n".join([HEAD, *self._lines(newest, date),
+        opened = [item for item in self.items if item.status in OPEN][-MAX_OPEN:]
+        closed = [item for item in self.items if item.status not in OPEN]
+        shown = opened + closed[max(0, len(closed) - max(0, MAX_SHOWN - len(opened))):]
+        left = len(self.items) - len(shown)
+        return "\n".join([HEAD, *self._lines(shown, date),
                           *([f"Starszych rad: {left}, podaje je campaign_history."] if left else [])]) + "]"
 
     def history(self, date: str | None) -> str:
@@ -113,9 +127,14 @@ class AdviceLog:
 
     @staticmethod
     def _lines(items: Iterable[Advice], date: str | None) -> list[str]:
-        return [item.line + (" | później niż teraz w grze: gracz wczytał starszy zapis"
-                             if date and date_key(item.date) > date_key(date) else "")
-                for item in sorted(items, key=lambda item: item.nr)]
+        def later(item: Advice) -> str:
+            if date and date_key(item.date) > date_key(date):
+                return " | później niż teraz w grze: gracz wczytał starszy zapis"
+            if date and item.changed and date_key(item.changed) > date_key(date):
+                return f" | „{item.status}” dopiero {item.changed}, później niż teraz w grze: gracz wczytał starszy zapis, sprawdź to"
+            return ""
+
+        return [item.line + later(item) for item in sorted(items, key=lambda item: item.nr)]
 
 
 def _words(text: str) -> list[str]:
@@ -127,5 +146,11 @@ def _contains(question: str, quote: str) -> bool:
     return bool(wanted) and any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
 
 
+def _decided(quote: str, question: str) -> bool:
+    from eu4_supporter.memory import decided   # memory importuje ten moduł
+    return decided(quote, question)
+
+
 def _cut(text: str) -> str:
+    text = text.translate(_BRACKETS)
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1].rstrip() + "…"

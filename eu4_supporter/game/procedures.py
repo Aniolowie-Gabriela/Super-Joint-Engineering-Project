@@ -1248,7 +1248,7 @@ def _told(outcome: ToolOutcome, what_pl: str) -> ToolOutcome:
             said = f"{what_pl}: {clicked}{said[:1].lower()}{said[1:]}"
         said += " Sprawdź w grze, zanim spróbujesz jeszcze raz."
     summary = ui_reader.clean_text(said, limit=SUMMARY_CHARS)
-    return ToolOutcome([{"type": "text", "text": "\n".join(lines)}], outcome.is_error, summary, outcome.changed)
+    return ToolOutcome([{"type": "text", "text": "\n".join(lines)}], outcome.is_error, summary, outcome.changed, outcome.values)
 
 
 @dataclass
@@ -1488,8 +1488,9 @@ class GameProcedures:
         return CountrySetup(self)
 
     async def state(self, whole: bool) -> ToolOutcome:
-        """The country, sent with every question: ``whole`` opens the country view, without it no window opens."""
-        return await (self._setup().overview() if whole else self._setup().brief())
+        """The country, sent with every question: ``whole`` opens the country view (and leaves it as the player had it),
+        without it no window opens."""
+        return await (self._setup().overview(restore=True) if whole else self._setup().brief())
 
     async def _guarded(self, cap: int, body: Callable[[_Run], Awaitable[ToolOutcome]],
                        acts: bool = False) -> ToolOutcome:

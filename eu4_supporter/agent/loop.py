@@ -6,15 +6,15 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Iterator, Sequence
 from datetime import datetime
 from typing import Any, Callable
 
 import jsonschema
 
 from eu4_supporter import api_log
-from eu4_supporter.advice import AdviceLog
-from eu4_supporter.agent.marks import MarkFilter, advice_marks, split_marks
+from eu4_supporter.advice import DONE, REFUSED, AdviceLog
+from eu4_supporter.agent.marks import MarkFilter, advice_marks, split_marks, unreadable_advice
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT, game_context_line
 from eu4_supporter.agent.spoken import SpokenSplitter, first_words, split_spoken
 from eu4_supporter.community.tools import (
@@ -76,6 +76,7 @@ CACHED = {"type": "ephemeral"}
 LAST_STEP = ("[To był ostatni krok z narzędziami przy tym pytaniu. Odpowiedz graczowi teraz z tego, co masz, i powiedz mu "
              "jednym zdaniem, czego ważnego nie sprawdziłeś.]")
 NO_MORE_STEPS = "NIE WYKONANE: limit kroków przy tym pytaniu się skończył. Odpowiedz graczowi z tego, co już masz."
+NO_DECISIONS = "[Lista ustaleń jest teraz pusta: znaczniki <ustalenie> z twoich wcześniejszych odpowiedzi nie obowiązują.]"
 STOPPED = ("(Gracz zatrzymał mnie w trakcie. Niczego w grze nie zmieniłem, a jeśli przygotowałem propozycję, to "
            "przepadła.)")
 
@@ -149,6 +150,7 @@ class Agent:
         self._failed_summaries = 0
         self._log = StateLog()              # odczyty i rady, gdy nie widać kampanii
         self._advice = AdviceLog()
+        self._advised: tuple[AdviceLog, list[int]] | None = None   # rady z ostatniej odpowiedzi
 
     def reset(self) -> None:
         self._stop_tidying()
@@ -206,14 +208,34 @@ class Agent:
     def _campaign_blocks(self, date: str | None) -> list[dict[str, Any]]:
         """Ustalenia gracza i rady Supportera: zawsze cała aktualna lista."""
         agreed = self.memory.for_model(date) if self.memory is not None else ""
+        if not agreed and self._book is not None and any("<ustalenie" in text for text in past_texts(self.history)):
+            agreed = NO_DECISIONS   # gracz cofnął jedyny wpis albo program go odrzucił
         return [text_block(text) for text in (agreed, self._advices.for_model(date)) if text]
 
-    def _keep_advice(self, turn_id: int, answer: str, question: str, status: GameStatus) -> None:
-        for line in self._advices.apply(advice_marks(answer), question, date=status.date, run=status.run,
-                                        read=self._states.next_nr - 1):
+    def _keep_advice(self, turn_id: int, answer: str, question: str, status: GameStatus, shown: Book | None) -> None:
+        """``shown``: kampania, z której listę widział model. Wyjście do menu przed końcem odpowiedzi jej nie zmienia."""
+        book = shown if shown is not None and self.memory.book is shown else self._book
+        marks = advice_marks(answer)
+        if book is not shown:   # rozpoznana w trakcie odpowiedzi: numery dotyczą innej listy
+            marks = [mark for mark in marks if mark.nr is None]
+        log_, states = (book.advice, book.state) if book is not None else (self._advice, self._log)
+        first = log_.next_nr
+        for line in log_.apply(marks, question, date=status.date, run=status.run, read=states.next_nr - 1):
             self._note(turn_id, f"RADA: {line}")
-        if self._book is not None:
-            self.memory.keep(self._book)
+        if unread := unreadable_advice(answer):
+            self._note(turn_id, f"RADA: nieczytelne znaczniki ({unread})")
+        self._advised = log_, list(range(first, log_.next_nr))
+        if book is not None:
+            self.memory.keep(book)
+
+    def _settle_advice(self, status: str, said: str = "", date: str | None = None) -> None:
+        """Gracz zdecydował o propozycji przyciskiem albo głosem, bez modelu. Przy kilku radach nie wiadomo, której to
+        dotyczy, więc zostają."""
+        (log_, numbers), self._advised = self._advised or (None, []), None
+        if log_ is self._advices and len(numbers) == 1:
+            log_.settle(numbers[0], status, said, date)
+            if self._book is not None:
+                self.memory.keep(self._book)
 
     @property
     def _book(self) -> Book | None:
@@ -267,6 +289,7 @@ class Agent:
         tools: list[dict[str, Any]] = []
         actions: list[JournalEntry] = []
         self._asked_aloud = False
+        self._advised = None
         paused_by_luna = False
         speed_touched = False
         self.sink(TurnStarted(turn_id, question))
@@ -287,7 +310,7 @@ class Agent:
             if status.player_name and status.player_tag and status.player_tag not in status.player_name:
                 country = f"{status.player_name} ({status.player_tag})"  # tag dla narzędzi (community_research)
             context = await self._state_block(turn_id, status, country, question)
-            lists = self._campaign_blocks(status.date)
+            shown, lists = self._book, self._campaign_blocks(status.date)
             asked, told = asked_text(status.date, question, before), len(before)
             self.messages = [*past(history), {"role": "user", "content": [*lists, text_block(context), text_block(asked)]}]
             self._context = 0
@@ -296,7 +319,10 @@ class Agent:
             steps, finished = 0, False
             for _ in range(3 * self.max_steps + 6):   # szukanie w sieci przerywa odpowiedź, a to nie krok
                 turn = await self._model_turn(turn_id, tools, draft)
-                last_text = turn.text or last_text
+                if last_text and turn.text and not split_marks(turn.text)[0]:
+                    last_text += f"\n\n{turn.text}"   # sam znacznik: odpowiedzią jest to, co model napisał wcześniej
+                else:
+                    last_text = turn.text or last_text
                 if turn.content:
                     self.messages.append({"role": "assistant", "content": turn.content})
                 elif not last_text:   # pustej wiadomości API nie przyjęłoby z powrotem
@@ -307,8 +333,10 @@ class Agent:
                 if turn.stop_reason == "refusal":
                     raise ModelError("Supporter nie może pomóc w tej sprawie. Zapytaj inaczej.", "refusal")
                 if not turn.tool_uses:
+                    if not last_text:
+                        raise ModelError("Coś poszło nie tak. Spróbuj jeszcze raz.", "odpowiedź bez tekstu")
                     text, marks = split_marks(last_text)   # model mógł wyjaśnić wszystko już przy propozycji
-                    answer, spoken = split_spoken(text)
+                    answer, spoken = split_spoken(text or "Dobrze.")   # tylko zapisał, co gracz zrobił z radą
                     sources = tuple(turn.sources)
                     asks = "?" in answer or "?" in spoken
                     if answer and (not spoken or draft and not self._asked_aloud):
@@ -351,7 +379,7 @@ class Agent:
                     results = [tool_result(use, ToolOutcome([text_block(NO_MORE_STEPS)], is_error=True)) for use in turn.tool_uses]
                 else:
                     results = await run_in_lanes(turn.tool_uses, run)
-                if steps == self.max_steps:
+                if steps == self.max_steps and not waits_for_server(turn.content):
                     results.append(text_block(LAST_STEP))
                 self.messages.append({"role": "user", "content": results})
             if not finished:
@@ -366,7 +394,7 @@ class Agent:
                 for line in self.memory.apply(turn_id, question, marks, book):
                     self._note(turn_id, f"PAMIĘĆ: {line}")
             if self.history is history and (self.memory is None or self.memory.switches == self._switches):
-                self._keep_advice(turn_id, last_text, question, status)
+                self._keep_advice(turn_id, last_text, question, status, shown)
             if draft:
                 calls = tuple(draft.values())
                 self.proposal = Proposal(turn_id, calls, status.run, status.player_tag, time.monotonic(), not asks)
@@ -408,6 +436,7 @@ class Agent:
 
     def decline(self, proposal_id: int) -> None:
         if self.proposal is not None and self.proposal.id == proposal_id:
+            self._settle_advice(REFUSED, "Nie")
             self.drop_proposal("[Gracz nie zgodził się na: {lines}. Nic nie zostało ustawione.]")
 
     def watch_game(self, status: GameStatus) -> None:
@@ -474,6 +503,8 @@ class Agent:
                 groups["unknown"].pop()
                 if self.on_tool is not None:
                     self.on_tool(turn_id, ToolUse("", call.tool, json.loads(call.args_json)), outcome, time.monotonic() - began)
+                if outcome.values:
+                    self._remember_state(outcome.values, status, call.tool)
                 said = (outcome.summary or call.line_pl).rstrip(".")
                 name = "done" if outcome.changed == "yes" and not outcome.is_error else \
                     "failed" if outcome.changed == "no" else "unknown"
@@ -487,6 +518,7 @@ class Agent:
             before.append(for_model(groups, date))
             report = for_player(groups)
             if all_done(groups):
+                self._settle_advice(DONE, date=date)
                 self.sink(Spoken(turn_id, "Zrobione."))
             else:   # kto tylko słucha, musi usłyszeć o kłopocie, a nie o tym, co się udało
                 trouble = first_words(for_player({**groups, "done": []}))
@@ -548,10 +580,10 @@ class Agent:
         retries = 0
 
         def show(delta: str, splitter: SpokenSplitter, marks: MarkFilter) -> None:
-            text, spoken = splitter.feed(delta)
+            text, spoken = splitter.feed(marks.feed(delta))
             if spoken:
-                self._say(turn_id, split_marks(spoken)[0], draft)
-            if text := marks.feed(text):
+                self._say(turn_id, spoken, draft)
+            if text:
                 self.sink(AnswerDelta(turn_id, text))
 
         while True:
@@ -732,6 +764,20 @@ def asked_text(date: str | None, question: str, notes: Sequence[str] = ()) -> st
 
 def remember(history: list[dict[str, Any]], asked: str, answer: str) -> None:
     history += [{"role": "user", "content": [text_block(asked)]}, {"role": "assistant", "content": [text_block(answer)]}]
+
+
+def past_texts(history: Sequence[dict[str, Any]]) -> Iterator[str]:
+    for message in history:
+        yield from (block["text"] for block in message["content"] if isinstance(block, dict) and block.get("type") == "text")
+
+
+def waits_for_server(content: Sequence[Any]) -> bool:
+    """Czy wyszukiwanie po stronie API jeszcze trwa. Wtedy przyjmie ono z powrotem same wyniki narzędzi, bez dopisków."""
+    def of(block: Any, name: str) -> Any:
+        return block.get(name) if isinstance(block, dict) else getattr(block, name, None)
+
+    asked = {of(block, "id") for block in content if of(block, "type") == "server_tool_use"}
+    return bool(asked - {of(block, "tool_use_id") for block in content})
 
 
 def past(history: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

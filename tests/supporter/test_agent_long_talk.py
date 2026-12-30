@@ -10,13 +10,16 @@ from dataclasses import replace
 from eu4_supporter.agent import loop as loop_mod
 from eu4_supporter.agent.claude import COMMUNITY_TOOLS
 from eu4_supporter.agent.loop import CACHED, COMPACT_AT, KEPT, LAST_STEP, NO_MORE_STEPS, ON_DEMAND, STOPPED, Agent, api_tool
+from eu4_supporter.agent.marks import advice_marks
 from eu4_supporter.agent.prompts import SYSTEM_PROMPT
 from eu4_supporter.config import MAX_AGENT_STEPS
 from eu4_supporter.contracts import (
-    AnswerDelta, ConversationReset, GameStatus, MemoryNote, ModelError, ModelTurn, Progress, ToolSpec, ToolUse, TurnFinished,
+    AnswerDelta, ConversationReset, GameStatus, MemoryNote, ModelError, ModelTurn, Progress, Spoken, ToolSpec, ToolUse, TurnFailed,
+    TurnFinished,
 )
 from eu4_supporter.game.bridge import ADVISOR_TOOLS, CONSENT_TOOLS
 from eu4_supporter.knowledge import KNOWLEDGE_NAMES
+from eu4_supporter.memory import Book
 from tests.supporter.test_agent_loop import NOW, FakeBridge, FakeModel, text_turn, tool_turn
 from tests.supporter.test_memory import World, status, world  # noqa: F401 - world to fixture
 
@@ -390,3 +393,102 @@ async def test_the_model_can_read_all_its_advice():
     await agent.ask(1, "1")
     await agent.ask(2, "Co mi radziłeś?")
     assert "Weź kompanię najemną" in model.seen[2][-1]["content"][0]["content"][0]["text"]
+
+
+# --------------------------------------------------------------------------- kłopotliwe odpowiedzi modelu
+
+async def test_no_note_is_added_while_the_api_still_searches():
+    """Przy niedokończonym wyszukiwaniu API przyjmuje z powrotem same wyniki narzędzi; dopisek dawał błąd 400."""
+    searching = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}
+    steps = [tool_turn(ToolUse(f"t{n}", "tongs_player", {})) for n in range(MAX_AGENT_STEPS)]
+    steps[-1].content.append(searching)
+    agent, model, events, _ = make([*steps, text_turn("Gotowe.")])
+    await agent.ask(1, "x")
+    assert [b["type"] for b in model.seen[-1][-1]["content"]] == ["tool_result"] and events[-1].answer_markdown == "Gotowe."
+    steps[-1].content.append({"type": "web_search_tool_result", "tool_use_id": "s1", "content": []})
+    agent, model, _, _ = make([*steps, text_turn("Gotowe.")])
+    await agent.ask(1, "x")
+    assert model.seen[-1][-1]["content"][-1]["text"] == LAST_STEP
+
+
+async def test_an_undone_or_refused_decision_is_taken_back(world: World):
+    refused = "Dobrze.\n<ustalenie cytat=\"tego nie mówiłem\">Gracz chce wojny z Francją.</ustalenie>"
+    agent, model, _, _ = make([text_turn(MARKED), text_turn("Dwa."), text_turn(refused), text_turn("Trzy.")], memory=world.memory)
+    await agent.ask(1, "Co wybrać? Pamiętaj, nie chcę kolonii.")
+    world.memory.undo(1)
+    await agent.ask(2, "No i?")
+    assert texts(model.seen[-1][-1])[0] == loop_mod.NO_DECISIONS
+    agent.reset()
+    await agent.ask(3, "Co dalej?")
+    assert loop_mod.NO_DECISIONS not in said(model)
+    await agent.ask(4, "A teraz?")
+    assert texts(model.seen[-1][-1])[0] == loop_mod.NO_DECISIONS
+
+
+async def test_marks_alone_do_not_replace_what_was_already_said():
+    explained = replace(tool_turn(ToolUse("t", "tongs_player", {})), text="<glos>Weź go.</glos>\n\nJan jest tani.")
+    agent, _, events, _ = make([explained, text_turn(ADVISED.strip())])
+    await agent.ask(1, "Kogo wziąć?")
+    assert events[-1].answer_markdown == "Jan jest tani." and "Jan jest tani." in texts(agent.history[-1])[0]
+    assert len(agent._advices.items) == 1
+
+
+async def test_noting_what_the_player_did_is_not_an_empty_answer():
+    agent, _, events, _ = make([text_turn("Raz." + ADVISED), text_turn("<rada nr=\"1\" status=\"zrobiona\"/>")])
+    await agent.ask(1, "1")
+    await agent.ask(2, "Dzięki, zrobiłem.")
+    assert events[-1].answer_markdown == "Dobrze." and agent._advices.items[0].status == "zrobiona"
+
+
+async def test_thoughts_without_any_answer_are_an_error():
+    only = ModelTurn(content=[{"type": "thinking", "thinking": "", "signature": "x"}], stop_reason="end_turn", tool_uses=[], text="")
+    agent, _, events, _ = make([only])
+    await agent.ask(1, "x")
+    assert isinstance(events[-1], TurnFailed) and agent.history == []
+
+
+async def test_a_mark_before_or_inside_the_spoken_part_is_neither_shown_nor_said():
+    mark = "<rada podstawa=\"złoto 10\">Weź sojusz z Danią.</rada>"
+    for answer in (f"{mark}\n<glos>Weź sojusz.</glos>\n\nDania pomoże.", f"<glos>Weź sojusz. {mark}</glos>\n\nDania pomoże."):
+        agent, model, events, _ = make([])
+
+        async def stream(on_text, **_):
+            for ch in answer:
+                on_text(ch)
+            return text_turn(answer)
+
+        model.stream_turn = stream
+        await agent.ask(1, "x")
+        assert "".join(e.text for e in events if isinstance(e, AnswerDelta)) == events[-1].answer_markdown == "Dania pomoże."
+        assert [e.text for e in events if isinstance(e, Spoken)] == ["Weź sojusz."] and len(agent._advices.items) == 1
+
+
+async def test_going_to_the_menu_before_the_answer_ends_does_not_lose_the_advice(world: World):
+    world.save(date="1450.5.1")
+    await world.see(status(date="1450.5.1"), times=2)
+    agent, model, _, _ = make([text_turn("Raz." + ADVISED)], memory=world.memory)
+    book, answer = world.memory.book, model.stream_turn
+
+    async def slow(**kw):
+        await world.see(GameStatus("menu", "Wczytaj grę."))
+        return await answer(**kw)
+
+    model.stream_turn = slow
+    await agent.ask(1, "Co dalej?")
+    assert [a.text for a in book.advice.items] == ["Weź kompanię najemną zamiast werbować piechotę."]
+    assert [a.nr for a in world.memory._load(book.id).advice.items] == [1]
+
+
+async def test_a_number_from_the_old_list_does_not_touch_the_recognised_campaign(world: World):
+    agent, model, _, _ = make([text_turn("Raz." + ADVISED), text_turn("Dwa.\n<rada nr=\"1\" status=\"zrobiona\"></rada>")], memory=world.memory)
+    await agent.ask(1, "Co dalej?")
+    other, answer = Book("0" * 12, "inna"), model.stream_turn
+    other.advice.apply(advice_marks(ADVISED.replace("Weź kompanię", "Zwolnij kompanię")), "", date="1449.1.1", run="x", read=1)
+
+    async def slow(**kw):
+        world.memory.book = other   # tak jak po zapisie gry, który dopiero teraz pokazał, która to kampania
+        return await answer(**kw)
+
+    model.stream_turn = slow
+    await agent.ask(2, "Zrobione, co dalej?")
+    assert [a.status for a in other.advice.items] == ["czeka"]

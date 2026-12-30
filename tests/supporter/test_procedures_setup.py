@@ -19,7 +19,7 @@ import jsonschema
 import pytest
 
 from eu4_supporter.game.country_setup import Slider, _visible_rank_selector
-from eu4_supporter.game.procedures import MSG_REGISTRY, PROCEDURE_NAMES, TAB_BUTTONS, VIEWS, GameProcedures
+from eu4_supporter.game.procedures import MSG_REGISTRY, PROCEDURE_NAMES, TAB_BUTTONS, TABS_PL, VIEWS, GameProcedures
 from eu4_supporter.game.setup_specs import SETUP_NAMES, SETUP_SPECS
 from eu4_supporter.state import FIELDS
 from tests.supporter.test_procedures import FakeTongs, _label, text, w
@@ -1305,3 +1305,47 @@ def test_crown_land_thresholds_match_the_game_files() -> None:
             found.append((value("range_to"), round(value("global_tax_modifier") * 100), value("global_autonomy")))
     assert found == [tuple(band) for band in cs.CROWN_PENALTIES]
     assert cs.CROWN_FREE == 50 and re.search(r"range_from = 50\.0", raw)
+
+
+# ------------------------------------------------------------------ the state sent with every question
+
+@pytest.mark.parametrize("tab", ["estates", "economy", "diplomacy", "court"])
+@pytest.mark.parametrize("keys", [True, False])
+async def test_the_state_leaves_the_country_view_as_the_player_had_it(fake: SetupTongs, tab: str, keys: bool) -> None:
+    game = Game(fake)
+    if keys:
+        with_keys(game)
+    game.tab = tab
+    game.open_country()
+    out = await run_procs(fake).state(True)
+    assert fake.window("countryview") and fake.window(VIEWS[tab]) and game.tab == tab
+    assert f"Gracz miał otwarty widok kraju na zakładce {TABS_PL[tab]} i dalej go ma" in text(out)
+    assert "game_close_windows" not in text(out) and out.values["ziemie korony"]
+
+
+async def test_a_list_of_privileges_closed_by_the_read_is_admitted(fake: SetupTongs) -> None:
+    game = Game(fake)
+    procs = run_procs(fake)
+    await procs.call("game_estate_privileges", {"estate": "mieszczanie", "keep_open": True})
+    game.open_privileges(3)
+    procs.kept = None
+    out = await procs.state(True)
+    assert fake.window("countryestatesview") and "Lista przywilejów, którą miał otwartą, zamknęła się" in text(out)
+
+
+async def test_the_state_closes_the_view_it_opened_itself(fake: SetupTongs) -> None:
+    Game(fake)
+    out = await run_procs(fake).state(True)
+    assert not fake.window("countryview") and "Gracz miał otwarty" not in text(out)
+
+
+async def test_every_read_and_change_of_the_estates_gives_the_crown_land(fake: SetupTongs) -> None:
+    game = Game(fake)
+    procs = run_procs(fake)
+    game.crown = 19
+    for name, args in (("game_estates", {}), ("game_estate_privileges", {"estate": "mieszczanie"})):
+        values = (await procs.call(name, args)).values
+        assert values["ziemie korony"] == "19%" and set(values) == {"ziemie korony", "stany"}, name
+    game.crown = 30
+    out = await procs.perform("game_crown_land", {"action": "seize_land"}, {})
+    assert out.changed == "yes" and out.values["ziemie korony"] == f"{game.crown}%" != "30%"

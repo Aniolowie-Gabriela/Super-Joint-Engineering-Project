@@ -10,10 +10,14 @@ import re
 from dataclasses import dataclass
 
 TAGS = ("<ustalenie", "<rada")
+_START = re.compile(r"<(?:ustalenie|rada)(?!\w)", re.I)
+_WHOLE = re.compile(r"""\s*<(ustalenie|rada)(?!\w)(?:"[^"]*"|[^">/]|/(?!>))*(?:/>|>(?:(?!<(?:ustalenie|rada)(?!\w)).)*?</\1\s*>)""",
+                    re.S | re.I)
+"""Cały znacznik, także pusty ``<rada nr="1" status="zrobiona"/>``."""
 MAX_MARKS = 3
 MAX_ADVICE = 8
-_MARK = re.compile(r'<ustalenie(?:\s+nr="(\d{1,4})")?(?:\s+cytat="(.*?)")?\s*>(.*?)</ustalenie>', re.S)
-_ADVICE = re.compile(r'<rada((?:\s+\w+="[^"]*")*)\s*>(.*?)</rada>', re.S)
+_MARK = re.compile(r'<ustalenie(?:\s+nr="(\d{1,4})")?(?:\s+cytat="(.*?)")?\s*(?:/>|>(.*?)</ustalenie>)', re.S | re.I)
+_ADVICE = re.compile(r'<rada((?:\s+\w+="[^"]*")*)\s*(?:/>|>((?:(?!<rada).)*?)</rada>)', re.S | re.I)
 _ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 
 
@@ -33,17 +37,15 @@ class AdviceMark:
     quote: str = ""    # słowa gracza, gdy radę przyjął albo odrzucił
 
 
-def _start(answer: str) -> int:
-    return min((at for tag in TAGS if (at := answer.find(tag)) >= 0), default=-1)
-
-
 def split_marks(answer: str) -> tuple[str, list[Mark]]:
-    """(odpowiedź bez znaczników, ustalenia). Niedomknięty znacznik przepada i nigdy nie jest pokazany."""
-    at = _start(answer)
-    if at < 0:
+    """(odpowiedź bez znaczników, ustalenia). Tekst po znaczniku zostaje: model bywa, że wstawi go w środku.
+    Niedomknięty znacznik przepada razem z tym, co po nim, i nigdy nie jest pokazany."""
+    if not _START.search(answer):
         return answer, []
-    marks = [Mark(int(nr) if nr else None, _line(quote), _line(text)) for nr, quote, text in _MARK.findall(answer[at:])]
-    return answer[:at].rstrip(), marks[:MAX_MARKS]
+    marks = [Mark(int(nr) if nr else None, _line(quote), _line(text)) for nr, quote, text in _MARK.findall(answer)]
+    text = _WHOLE.sub("", answer)
+    cut = _START.search(text)
+    return (text[:cut.start()] if cut else text).strip(), marks[:MAX_MARKS]
 
 
 def advice_marks(answer: str) -> list[AdviceMark]:
@@ -58,27 +60,30 @@ def advice_marks(answer: str) -> list[AdviceMark]:
     return found[:MAX_ADVICE]
 
 
+def unreadable_advice(answer: str) -> int:
+    """Ile znaczników rady model zapisał tak, że nie da się ich odczytać."""
+    return len(re.findall(r"<rada(?!\w)", answer, re.I)) - len(_ADVICE.findall(answer))
+
+
 def _line(text: str) -> str:
     return " ".join(text.split())
 
 
 class MarkFilter:
-    """Strumień odpowiedzi bez znaczników: wstrzymuje wszystko od miejsca, które może być ich początkiem."""
+    """Strumień odpowiedzi bez znaczników: wstrzymuje wszystko od miejsca, które może być początkiem znacznika,
+    do jego końca."""
 
     def __init__(self) -> None:
         self._held = ""
-        self._closed = False
 
     def feed(self, delta: str) -> str:
-        if self._closed:
-            return ""
-        self._held += delta
-        at = _start(self._held)
-        if at >= 0:
-            out, self._held, self._closed = self._held[:at], "", True
+        self._held = _WHOLE.sub("", self._held + delta)
+        if at := _START.search(self._held):
+            out, self._held = self._held[:at.start()], self._held[at.start():]
             return out
-        keep = next((n for n in range(min(max(map(len, TAGS)) - 1, len(self._held)), 0, -1)
-                     if any(tag.startswith(self._held[-n:]) for tag in TAGS)), 0)
+        end = self._held.lower()
+        keep = next((n for n in range(min(max(map(len, TAGS)) - 1, len(end)), 0, -1)
+                     if any(tag.startswith(end[-n:]) for tag in TAGS)), 0)
         cut = len(self._held) - keep
         out, self._held = self._held[:cut], self._held[cut:]
         return out

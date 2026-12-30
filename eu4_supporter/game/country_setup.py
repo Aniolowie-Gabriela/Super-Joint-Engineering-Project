@@ -709,7 +709,8 @@ class CountrySetup:
 
     # ================================================================ overview
 
-    async def overview(self, keep_open: bool = False) -> ToolOutcome:
+    async def overview(self, keep_open: bool = False, restore: bool = False) -> ToolOutcome:
+        """``restore``: a country view the player had open stays open, on the tab it was on."""
         async def body(run: _Run) -> ToolOutcome:
             notes: list[str] = []
 
@@ -742,6 +743,7 @@ class CountrySetup:
             view = ""
             remaining: list[str] = []
             failed = True
+            players = (await part("otwarte okna", self._country_open(run)))[1] if restore else None
             try:
                 opened, current = await part("widok kraju", self._open_country(run))
                 if opened:
@@ -773,6 +775,10 @@ class CountrySetup:
                 if not run.broken:
                     if failed or not view:
                         remaining = await self._close(run)
+                    elif players:
+                        if current and VIEWS[current] != view:
+                            await part("powrót na zakładkę gracza", self.p._switch_tab(run, current))
+                        await self._leave(run, VIEWS.get(current or "", view), True)
                     else:
                         remaining = await self._leave(run, view, keep_open)
 
@@ -804,7 +810,13 @@ class CountrySetup:
                 lines.append(f"Generałowie: {label or '?'}; rekrutacja generała (50 MIL): "
                              f"{'dostępna' if can else 'niedostępna'}.")
             lines += notes
-            if keep_open and view and not remaining:
+            if players and view:
+                where = f" na zakładce {TABS_PL[current]}" if current else ""
+                lines.append(f"Gracz miał otwarty widok kraju{where} i dalej go ma. Nie zamykaj go.")
+                if PRIV_WINDOW in players:
+                    lines.append("Lista przywilejów, którą miał otwartą, zamknęła się przy odczycie: otworzy ją, klikając "
+                                 "wolne miejsce na przywilej.")
+            elif keep_open and view and not remaining:
                 lines.append("Widok kraju zostawiłem otwarty (zamknij przez game_close_windows, chyba że gracz ma w nim kliknąć).")
             elif remaining:
                 lines.append(f"Zostały otwarte okna: {', '.join(remaining)}.")
@@ -828,6 +840,11 @@ class CountrySetup:
             seen.sliders = sliders
         if generals is not None:
             seen.generals = generals
+
+    async def _country_open(self, run: _Run) -> frozenset[str]:
+        """The windows on screen when the country view is one of them, else nothing."""
+        roots = await self.p._roots(run)
+        return frozenset(roots if COUNTRYVIEW in roots and await self.p._country_drawn(run, roots) else ())
 
     async def _open_country(self, run: _Run) -> str:
         """Opens the player's country view on whatever tab it remembers (F1); returns that tab, or ""
@@ -927,6 +944,10 @@ class CountrySetup:
             many("stany", [e.line() for e in estates[0]])
             put("ziemie korony", estates[1])
         return found
+
+    def _with_estates(self, outcome: ToolOutcome, estates: list[Estate], crown: str | None) -> ToolOutcome:
+        outcome.values = self._values(None, None, None, None, "", estates=(estates, crown, []))
+        return outcome
 
     def _rivals_line(self, rivals: list[str] | None, alerts: list[_Alert]) -> str:
         """Rivals from tongs_country: measured right with none and with three set, while the
@@ -1603,7 +1624,7 @@ class CountrySetup:
                          "sprzedaż tytułów daje złoto za 10% ziemi korony, zwołanie sejmiku otwiera wydarzenie.")
             lines.append(crown_thresholds())
             lines.append(self._closed_or_kept(remaining, "Widok stanów", keep_open))
-            return _outcome(lines, "Sprawdziłem stany")
+            return self._with_estates(_outcome(lines, "Sprawdziłem stany"), estates, crown)
 
         return await self.p._guarded(CAP_SETUP, body)
 
@@ -1746,7 +1767,8 @@ class CountrySetup:
             if not privileges:
                 lines.append("Lista przywilejów jest pusta.")
             lines.append(self._closed_or_kept(remaining, "Okno przywilejów", keep))
-            return _outcome(lines, f"Sprawdziłem przywileje stanu: {estate_short(estate.name, self.p.seen.estates)}")
+            return self._with_estates(
+                _outcome(lines, f"Sprawdziłem przywileje stanu: {estate_short(estate.name, self.p.seen.estates)}"), estates, crown)
 
         return await self.p._guarded(CAP_SETUP, body)
 
@@ -1837,7 +1859,7 @@ class CountrySetup:
                      f"Ziemie korony: {crown_before or '?'} → {crown_after or '?'}."] + facts
             lines.append(self._closed_or_kept(remaining, "Widok stanów", keep_open))
             who = estate_short(estate.name, [e.name for e in estates])
-            return _outcome(lines, f"Nadałem przywilej „{pick.title}” stanowi: {who}")
+            return self._with_estates(_outcome(lines, f"Nadałem przywilej „{pick.title}” stanowi: {who}"), estates_after, crown_after)
 
         return await self.p._guarded(CAP_SETUP, body, acts=True)
 
@@ -1931,7 +1953,7 @@ class CountrySetup:
                     ", ale nie widzę okna z propozycjami. Sprawdź w grze"
             if action == "sell_titles" and gold_before is not None and gold_after is not None and gold_after > gold_before:
                 summary += f" (+{ducats(round(gold_after - gold_before))})"
-            return _outcome(lines, summary)
+            return self._with_estates(_outcome(lines, summary), estates_after, crown_after)
 
         return await self.p._guarded(CAP_SETUP, body, acts=True)
 

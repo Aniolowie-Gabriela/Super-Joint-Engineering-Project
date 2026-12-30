@@ -403,3 +403,42 @@ def test_the_prompt_names_only_tools_the_model_really_has():
     known = set(ADVISOR_TOOLS) | loop_mod.FILE_TOOLS
     assert named <= known, named - known
     assert not named & set(CONSENT_TOOLS)   # o ustawianiu mówi osobna część, bez wymieniania narzędzi z nazwy
+
+
+# --------------------------------------------------------------------------- decyzja przyciskiem a lista rad
+
+HIRE = '\n<rada podstawa="złoto 120">Zatrudnij doradcę Jana.</rada>'
+
+
+async def test_a_mark_after_the_explanation_does_not_silence_the_question():
+    both = tool_turn(use("hire"))
+    both.text = ANSWER
+    agent, _, _, events = make(both, text_turn(HIRE.strip()))
+    await agent.ask(1, "Ustaw to")
+    assert events[-1].answer_markdown == "Zatrudnię Jana."
+    assert of(events, Spoken)[-1].text.endswith("Powiedz: zrób to, albo: nie.")
+
+
+async def test_no_and_yes_given_by_a_button_reach_the_list_of_advice():
+    agent, _, model, _ = await proposed("hire", answer=ANSWER + HIRE, then=(text_turn("Dobrze."),))
+    agent.decline(1)
+    assert [(a.status, a.said) for a in agent._advices.items] == [("odrzucona", "Nie")]
+    await agent.ask(2, "Co dalej?")
+    assert "odrzucona | Zatrudnij doradcę Jana." in model.seen[-1][-1]["content"][0]["text"]
+    agent, _, _, _ = await proposed("hire", answer=ANSWER + HIRE)
+    await agent.carry_out(2, 1)
+    assert [a.status for a in agent._advices.items] == ["zrobiona"]
+
+
+async def test_a_no_does_not_touch_advice_it_may_not_be_about():
+    agent, _, _, _ = await proposed("hire", answer=ANSWER + HIRE + "\n<rada>Trzymaj sojusz z Węgrami.</rada>")
+    agent.decline(1)
+    assert [a.status for a in agent._advices.items] == ["czeka", "czeka"]
+
+
+async def test_what_a_change_left_in_the_game_is_the_newest_read():
+    agent, game, model, _ = await proposed("hire", then=(text_turn("Dobrze."),))
+    game.outcomes["hire"] = ToolOutcome([], summary="Zająłem ziemię stanów", changed="yes", values={"ziemie korony": "35%"})
+    await agent.carry_out(2, 1)
+    await agent.ask(3, "Co teraz?")
+    assert "ziemie korony 35% (odczyt nr" in model.seen[-1][-1]["content"][0]["text"]

@@ -20,14 +20,16 @@ def add(log: StateLog, date: str = "1444.11.11", run: str = "1-1", **values: str
 @pytest.mark.parametrize("question", [
     "Od czego zacząć?", "Co dalej?", "coś jeszcze?", "co jeszcze musi zrobić przed odpauzowaniem?", "jaką mamy strategię?",
     "Czy coś, co już zrobiłem, było złe?", "Zrobiłem coś źle?", "jest git teraz?", "Jak oceniasz moją grę?", "Co teraz robić?",
-    "Mogę już ruszać?", "O czym zapomniałem?", "co byś zrobił inaczej?", "Jak mi idzie?", "Jaka jest teraz sytuacja?"])
+    "Mogę już ruszać?", "O czym zapomniałem?", "co byś zrobił inaczej?", "Jak mi idzie?", "Jaka jest teraz sytuacja?",
+    "co dokładnie teraz robić?", "co teraz?", "co mam zrobić?", "co robimy?"])
 def test_questions_about_the_whole_country(question: str) -> None:
     assert about_the_whole(question)
 
 
 @pytest.mark.parametrize("question", [
     "Którą debatę wybrać?", "a co z munster?", "co wybrac w tym evencie?", "czy coś jeszcze w tym okienku?", "Ile kosztuje fort?",
-    "Kogo wziąć na doradcę?", "możesz wziąć za mnie doradcę?", "jaki sojusznik byłby najlepszy?", "Czym jest prestiż?"])
+    "Kogo wziąć na doradcę?", "możesz wziąć za mnie doradcę?", "jaki sojusznik byłby najlepszy?", "Czym jest prestiż?",
+    "co robi ten przywilej?", "Co robi fort?", "co mam zrobić z tą prowincją?"])
 def test_other_questions_do_not_open_the_country_window(question: str) -> None:
     assert not about_the_whole(question)
 
@@ -175,3 +177,28 @@ def test_the_researcher_gets_the_same_state() -> None:
 
 def test_field_names_are_unique() -> None:
     assert len(FIELDS) == len(set(FIELDS))
+
+
+def test_a_change_says_which_read_the_old_value_comes_from() -> None:
+    """Bilans i ziemia korony są tylko w pełnym raporcie, a między raportami bywa wiele zwykłych pytań."""
+    log = StateLog()
+    add(log, bilans="+9.79", złoto="100")
+    for _ in range(3):
+        add(log, "1449.1.1", złoto="100")
+    assert add(log, "1453.1.1", bilans="-2.10", złoto="500")[1] == (
+        "Zmiany od odczytu nr 4: bilans -2.10 (było +9.79) [poprzednio: odczyt nr 1, 1444.11.11]; złoto 500 (było 100).")
+
+
+def test_wars_change_only_when_their_number_does() -> None:
+    assert change("wojny", "wojna 1 (wynik 0%)", "wojna 1 (wynik 27%)") == ""
+    assert change("wojny", "wojna 1 (wynik 27%); wojna 2 (wynik 12%)", "wojna 1 (wynik 13%)") == "wojny: 1 (było 2)"
+    assert change("wojny", "brak", "wojna 1 (wynik 0%)") == "wojny: 1 (było 0)"
+
+
+def test_what_happened_only_in_an_abandoned_game_is_not_history() -> None:
+    log = StateLog()
+    for date, run, gold in (("1450.1.1", "1-1", "100"), ("1455.1.1", "1-1", "900"), ("1451.1.1", "1-2", "200"),
+                            ("1452.6.1", "1-2", "300"), ("1452.1.1", "1-3", "250"), ("1460.1.1", "1-3", "400")):
+        add(log, date, run, złoto=gold)
+    said = log.history("złoto", "1461.1.1")
+    assert [gold for gold in ("400", "250", "300", "200", "900", "100") if f"- {gold} (" in said] == ["400", "250", "200", "100"]

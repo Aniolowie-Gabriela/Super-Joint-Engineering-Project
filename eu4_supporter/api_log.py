@@ -51,14 +51,19 @@ class ApiLog:
             with self._lock:
                 self._count += 1
                 nr = self._count
+                _sent.set(nr)
+                known = set(self._known)
                 lines: list[dict[str, Any]] = []
                 for name in PARTED:
                     if name in body:
                         body[name] = self._part(body[name], lines)
                 body["messages"] = [self._part(message, lines) for message in body["messages"]]
                 lines.append(self._line("request", nr, body=body))
-                self._write(lines)
-            _sent.set(nr)
+                try:
+                    self._write(lines)
+                except Exception:
+                    self._known = known   # te kawałki nie trafiły do pliku, więc następne zapytanie musi je zapisać
+                    raise
         except Exception:  # noqa: BLE001
             log.exception("Nie można zapisać zapytania do modelu")
 

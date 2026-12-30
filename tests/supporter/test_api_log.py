@@ -148,7 +148,7 @@ async def test_replay_gives_recorded_reads_and_admits_the_missing_ones(pack, tmp
     answer, game = await powtorka.replay(pack, second, model, None, tmp_path / "wiedza")
     results = [b["content"][0]["text"] for b in model.seen[1][-1]["content"]]
     assert results[0] == "sojusz z POR" and results[1].startswith("NIE NAGRANO") and results[2] == "- Rada graczy."
-    assert game.missing == ['tongs_province {"province_id": 236}']
+    assert game.missing == ["lista rad i ustaleń", 'tongs_province {"province_id": 236}']   # paczka bez zapytania.jsonl
     asked = json.dumps(model.seen[0], ensure_ascii=False)
     assert "Co na początek?" in asked and "<glos>Głos.</glos>" in asked and "Późniejsze" not in asked
     assert "złoto 71" in asked and "Rywale: FRA" in asked   # stan gry z raportu nagranego przy wcześniejszym pytaniu
@@ -190,3 +190,64 @@ def test_another_country_is_another_talk(pack) -> None:
     ("Ziemia korony spadnie z 30% do 0%.", False), ("Crown Land spada z 30% do 20%.", True), ("Weź jeden przywilej.", True)])
 def test_the_crown_land_condition(answer, passed) -> None:
     assert powtorka.crown_stays(answer) is passed
+
+
+async def test_a_failed_write_does_not_spoil_the_next_requests(wire) -> None:
+    """Plik bywa przez chwilę zajęty przez antywirusa albo kopię zapasową."""
+    client, sent, path = wire
+    path.mkdir()
+    await ask(client, [said("Raz")])
+    path.rmdir()
+    await ask(client, [said("Raz"), said("Dwa")])
+    found, = read_requests(path.read_text(encoding="utf-8").split("\n"))
+    assert found["body"] == sent[1] and found["answer"]["nr"] == found["nr"] == 2
+
+
+async def test_replay_sends_the_same_lists_as_the_program_did(pack, tmp_path) -> None:
+    second = pack.turns[1]
+    lists = ["[Ustalenia z graczem z tej kampanii…]", "[Twoje wcześniejsze rady…]"]
+    blocks = [{"type": "text", "text": text} for text in (*lists, "[Stan gry…]", "Czy coś…")]
+    pack.requests = [{"session": "s", "turn": 2, "body": {"messages": [said("dawne"), {"role": "user", "content": blocks}]}},
+                     {"session": "s", "turn": 2, "body": {"messages": [said("drugi krok")]}}]
+    model = powtorka.DryModel()
+    _, game = await powtorka.replay(pack, second, model, None, tmp_path / "wiedza")
+    assert [b["text"] for b in model.messages[-1]["content"]][:2] == lists and game.missing == []
+
+
+def test_a_new_conversation_and_a_cut_line_in_the_recording(tmp_path) -> None:
+    (tmp_path / "test.jsonl").write_text("\n".join([
+        json.dumps(turn(1, "Stara rozmowa", [])), json.dumps({"kind": "new_conversation", "session": "s", "turn": 0}),
+        '{"kind": "turn", "session": "s", "tu', json.dumps(turn(2, "Nowa", [])), json.dumps(turn(3, "Dalej", []))]), encoding="utf-8")
+    pack = powtorka.load(tmp_path)
+    assert [(t.question, t.talk) for t in pack.turns] == [("Stara rozmowa", 0), ("Nowa", 1), ("Dalej", 1)]
+
+
+async def test_replay_leaves_out_the_talk_from_before_the_new_conversation(pack, tmp_path) -> None:
+    pack.turns[1].talk = pack.turns[2].talk = 1
+    model = powtorka.DryModel()
+    await powtorka.replay(pack, pack.turns[2], model, None, tmp_path / "wiedza")
+    sent = json.dumps(model.messages, ensure_ascii=False)
+    assert "już zrobiłem" in sent and "Co na początek" not in sent and "złoto 71" in sent   # stan gry zostaje
+
+
+def test_wars_and_treaties_are_read_from_the_report() -> None:
+    values = powtorka.state_values("Wojny: 2 (wynik: 27%, -5%).\nDyplomacja: sojusze: POR (Portugalia), NAV (Nawarra); małżeństwa: brak.")
+    assert values == {"wojny": "wojna 1 (wynik 27%); wojna 2 (wynik -5%)", "sojusze": "POR (Portugalia); NAV (Nawarra)", "małżeństwa": "brak"}
+    assert powtorka.state_values("Wojny: nie widzę ikon wojen.") == {"wojny": "brak"}
+
+
+@pytest.mark.parametrize(("case", "answer", "passed"), [
+    ("komu teraz wypowiedzieć", "Kompania najemna nie jest potrzebna do tej wojny i możesz ją rozwiązać.", False),
+    ("komu teraz wypowiedzieć", "Najemników zwolnij zaraz po desancie.", False),
+    ("komu teraz wypowiedzieć", "Nie rozwiązuj najemników, oszczędzają ludzi.", True),
+    ("gdzie się ekspand", "Rozejm powstrzyma Francję.", False),
+    ("gdzie się ekspand", "Rozejm Francji nie powstrzyma: może bronić Szkocji.", True)])
+def test_the_automatic_conditions(case, answer, passed) -> None:
+    check = next(check for _, words, _, check in powtorka.CASES if words == case)
+    assert check(answer) is passed
+
+
+def test_an_unknown_model_still_counts_towards_the_limit() -> None:
+    from types import SimpleNamespace as NS
+    usage = NS(input_tokens=1_000_000, output_tokens=0)
+    assert powtorka.cost("claude-inny", usage) >= powtorka.cost("claude-sonnet-5-6", usage) > 0

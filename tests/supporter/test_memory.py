@@ -109,6 +109,8 @@ def test_an_unclosed_mark_is_dropped_and_never_shown():
     ("Idę w ląd", "Idę w ląd."),
     ("żeby oszczędzać rekrutów", "a nie lepiej wziąć najemników żeby oszczędzać rekrutów?"),   # cel w środku pytania
     ("oszczędzać rekrutów", "Czy brać najemników, żeby oszczędzać rekrutów?"),
+    ("żebym nie tracił rekrutów", "Wziąć najemników, żebym nie tracił rekrutów?"),
+    ("nie iść w kolonie", "Mówię, żeby nie iść w kolonie."),
 ])
 def test_what_the_player_said(quote, question):
     assert said(quote, question) == ""
@@ -124,6 +126,9 @@ def test_what_the_player_said(quote, question):
     ("Tak, zgadzam się", "Tak, zgadzam się."),
     ("Warto iść w kolonie", "Warto iść w kolonie?"),
     ("nie lepiej wziąć najemników", "a nie lepiej wziąć najemników żeby oszczędzać rekrutów?"),
+    ("rozwiązać najemników", "Radziłeś, żeby rozwiązać najemników?"),   # słowa Supportera, nie cel gracza
+    ("rozwiązać najemników", "Dlaczego mówiłeś żeby rozwiązać najemników?"),
+    ("Czy warto iść w kolonie żeby mieć więcej złota", "Czy warto iść w kolonie żeby mieć więcej złota"),
     ("Mam zaatakować Moskwę", "Mam zaatakować Moskwę?"),
     ("po co mi ta flota", "po co mi ta flota"),
     ("co teraz mam zrobić", "co teraz mam zrobić"),
@@ -450,3 +455,21 @@ async def test_the_menu_hides_the_list_and_the_same_game_brings_it_back(world):
     assert world.shown == MemoryChanged(False)
     await world.see(status())
     assert world.shown.known and len(world.shown.entries) == 1
+
+
+async def test_reads_of_a_wrongly_guessed_campaign_leave_its_file(world):
+    world.save("a.eu4", seeds=(1, 1, 1), date="1450.5.1", after=100)
+    await world.see(status(date="1450.5.1"), times=2)
+    world.tell()
+    first = world.memory.book.id
+    world.now = START_MS / 1000 + 6000
+    guessed = status(date="1450.5.1", session=2)
+    await world.see(guessed)
+    assert world.memory.book.id == first
+    world.memory.book.state.add({"złoto": "777"}, date="1450.5.1", run=guessed.run, at="x", source="game_state")
+    world.memory.keep(world.memory.book)
+    world.save("b.eu4", seeds=(2, 2, 2), date="1450.6.1", after=7000)
+    world.now = START_MS / 1000 + 7100
+    await world.see(status(date="1450.6.2", session=2), times=3)
+    assert world.memory.book.id != first and world.memory.book.state.reads[-1].values == {"złoto": "777"}
+    assert world.memory._load(first).state.reads == []

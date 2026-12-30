@@ -38,7 +38,8 @@ MAX_LINES = 30
 NOTHING = "brak"
 
 _WHOLE = re.compile(
-    r"od czego (?:mam |mozna |najlepiej )?zacz|co (?:my |ja |mam )?(?:dalej|teraz (?:rob|zrob|mam)|rob)|(?:co|cos) jeszcze"
+    r"od czego (?:mam |mozna |najlepiej )?zacz|co (?:my |ja |mam )?(?:dokladnie |konkretnie )?"
+    r"(?:dalej|teraz (?:rob(?:ic|imy|ie)\b|zrob|mam)|rob(?:ic|imy|ie)\b)|co teraz\W*$|co mam zrob\w*\W*$|(?:co|cos) jeszcze"
     r"|na poczatek|\b(?:przed|po) odpauz|(?:moge|mozna|mozemy) (?:juz )?(?:odpauz|rusz)|strategi|priorytet|najwazniejsz"
     r"|jak (?:mi |nam )?(?:idzie|stoje|stoimy)|jest (?:git|ok|dobrze|spoko)\b|\bocen(?:|isz|iasz|iacie)\b"
     r"|zrobil\w* (?:cos )?(?:zle|nie tak)|(?:bylo|jest|poszlo) (?:cos )?(?:zle|nie tak)\b|zapomnia|co sie dzieje|sytuacj"
@@ -106,12 +107,18 @@ class StateLog:
         now, before = self.now(run), self._last
         nr, self.next_nr = self.next_nr, self.next_nr + 1
         changed = {name: value for name, value in values.items() if name not in now or now[name].value != value}
-        told = [text for name, value in changed.items() if name in now and (text := change(name, now[name].value, value))]
+        told = [text + self._since(now[name], before) for name, value in changed.items()
+                if name in now and (text := change(name, now[name].value, value))]
         if changed:
             self.reads = [*self.reads, Read(nr, date, at, run, source, changed)][-MAX_READS:]
         now |= {name: Now(value, nr, date) for name, value in values.items()}
         self._last = nr
         return nr, f"Zmiany od odczytu nr {before}: {'; '.join(told)}." if told else ""
+
+    @staticmethod
+    def _since(seen: Now, before: int) -> str:
+        """Bilans i ziemia korony są tylko w pełnym raporcie, więc poprzednia wartość bywa starsza niż ostatni odczyt."""
+        return "" if seen.nr == before else f" [poprzednio: odczyt nr {seen.nr}, {seen.date or 'data nieznana'}]"
 
     def older(self, run: str | None, fresh: Mapping[str, str]) -> str:
         """Najważniejsze wartości, których ten odczyt nie objął."""
@@ -123,13 +130,20 @@ class StateLog:
         return " ".join([*lines, "Aktualne poda game_country_overview."]) if lines else ""
 
     def history(self, name: str, date: str | None) -> str:
-        """Wcześniejsze wartości pola, od najnowszej. Bez tych z późniejszą datą: gracz wczytał starszy zapis."""
-        rows = [read for read in self.reads if name in read.values
-                and not (date and date_key(read.date) > date_key(date))]
+        """Wcześniejsze wartości pola, od najnowszej. Bez tych, które gracz cofnął, wczytując starszy zapis: z każdej
+        gry liczy się tylko to, co było przed datą, od której zaczęła się następna."""
+        rows: list[Read] = []
+        edge, newer = date, None
+        for read in reversed(self.reads):
+            if newer is not None and read.run != newer.run and newer.date and not (edge and date_key(edge) < date_key(newer.date)):
+                edge = newer.date
+            newer = read
+            if name in read.values and not (edge and date_key(read.date) > date_key(edge)):
+                rows.append(read)
         if not rows:
             return f"Pole „{name}”: nie mam żadnego odczytu z tej kampanii."
         lines = [f"- {read.values[name]} ({read.date or 'data nieznana'}, odczyt nr {read.nr}, {read.at[:16].replace('T', ' ')})"
-                 for read in reversed(rows[-MAX_LINES:])]
+                 for read in rows[:MAX_LINES]]
         return "\n".join([f"Pole „{name}” w tej kampanii, od najnowszej wartości. Podane są tylko zmiany:", *lines])
 
 
@@ -137,6 +151,9 @@ def change(name: str, old: str, new: str) -> str:
     """„złoto 899 (było 39)”; pusty, gdy zmiana jest zwyczajna."""
     if name in QUIET:
         return ""
+    if name == "wojny":   # wynik zmienia się co chwilę, a numery się przesuwają: liczy się tylko, ile ich jest
+        was, now = (0 if text == NOTHING else len(text.split("; ")) for text in (old, new))
+        return f"wojny: {now} (było {was})" if was != now else ""
     if name in LISTS:
         was, now = (["" if part == NOTHING else part for part in text.split("; ")] for text in (old, new))
         came, went = ([part for part in a if part and part not in b] for a, b in ((now, was), (was, now)))

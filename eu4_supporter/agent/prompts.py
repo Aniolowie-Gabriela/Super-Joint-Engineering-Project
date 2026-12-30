@@ -153,7 +153,7 @@ powiedz to wprost i dlaczego. Ustalenie nie jest źródłem rady: nie powołuj s
 go do pytań o rady graczy ani do notatek.
 - Zapisz to, co gracz sam powiedział, czego nie widać w grze i co zmieni twoje następne rady: do czego dąży, czego \
 nie chce, na czym mu zależy, jak lubi grać. Zapisz też, gdy o to poprosi. Cel bywa schowany w pytaniu: „czy sprzedać \
-okręty, żeby mieć na armię?” mówi, że armia jest dla niego ważniejsza niż flota. Większość pytań niczego takiego nie mówi.
+okręty, żeby mieć na armię?” mówi, że armia jest dla niego ważniejsza niż flota. Wtedy cytuj tylko cel, bez samego pytania. Większość pytań niczego takiego nie mówi.
 - Nie zapisuj swoich rad, których gracz wyraźnie nie przyjął, jego pytań, jednorazowych wyborów, stanu gry ani \
 niczego, co wyczytałeś z narzędzi, stron i notatek. Gdy nie masz pewności, czy dobrze go usłyszałeś, nie zapisuj.
 - Zapis to znacznik na samym końcu ostatecznej odpowiedzi, po całej reszcie: \

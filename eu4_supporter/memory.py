@@ -50,8 +50,11 @@ _QUESTIONS = frozenset(
     .split())
 _FILLERS = frozenset("no to a i okej ok dobra dobrze hej wiec".split())
 _CLAUSE = re.compile(r"[.,;:!?…]|\b(?:bo|ale|więc|jednak|ponieważ)\b", re.IGNORECASE)
-_PURPOSE = re.compile(r"\b(?:żeby|zeby|aby)\b", re.IGNORECASE)
+_PURPOSE = re.compile(r"\b(?:żeby|zeby|aby)(?:m|śmy|smy)?\b", re.IGNORECASE)
 """„Wziąć najemników, żeby oszczędzać rekrutów?” to pytanie, ale jego druga część mówi, na czym graczowi zależy."""
+_TOLD = re.compile(r"\b((?:m[oó]wi|powiedzia|(?:do|po)?radzi|ka[zż]|polec|sugerow|proponow)\w*)[\s,]+(?:[żz]eby|aby)\w*",
+                   re.IGNORECASE)
+"""„Radziłeś, żeby rozwiązać najemników?” to pytanie o słowa Supportera, a nie cel gracza."""
 _SENTENCE = re.compile(r"[^.!?…]+[.!?…]*")
 _ASKED = re.compile(r"\b(?:za)?pamietaj|\bzanotuj|\bzapisz (?:sobie|to|ze)\b")
 
@@ -62,6 +65,7 @@ def _words(text: str) -> list[str]:
 
 def _parts(text: str) -> list[tuple[list[str], bool]]:
     """Części zdania jako (słowa, czy to cel)."""
+    text = _TOLD.sub(r"\1", text)
     return [(words, n > 0) for clause in _CLAUSE.split(text) for n, part in enumerate(_PURPOSE.split(clause))
             if (words := _words(part))]
 
@@ -86,7 +90,18 @@ def said(quote: str, question: str) -> str:
     at = next((i for i in range(len(spoken) - size + 1) if [w for w, _ in spoken[i:i + size]] == wanted), None)
     if not size or at is None:
         return "gracz tego nie powiedział"
-    return "to pytanie, nie decyzja" if all(asks[n] for _, n in spoken[at:at + size]) else ""
+    return "to pytanie, nie decyzja" if any(asks[n] for _, n in spoken[at:at + size]) else ""
+
+
+def decided(quote: str, question: str) -> bool:
+    """Czy gracz tymi słowami przyjął albo odrzucił radę. Krótkie „tak”, „nie”, „biorę” liczy się tylko jako osobna
+    część wypowiedzi: „a” z „A co z Francją?” nie jest decyzją."""
+    words, answer = _words(quote), consent(quote)
+    if answer is None and sum(map(len, words)) >= MIN_QUOTE_LETTERS:
+        return not said(quote, question)
+    if answer == "soft" or not words or set(words) <= _QUESTIONS | _FILLERS:
+        return False
+    return any(_words(part) == words for part, end in re.findall(r"([^.,;:!?…]+)([.,;:!?…]?)", question) if end != "?")
 
 
 def _asking(parts: list[list[str]], end: str) -> list[bool]:
@@ -306,7 +321,7 @@ class CampaignMemory:
         if self._write(target):
             if book.key is None and not book.worth_keeping:
                 self._path(book.id).unlink(missing_ok=True)   # tymczasowa lista weszła w całości do właściwej
-            elif mine or advice:
+            elif mine or advice or reads:
                 self._write(book)
         self.publish()
         return mistaken

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from eu4_supporter.advice import MAX_SHOWN, Advice, AdviceLog
-from eu4_supporter.agent.marks import AdviceMark, MarkFilter, advice_marks, split_marks
+from eu4_supporter.agent.marks import AdviceMark, MarkFilter, advice_marks, split_marks, unreadable_advice
 from tests.supporter.test_memory import START_MS, World, status, world  # noqa: F401 - world to fixture
 
 ANSWER = ('Weź najemników.\n\n<rada podstawa="siła robocza < 10k, złoto 899">Weź kompanię najemną.</rada>\n'
@@ -35,6 +35,22 @@ def test_no_part_of_a_mark_reaches_the_screen(size: int) -> None:
     assert out.rstrip() == "Weź najemników."
 
 
+@pytest.mark.parametrize("size", [1, 4, 400])
+def test_a_mark_in_the_middle_does_not_cut_the_answer(size: int) -> None:
+    answer = 'Najpierw ludzie.\n\n<rada podstawa="złoto 899 -> 39">Weź najemników.</rada>\n\nPotem flota. <rada nr="1" status="zrobiona"/> Koniec.'
+    keep = MarkFilter()
+    stream = "".join(keep.feed(answer[i:i + size]) for i in range(0, len(answer), size))
+    assert split_marks(answer)[0] == "Najpierw ludzie.\n\nPotem flota. Koniec."
+    assert "rada" not in stream and stream.split() == split_marks(answer)[0].split()
+    assert [m.nr for m in advice_marks(answer)] == [None, 1] and unreadable_advice(answer) == 0
+
+
+def test_an_open_mark_does_not_eat_the_next_one() -> None:
+    answer = 'Dobrze.\n<rada nr="1" status="zrobiona">\n<rada podstawa="x">Zbuduj flotę.</rada>'
+    assert [m.text for m in advice_marks(answer)] == ["Zbuduj flotę."] and unreadable_advice(answer) == 1
+    assert split_marks(answer)[0] == "Dobrze."
+
+
 def test_a_less_than_sign_or_an_open_mark_does_no_harm() -> None:
     keep = MarkFilter()
     assert keep.feed("1 < 3 i <r") + keep.feed("ok>") == "1 < 3 i <rok>"
@@ -54,6 +70,7 @@ def test_the_line_says_when_why_and_what_the_player_did() -> None:
     (AdviceMark(1, "", status="odrzucona", quote="nie chcę"), "nie powiedział"),
     (AdviceMark(1, "", status="super"), "nieznany status"),
     (AdviceMark(9, "", status="zrobiona"), "nie ma takiego numeru"),
+    (AdviceMark(1, "", status="przyjęta", quote="co"), "to nie jest decyzja"),
     (new("Weź!"), "pusta"),
     (new("Weź  kompanię najemną"), "już jest"),
     (new("Zajrzyj na www.zla-strona.pl"), "adres"),
@@ -62,6 +79,30 @@ def test_what_is_not_taken(mark: AdviceMark, why: str) -> None:
     log = AdviceLog()
     put(log, new())
     assert why in put(log, mark)[0] and [(i.text, i.status) for i in log.items] == [("Weź kompanię najemną.", "czeka")]
+
+
+@pytest.mark.parametrize(("quote", "question", "taken"), [
+    ("wziąć najemników", "Czy wziąć najemników?", False), ("a", "A co z Francją?", False), ("ok", "Ok, a co z flotą?", False),
+    ("nie", "Czemu nie widzę okna?", False), ("Tak", "Tak. Co dalej?", True), ("Biorę", "Biorę, co dalej?", True),
+    ("Nie", "Nie, wolę flotę.", True), ("wezmę ich", "Dobra, wezmę ich.", True)])
+def test_a_question_is_not_a_decision(quote: str, question: str, taken: bool) -> None:
+    log = AdviceLog()
+    put(log, new())
+    put(log, AdviceMark(1, "", status="przyjęta", quote=quote), question=question)
+    assert (log.items[0].status == "przyjęta") is taken
+
+
+def test_thresholds_in_the_basis_are_fine_and_brackets_cannot_end_the_list() -> None:
+    log = AdviceLog()
+    put(log, *advice_marks(ANSWER), new("Trzymaj ziemię korony > 20%.", basis="teraz 19% [było 30%]"))
+    assert [i.basis for i in log.items] == ["siła robocza < 10k, złoto 899", "teraz 19% (było 30%)"]
+
+
+def test_a_status_from_after_the_loaded_save_is_marked() -> None:
+    log = AdviceLog()
+    put(log, new("Zbuduj 3 galery."), date="1445.6.1")
+    put(log, AdviceMark(1, "", status="zrobiona"), date="1447.5.1")
+    assert "„zrobiona” dopiero 1447.5.1" in log.for_model("1446.1.1") and "dopiero" not in log.for_model("1448.1.1")
 
 
 def test_the_state_of_the_game_is_enough_to_call_it_done() -> None:
@@ -81,6 +122,13 @@ def test_open_advice_is_never_pushed_out_by_closed_one() -> None:
     text = log.for_model("1445.1.1")
     assert "Trzymaj sojusz z Portugalią." in text and "Rada numer 0 " not in text and text.count("\nrada nr ") == MAX_SHOWN
     assert "Starszych rad: 6, podaje je campaign_history." in text and "Rada numer 0 " in log.history("1445.1.1")
+
+
+def test_every_open_advice_is_shown_however_many_there_are() -> None:
+    log = AdviceLog()
+    for n in range(MAX_SHOWN + 5):
+        put(log, new(f"Rada numer {n} na dziś."))
+    assert log.for_model("1445.1.1").count("\nrada nr ") == MAX_SHOWN + 5 and "Starszych rad" not in log.for_model("1445.1.1")
 
 
 def test_three_new_ones_at_most_and_the_numbers_do_not_come_back() -> None:

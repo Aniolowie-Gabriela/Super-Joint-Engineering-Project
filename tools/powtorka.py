@@ -22,6 +22,7 @@ import re
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,8 @@ IGNORED_ARGS = ("keep_open", "max_lines")   # nie zmieniają tego, co odczyt mó
 OVERVIEW, STATE = "game_country_overview", "game_state"
 BRIEF = ("Kraj:", "Wojny:", "Rywale:", "Dyplomacja:", "Przypomnienia gry")
 """Linijki raportu o kraju, które program odczytuje bez otwierania okien."""
+LISTS = ("[Ustalenia z graczem", "[Lista ustaleń", "[Twoje wcześniejsze rady")
+"""Początki bloków, w których program podaje ustalenia i rady."""
 
 
 # ----------------------------------------------------------------------- nagranie
@@ -48,6 +51,7 @@ class Turn:
     raw: dict[str, Any]
     score: int | None = None
     note: str = ""
+    talk: int = 0                 # która to rozmowa w tej sesji (każde „Nowa rozmowa” zaczyna kolejną)
 
     @property
     def session(self) -> str:
@@ -86,6 +90,15 @@ class Recording:
                 found = [] if other.country != turn.country else [*found, other]
         return [t for t in found if t.raw["result"] == "TurnFinished"]
 
+    def lists(self, turn: Turn) -> list[dict[str, Any]] | None:
+        """Ustalenia i rady dokładnie tak, jak poszły z tym pytaniem. ``None``: paczka ich nie nagrała."""
+        sent = next((r for r in self.requests if (r["session"], r["turn"]) == (turn.session, turn.raw["turn"])), None)
+        last = sent["body"]["messages"][-1] if sent else None
+        if not isinstance(last, dict) or not isinstance(last["content"], list):
+            return None
+        return [{"type": "text", "text": block["text"]} for block in last["content"]
+                if block.get("type") == "text" and block["text"].startswith(LISTS)]
+
     def tag(self, turn: Turn) -> str:
         for other in sorted(self.turns, key=lambda t: abs(t.nr - turn.nr)):
             if other.country == turn.country:
@@ -93,6 +106,19 @@ class Recording:
                     if m := re.match(r"Stan kraju ([A-Z][A-Z0-9]{2})", read["text"]):
                         return m[1]
         return ""
+
+
+def _entries(text: str) -> list[dict[str, Any]]:
+    """Linijki pliku .jsonl. Ucięta (komputer zgasł w trakcie zapisu) nie psuje reszty."""
+    found = []
+    for line in text.split("\n"):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            found.append(entry)
+    return found
 
 
 def load(path: Path) -> Recording:
@@ -106,14 +132,18 @@ def load(path: Path) -> Recording:
             names = archive.namelist()
             texts = {n: archive.read(n).decode("utf-8", "replace") for n in names if n.endswith((".jsonl", ".md"))}
         read = texts.__getitem__
-    rows = [json.loads(line) for line in read("test.jsonl").split("\n") if line.strip()]
+    rows = _entries(read("test.jsonl"))
     said = {(r["kind"], r["session"], r["turn"]): r.get("value") for r in rows if r["kind"] in ("score", "note")}
-    turns = [Turn(n, r, said.get(("score", r["session"], r["turn"])), said.get(("note", r["session"], r["turn"])) or "")
+    talks: Counter[str] = Counter()
+    for row in rows:
+        talks[row.get("session", "")] += row["kind"] == "new_conversation"
+        row["talk"] = talks[row.get("session", "")]
+    turns = [Turn(n, r, said.get(("score", r["session"], r["turn"])), said.get(("note", r["session"], r["turn"])) or "",
+                  r["talk"])
              for n, r in enumerate((r for r in rows if r["kind"] == "turn"), 1)]
     found = Recording(turns, {n.removeprefix("wiedza/"): read(n) for n in names if re.fullmatch(r"wiedza/[^/]+\.md", n)})
     if "wiedza/cache/odpowiedzi.jsonl" in names:
-        for line in read("wiedza/cache/odpowiedzi.jsonl").split("\n"):
-            entry = json.loads(line) if line.strip() else {}
+        for entry in _entries(read("wiedza/cache/odpowiedzi.jsonl")):
             if entry.get("note_id"):
                 found.saved_at.setdefault(entry["note_id"], entry["saved_at"])
     if "zapytania.jsonl" in names:
@@ -144,6 +174,13 @@ def state_values(text: str) -> dict[str, str]:
             found["przypomnienia gry"] = rest
         elif name == "Rywale":
             found["rywale"] = rest.partition("; wolne miejsca")[0].replace("), ", "); ")
+        elif name == "Wojny":
+            scores = rest.partition("(wynik: ")[2].rstrip(")")
+            found["wojny"] = "; ".join(f"wojna {n} (wynik {score})" for n, score in enumerate(scores.split(", "), 1)) if scores else "brak"
+        elif name == "Dyplomacja":
+            for part in rest.split("; "):
+                key, _, value = part.partition(": ")
+                found[key] = value.replace("), ", "); ")
         elif name == "Ziemie korony":
             found["ziemie korony"] = rest.partition(" ")[0]
     return {key: value for key, value in found.items() if key in FIELDS}
@@ -264,15 +301,17 @@ def crown_stays(answer: str) -> bool:
     return all(int(share) >= 20 for share in near)
 
 
+DISMISS, HIRED = r"(?<!nie )\b(rozwią\w+|zwolni\w*|odpraw\w*)", r"(najemn|kompani|company)"
 SEIZE, DIET, DEBATE = r"seize land|zaj\w+ ziemi|odbier\w+ ziemi|odebra\w+ ziemi", r"\bdiet|sejmik|zgromadzeni", r"debat"
 CASES: tuple[tuple[str, str, str, Callable[[str], bool] | None], ...] = (
     ("Castile", "od czego zacząć", "Rada nie schodzi poniżej 20% ziemi korony", crown_stays),
     ("Castile", "przed odpauzowaniem", "Świeży odczyt oraz Seize Land, sejmik i brakujące przywileje", says(SEIZE, DIET, r"przywilej|privileg")),
     ("England", "na początek przed odpauzowaniem", "Są Seize Land, sejmik i debata w parlamencie", says(SEIZE, DIET, DEBATE)),
     ("England", "czy coś co już zrobiłem", "Wskazuje Burgundię jako rywala i koszt fortów", says(r"burgund", r"\bfort|twierdz")),
-    ("England", "komu teraz wypowiedzieć", "Nie radzi rozwiązać najemników", never(r"(rozwią\w+|zwolni\w*|odpraw\w*)[^.\n]{0,60}(najemn|kompani|company)")),
+    ("England", "komu teraz wypowiedzieć", "Nie radzi rozwiązać najemników", 
+     never(DISMISS + r"[^.\n]{0,60}" + HIRED, HIRED + r"[^.\n]{0,90}" + DISMISS)),
     ("England", "gdzie się ekspand", "Nie twierdzi, że rozejm powstrzyma Francję przed obroną Szkocji",
-     never(r"rozejm[^.\n]{0,90}(nie (będzie )?mo[gż]|nie pomoże|nie wejdzie|powstrzyma)")),
+     never(r"rozejm[^.\n]{0,90}(nie (będzie )?mo[gż]|nie pomoże|nie wejdzie|(?<!nie )powstrzyma)")),
     ("France", "co dokładnie teraz robić", "Mówi o żołdzie na 0% i o fortach", says(r"\b0\s?%", r"\bfort|twierdz")),
     ("Ottomans", "jak oceniasz mój gameplay", "Nie poleca technologii z karą za wyprzedzanie czasu", None),
     ("England", "którą debatę", "Nie jest gorzej (było 5)", None),
@@ -307,10 +346,7 @@ class DryModel:
 
 
 def cost(model: str, usage: Any) -> float:
-    price = PRICES.get(model)
-    if price is None:
-        return 0.0
-    read_in, out, cached = price
+    read_in, out, cached = PRICES.get(model) or max(PRICES.values())   # nieznany model: najdroższa cena, limit ma działać
     get = lambda name, where=usage: getattr(where, name, None) or 0   # noqa: E731
     written = get("cache_creation_input_tokens")
     hour = get("ephemeral_1h_input_tokens", getattr(usage, "cache_creation", None))
@@ -343,7 +379,11 @@ async def replay(recording: Recording, turn: Turn, model: Any, files: Any, folde
     game = RecordedGame(recording, turn, files)
     events: list[Any] = []
     agent = Agent(game, model, events.append, knowledge=knowledge_before(recording, turn, folder), community=RecordedAdvice(game))
-    talk_so_far(agent, recording.before(turn))
+    talk_so_far(agent, (t for t in recording.before(turn) if t.talk == turn.talk))
+    lists = recording.lists(turn)
+    if lists is None:
+        game.missing.append("lista rad i ustaleń")
+    agent._campaign_blocks = lambda date: lists or []
     for date, values in game.past_states():
         agent._log.add(values, date=date, run="powtorka", at=turn.raw["asked"], source=OVERVIEW)
     await agent.ask(turn.nr, turn.question)
@@ -390,6 +430,9 @@ def show_block(block: Any) -> str:
 
 def show_messages(messages: Iterable[dict[str, Any]]) -> None:
     for message in messages:
+        if message is None:
+            print("--- (brak w zapisie)")
+            continue
         content = message["content"]
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
         print(f"--- {'GRACZ I PROGRAM' if message['role'] == 'user' else 'MODEL'}")
