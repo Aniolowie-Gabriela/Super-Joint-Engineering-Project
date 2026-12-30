@@ -170,6 +170,10 @@ class CommunityService:
             log.info("Brak nazwy kraju dla %s", tag)
             return None
 
+    def _gone(self, entry: CacheEntry) -> bool:
+        """Notatkę usunięto (po sprawdzeniu został w niej tylko stan jednej kampanii): jej treść z pamięci też odpada."""
+        return entry.note_id is not None and self.kb is not None and self._note(entry.note_id) is None
+
     def lookup_sync(self, question: str, country_tag: str | None, about: str | None = None,
                     game_year: int | None = None) -> CommunityAnswer | None:
         """Pamięć bez sieci i bez kosztów: rzecz z gry, to samo pytanie, potem podobna notatka. Rada z innej
@@ -177,7 +181,9 @@ class CommunityService:
         question, tag, about = clean_question(question), clean_tag(country_tag), canonical_about(about)
         nothing = self.cache.get_about(about, tag, self.patch, year=game_year) if about is not None else None
         if nothing is not None and not nothing.empty:
-            return self._from_cache(nothing, question, tag)
+            if not self._gone(nothing):
+                return self._from_cache(nothing, question, tag)
+            nothing = None
         # „Nic nie znaleziono” zwracamy dopiero, gdy nigdzie nie ma prawdziwej rady.
         # „Co wybrać w tym wydarzeniu?” brzmi tak samo przy każdym: tam decyduje tylko id.
         wordings = [] if is_event(about) else [question]
@@ -187,7 +193,7 @@ class CommunityService:
             entry = self.cache.get(asked, tag, self.patch, year=game_year)
             if entry is not None and entry.empty:
                 nothing = nothing or (entry if about is None else None)   # puste słowa nie mówią nic o konkretnej rzeczy
-            elif entry is not None and self._same_thing(entry.note_id, about):
+            elif entry is not None and not self._gone(entry) and self._same_thing(entry.note_id, about):
                 self._link(entry, tag, about)
                 return self._from_cache(entry, question, tag)
             if self.kb is None:
@@ -537,6 +543,7 @@ class CommunityService:
         checked: Note | None = None
         if saved and note_id and self.verifier is not None and verify == "inline":
             checked = await self.verify_note(note_id)
+            saved = self._note(note_id) is not None
         elif saved and note_id and self.verifier is not None and verify == "background":
             self.schedule_verification(note_id)
         note_now = checked or self._note(note_id)
@@ -631,8 +638,7 @@ class CommunityService:
                                         report.usage.usd)
                 updated = await asyncio.to_thread(apply_report, self.kb, note, report, today=self._now().date())
                 log.info("Notatka %s: %s (%s), koszt ok. %.4f USD", note_id, updated.status if updated else "-",
-                         {v: report.count(v) for v in ("zgodne", "sprzeczne", "nie do sprawdzenia")},
-                         report.usage.usd)
+                         report.counts(), report.usage.usd)
                 return updated
         finally:
             if not _scheduled:

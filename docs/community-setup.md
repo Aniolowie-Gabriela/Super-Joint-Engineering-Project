@@ -183,27 +183,27 @@ Po każdej nowej radzie zapisanej w notatkach Supporter sprawdza ją w plikach z
 (`D:\Gry\Steam\steamapps\common\Europa Universalis IV` albo tam, gdzie Steam ją zainstalował).
 Szczegóły półek i statusów: [docs/knowledge-base.md](knowledge-base.md).
 
-1. Tani model wyciąga z rady twierdzenia, które da się sprawdzić: liczby, warunki, koszty,
-   wymagania, modyfikatory, nazwy decyzji, budynków i misji. Strategia („dbaj o relacje z Litwą”)
-   jest „nie do sprawdzenia”.
+1. Tani model dzieli radę na trzy rodzaje zdań: **fakty** (liczby, warunki, koszty, modyfikatory, nazwy),
+   **stan** Twojej kampanii (rozejmy, kwoty, daty) i **porady** („dbaj o relacje z Litwą”). Dalej idą tylko fakty.
+   Zdania o stanie kampanii znikają z notatki, a porad w plikach gry nie ma: ich wagę widać po liczbie źródeł.
 2. Supporter **na Twoim komputerze** szuka tych nazw w plikach gry (`common/`, `decisions/`,
    `missions/`, `events/`, `history/`), od angielskich nazw z gry do definicji w skryptach, i wybiera
-   najwyżej ok. 8000 znaków fragmentów. Bez wyszukiwania w sieci.
-3. Ten sam model ocenia każde twierdzenie **tylko na podstawie tych fragmentów**: „zgodne”,
-   „sprzeczne” (z poprawną wartością i miejscem `plik:linia`) albo „nie do sprawdzenia”. Werdykt
+   najwyżej ok. 20 000 znaków fragmentów, całymi blokami. Bez wyszukiwania w sieci.
+3. Mocniejszy model ocenia każdy fakt **tylko na podstawie tych fragmentów**: „zgodne”,
+   „sprzeczne” (z poprawną wartością i miejscem `plik:linia`) albo „nie znalezione”. Werdykt
    bez linii, która naprawdę była w pokazanych fragmentach, Supporter odrzuca: model nie może
    oceniać z pamięci.
-4. Status notatki: **sprawdzone w plikach** (co najmniej jedno twierdzenie zgodne, żadne sprzeczne),
+4. Status notatki: **sprawdzone w plikach** (wszystkie fakty zgodne),
    **poprawione** (coś było sprzeczne: błędne linie dostają dopisek „[sprzeczne z plikami gry — patrz
    Poprawka N]”, nic nie jest usuwane, a na końcu rady pojawia się sekcja „Poprawka z plików gry:”
-   z poprawną wartością i `plik:linia`), inaczej **do sprawdzenia**. Poprawne fakty trafiają też do
+   z poprawną wartością i `plik:linia`), **porada** (nie ma w niej faktów), inaczej **do sprawdzenia**. Poprawne fakty trafiają też do
    osobnych notatek z półki „fakty z plików gry” (bez duplikatów po tytule).
 
 W grze sprawdzanie idzie **w tle**: rada wraca do Supportera od razu (z dopiskiem, że liczby są
 jeszcze sprawdzane), a następne wyszukanie tej rady pokazuje już status i poprawkę. `harvest`
 i `ask` w konsoli sprawdzają od razu, przed wypisaniem wyniku.
 
-Pomiar na żywo 10 grudnia 2026 (gpt-6-luna, pliki gry 1.37.5): rada „Rzeczpospolita przy technologii
+Pomiar na żywo 10 grudnia 2026, jeszcze bez podziału na trzy rodzaje (gpt-6-luna, pliki gry 1.37.5): rada „Rzeczpospolita przy technologii
 administracyjnej 12, rdzenne Kraków, Warszawa, Gdańsk, targ za 50 dukatów” dostała status
 „poprawione”: technologia 10 (8 po fladze z wydarzenia), brakujący Marienburg i targ za 100 dukatów,
 każde z `plik:linia`; ok. 12 s w tle, ok. 0,001 USD. Model bywa niedeterministyczny w doborze słów do
@@ -211,13 +211,12 @@ szukania: w jednej z dwóch prób warunki decyzji wyszły „nie do sprawdzenia�
 
 Model do sprawdzania:
 
-- **Claude Haiku** (`claude-haiku-5-5`), gdy w Menedżerze poświadczeń jest klucz Claude (konto
-  `anthropic`), inaczej **OpenAI** z tanim modelem `gpt-6-luna` (ten sam klucz co do rad graczy).
-  Bez żadnego z nich rada zostaje „do sprawdzenia”.
+- z kluczem Claude (konto `anthropic` w Menedżerze poświadczeń) **Claude Haiku** (`claude-haiku-5-5`) dzieli radę na
+  fakty, stan kampanii i porady, a **Claude Sonnet** (`claude-sonnet-5-6`) ocenia fakty; bez niego oba kroki robi
+  **OpenAI** z modelem `gpt-6-luna` (ten sam klucz co do rad graczy). Bez żadnego z nich rada zostaje „do sprawdzenia”.
 - Inny model: zmienna `SUPPORTER_VERIFY_MODEL` (nazwa `claude-…` wybiera Claude, gdy jest klucz,
   każda inna to model OpenAI).
-- Koszt: dwa krótkie wywołania z limitem tokenów, zwykle ok. 0,001 USD, najwyżej ok. 0,003 USD na
-  notatkę. Liczy się osobno (pola `verify_*` w liczniku, niżej), nie do wyszukiwań ani limitu dziennego.
+- Koszt: rada z faktami zwykle 0,02–0,04 USD, najwyżej 0,08 USD; same porady ok. 0,001 USD. Liczy się osobno (pola `verify_*` w liczniku, niżej), nie do wyszukiwań ani limitu dziennego.
 
 Stare notatki (sprzed tej zmiany) mają status „do sprawdzenia”. Sprawdzisz je jednym poleceniem:
 

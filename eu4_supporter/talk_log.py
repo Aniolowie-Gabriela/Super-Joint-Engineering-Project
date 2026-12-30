@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -83,7 +84,9 @@ class _Talk:
 class TalkLog:
     """Zbiera jedno pytanie i dopisuje je do pliku, gdy się skończy. Błąd zapisu nie przerywa rozmowy."""
 
-    def __init__(self, prompt: str = "") -> None:
+    def __init__(self, prompt: str = "", used: Callable[[], Iterable[str]] = tuple) -> None:
+        """``used``: notatki, z których korzystała kończąca się odpowiedź."""
+        self._used = used
         self.version = hashlib.sha256(prompt.encode()).hexdigest()[:6]   # ta sama wersja = to samo polecenie
         self._talks: dict[int, _Talk] = {}
 
@@ -136,7 +139,7 @@ class TalkLog:
         folder().mkdir(parents=True, exist_ok=True)
         tester.record("turn", end.turn_id, asked=talk.at.isoformat(timespec="seconds"), game=talk.game,
                       question=talk.question, spoken=talk.spoken, answer=answer, result=type(end).__name__,
-                      seconds=round(time.monotonic() - talk.began), prompt=self.version, notes=talk.notes,
+                      seconds=round(time.monotonic() - talk.began), prompt=self.version, notes=talk.notes, used=sorted(self._used()),
                       sources=[s.url for s in getattr(end, "sources", ())], reads=talk.full)
         with (folder() / f"{talk.at:%Y-%m-%d}.md").open("a", encoding="utf-8") as file:
             file.write(KEYS.sub("[klucz]", text))

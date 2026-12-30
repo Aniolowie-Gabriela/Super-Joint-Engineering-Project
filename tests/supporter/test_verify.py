@@ -25,16 +25,18 @@ from eu4_supporter.community.researcher import to_note
 from eu4_supporter.community.service import BACKGROUND_NOTE, CommunityService
 from eu4_supporter.community.usage import SearchUsage
 from eu4_supporter.community.verify import (
-    EXTRACT_MAX_TOKENS, JUDGE_MAX_TOKENS, SNIPPET_BUDGET, GameFileSnippets, NoteVerifier, advice_text,
+    CHARS_PER_TOKEN, EXTRACT_MAX_TOKENS, JUDGE_MAX_TOKENS, MAX_VERIFY_USD, SNIPPET_BUDGET, GameFileSnippets, NoteVerifier,
+    advice_text,
     correction_section,
 )
 from eu4_supporter.community.verify_models import (
-    AnthropicJsonModel, CallUsage, JsonReply, OpenAIJsonModel, VerifyModelError, build_json_model,
+    JUDGE_MODEL, AnthropicJsonModel, CallUsage, JsonReply, OpenAIJsonModel, VerifyModelError, build_json_model,
+    build_judge_model,
 )
 from eu4_supporter.game.files import GameFiles
 from eu4_supporter.knowledge.store import (
-    CORRECTION_HEADER, SEED_DIR, SHELF_ADVICE, SHELF_FACTS, STATUS_CORRECTED, STATUS_UNCHECKED, STATUS_VERIFIED,
-    KnowledgeBase, parse_note,
+    CORRECTION_HEADER, SEED_DIR, SHELF_ADVICE, SHELF_FACTS, STATUS_ADVICE, STATUS_CORRECTED, STATUS_UNCHECKED,
+    STATUS_VERIFIED, KnowledgeBase, parse_note,
 )
 from eu4_supporter.knowledge.tools import KnowledgeTools
 from eu4_supporter.knowledge.version import canonical_version, read_game_version
@@ -117,11 +119,11 @@ def verdict(i: int, v: str, ref: str = "", correct: str = "", title: str = "", f
 
 
 CLAIMS = [
-    claim(1, "technologię administracyjną 12", "Decyzja wymaga technologii administracyjnej 12.", "wymaganie",
+    claim(1, "technologię administracyjną 12", "Decyzja wymaga technologii administracyjnej 12.", "fakt",
           ["Polish-Lithuanian Commonwealth", "adm_tech"]),
-    claim(2, "stabilności co najmniej 1", "Decyzja wymaga stabilności 1.", "warunek",
+    claim(2, "stabilności co najmniej 1", "Decyzja wymaga stabilności 1.", "fakt",
           ["pol_commonwealth", "stability"]),
-    claim(3, "dbaj o dobre relacje z Litwą", "Warto dbać o relacje z Litwą.", "strategia", []),
+    claim(3, "dbaj o dobre relacje z Litwą", "Warto dbać o relacje z Litwą.", "porada", []),
 ]
 CONTRADICTING = [
     verdict(1, "sprzeczne", "decisions/TheCommonwealth.txt:8", "Decyzja wymaga technologii administracyjnej 10.",
@@ -231,9 +233,9 @@ def test_labels_for_statuses_and_other_game_version(tmp_path) -> None:
     note = kb.get(save_advice(kb))
     assert note.label() == "[rada graczy · do sprawdzenia]"
     updated = kb.apply_verification(note.id, expected_body=note.body, status=STATUS_VERIFIED)
-    assert updated.label() == "[rada graczy · sprawdzone w plikach]"
+    assert updated.label() == "[rada graczy · fakty sprawdzone w plikach]"
     corrected = kb.apply_verification(note.id, expected_body=updated.body, status=STATUS_CORRECTED)
-    assert corrected.label() == "[rada graczy · poprawione — patrz Poprawka]"
+    assert corrected.label() == "[rada graczy · fakty poprawione — patrz Poprawka]"
     assert corrected.label("1.38.0").endswith("· zapisana dla wersji 1.37.5, gra ma 1.38.0]")
     assert corrected.for_model("1.37.5").startswith(corrected.label("1.37.5") + " ")
     again = parse_note((kb.user_dir / f"{note.id}.md").read_text(encoding="utf-8"), fallback_id="x")
@@ -323,14 +325,14 @@ async def test_contradiction_marks_line_adds_correction_and_saves_facts(tmp_path
     model = FakeModel(CLAIMS, CONTRADICTING)
     service = make_service(tmp_path, kb, make_verifier(model, game_dir))
     updated = await service.verify_note(note.id)
-    assert updated.status == STATUS_CORRECTED and updated.label() == "[rada graczy · poprawione — patrz Poprawka]"
+    assert updated.status == STATUS_CORRECTED and updated.label() == "[rada graczy · fakty poprawione — patrz Poprawka]"
     lines = updated.body.splitlines()
     assert lines[0].endswith("[sprzeczne z plikami gry — patrz Poprawka 1]")  # oznaczona, nie usunięta
     assert "technologię administracyjną 12" in lines[0] and not lines[1].endswith("]")
     fix = correction_section(updated.body)
     assert fix.startswith(CORRECTION_HEADER)
     assert "technologii administracyjnej 10" in fix and "decisions/TheCommonwealth.txt:8" in fix and "1.37.5" in fix
-    assert updated.verification["counts"] == {"zgodne": 1, "sprzeczne": 1, "nie do sprawdzenia": 1}
+    assert updated.verification["counts"] == {"zgodne": 1, "sprzeczne": 1, "nie znalezione": 0, "stan": 0, "porada": 1}
     # model widział tylko twierdzenia do sprawdzenia i fragmenty plików gry, a nie strategię
     judge = model.calls[1]
     assert "### decisions/TheCommonwealth.txt" in judge["user"] and "relacje z Litwą" not in judge["user"]
@@ -357,7 +359,8 @@ async def test_verdict_without_shown_line_is_not_trusted(tmp_path, game_dir) -> 
     service = make_service(tmp_path, kb, make_verifier(FakeModel(CLAIMS, from_memory), game_dir))
     updated = await service.verify_note(note_id)
     assert updated.status == STATUS_UNCHECKED and CORRECTION_HEADER not in updated.body
-    assert updated.verification["counts"]["nie do sprawdzenia"] == 3
+    assert updated.verification["counts"]["nie znalezione"] == 2
+    assert "Bez potwierdzenia w plikach gry: Decyzja wymaga technologii administracyjnej 12. / Decyzja" in updated.for_model()
     assert not [n for n in kb.notes() if n.shelf == SHELF_FACTS]
 
 
@@ -367,16 +370,17 @@ async def test_all_checked_claims_agree_means_checked_in_files(tmp_path, game_di
     claims = [CLAIMS[1], CLAIMS[2]]
     service = make_service(tmp_path, kb, make_verifier(FakeModel(claims, [CONTRADICTING[1]]), game_dir))
     updated = await service.verify_note(note_id)
-    assert updated.status == STATUS_VERIFIED and updated.label() == "[rada graczy · sprawdzone w plikach]"
+    assert updated.status == STATUS_VERIFIED and updated.label() == "[rada graczy · fakty sprawdzone w plikach]"
 
 
-async def test_strategy_only_advice_needs_one_cheap_call(tmp_path, game_dir) -> None:
+async def test_advice_without_facts_needs_one_cheap_call(tmp_path, game_dir) -> None:
     kb = make_kb(tmp_path)
     note_id = save_advice(kb, "- Dbaj o Litwę.")
     model = FakeModel([CLAIMS[2]])
     updated = await make_service(tmp_path, kb, make_verifier(model, game_dir)).verify_note(note_id)
-    assert [c["name"] for c in model.calls] == ["claims"] and updated.status == STATUS_UNCHECKED
-    assert updated.verification["counts"]["nie do sprawdzenia"] == 1  # sprawdzona: bez ponownego sprawdzania
+    assert [c["name"] for c in model.calls] == ["claims"] and updated.status == STATUS_ADVICE
+    assert updated.label() == "[rada graczy · same porady]" and updated.verification["counts"]["porada"] == 1
+    assert "Bez potwierdzenia" not in updated.for_model()
 
 
 async def test_without_model_or_game_the_note_stays_unchecked(tmp_path, game_dir) -> None:
@@ -423,10 +427,10 @@ async def test_answer_returns_before_background_verification(tmp_path, game_dir)
 
     cached = await service.ask(QUESTION, "POL")  # pamięć dokładna: surowa odpowiedź + poprawka z notatki
     assert cached.origin == "cache" and researcher.calls == 1
-    assert cached.text.startswith("[rada graczy · poprawione — patrz Poprawka] (z pamięci")
+    assert cached.text.startswith("[rada graczy · fakty poprawione — patrz Poprawka] (z pamięci")
     assert CORRECTION_HEADER in cached.text and "decisions/TheCommonwealth.txt:8" in cached.text
     similar = await service.ask("Jak założyć Rzeczpospolitą?", "POL")  # podobne pytanie: notatka
-    assert similar.origin == "note" and similar.text.startswith("[rada graczy · poprawione — patrz Poprawka]")
+    assert similar.origin == "note" and similar.text.startswith("[rada graczy · fakty poprawione — patrz Poprawka]")
     assert "Poprawka z plików gry:" in similar.text
 
 
@@ -458,7 +462,7 @@ async def test_cli_verify_lists_and_checks_unchecked_advice(tmp_path, game_dir, 
     service = make_service(tmp_path, kb, make_verifier(FakeModel(CLAIMS, CONTRADICTING), game_dir))
     assert cli.notes_to_verify(service, None) == [note_id]
     lines = await cli.run_verify(service, [note_id])
-    assert "[rada graczy · poprawione — patrz Poprawka]" in lines[0] and "sprzeczne 1" in lines[0]
+    assert "[rada graczy · fakty poprawione — patrz Poprawka]" in lines[0] and "sprzeczne 1" in lines[0]
     assert cli.notes_to_verify(service, None) == [] and cli.notes_to_verify(service, None, again=True) == [note_id]
 
 
@@ -480,6 +484,9 @@ def test_verifier_model_choice(monkeypatch) -> None:
     monkeypatch.setattr(verify_models, "load_anthropic_key", lambda: "sk-ant-test-0000000000000000000000000000")
     model = build_json_model()
     assert isinstance(model, AnthropicJsonModel) and model.model == "claude-haiku-5-5"
+    assert build_judge_model().model == "claude-sonnet-5-6"
+    monkeypatch.setenv(verify_models.MODEL_ENV, "claude-opus-5-6")
+    assert {build_json_model().model, build_judge_model().model} == {"claude-opus-5-6"}
 
 
 async def test_openai_json_model_sends_strict_schema_without_tools() -> None:
@@ -531,8 +538,9 @@ async def test_anthropic_json_model_uses_output_config_format() -> None:
     assert reply.data == {"claims": []} and reply.usage.usd == pytest.approx(2000 * 0.10e-6 + 800 * 0.50e-6)
 
 
-def test_worst_case_cost_per_verification_is_about_three_tenths_of_a_cent() -> None:
-    # wejście: polecenia + rada (ok. 1500 tokenów) i polecenia + twierdzenia + 8000 znaków plików (ok. 4000)
-    usage = {"input_tokens": 1500 + 4000, "output_tokens": EXTRACT_MAX_TOKENS + JUDGE_MAX_TOKENS}
-    for provider, model in (("openai", "gpt-6-luna"), ("anthropic", "claude-haiku-5-5")):
-        assert estimate_cost_usd(provider, model, usage) <= 0.0031
+def test_worst_case_cost_of_the_two_calls_fits_in_the_cap() -> None:
+    split = {"input_tokens": 2500, "output_tokens": EXTRACT_MAX_TOKENS}
+    judge = {"input_tokens": (SNIPPET_BUDGET + 6000) // CHARS_PER_TOKEN, "output_tokens": JUDGE_MAX_TOKENS}
+    assert estimate_cost_usd("anthropic", "claude-haiku-5-5", split) < 0.002   # rada bez faktów kończy się tutaj
+    assert estimate_cost_usd("anthropic", "claude-haiku-5-5", split) + estimate_cost_usd(
+        "anthropic", JUDGE_MODEL, judge) <= MAX_VERIFY_USD

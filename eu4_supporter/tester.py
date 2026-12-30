@@ -1,7 +1,7 @@
 """Wersja dla testera: pełny zapis pytań, punkty i notatki oraz jeden plik ZIP do analizy.
 
-Wszystko zostaje na komputerze testera, dopóki sam nie wyśle pliku. Oceny nie trafiają do modelu,
-więc nie wpływają na następne odpowiedzi. ``test.jsonl``: jedna linijka na zdarzenie; ``turn`` ma pytanie,
+Wszystko zostaje na komputerze testera, dopóki sam nie wyśle pliku. Oceny widzi model tylko przy notatkach, z których
+korzystały ocenione odpowiedzi (``opinion``): porady nie da się sprawdzić w plikach gry. ``test.jsonl``: jedna linijka na zdarzenie; ``turn`` ma pytanie,
 odpowiedź i całe odczyty, a pozostałe dotyczą tury o tym samym ``session`` i ``turn`` (ostatni wpis wygrywa):
 ``own_view`` to zdanie testera, zanim zobaczył odpowiedź, ``score`` i ``note`` ocena od razu, a ``bad`` i
 ``bad_note`` ocena po skutkach. Tura 0 to uwaga do całego testu. ``zapytania.jsonl`` (``api_log.py``): co naprawdę
@@ -80,6 +80,37 @@ def summary(entries: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]
     rows += [{"at": key[1], "question": "(uwaga do całego testu)", "score": None, "note": value, "turn": 0}
              for key, value in last.items() if key[0] == "note" and key[2] == 0 and value]
     return rows
+
+
+_known: tuple[tuple[int, int], dict[str, str]] | None = None
+
+
+def opinion(note_id: str) -> str:
+    """Jak tester ocenił odpowiedzi, które korzystały z tej notatki; "" bez ocen i w zwykłej wersji."""
+    global _known
+    if not tester_mode():
+        return ""
+    try:
+        info = (data_dir() / FILE).stat()
+    except OSError:
+        return ""
+    at = info.st_mtime_ns, info.st_size
+    if _known is None or _known[0] != at:
+        scores: dict[str, list[int]] = {}
+        bad: dict[str, int] = {}
+        for row in summary():
+            for used in row.get("used") or ():
+                if row["score"] is not None:
+                    scores.setdefault(used, []).append(row["score"])
+                if row["bad"]:
+                    bad[used] = bad.get(used, 0) + 1
+        said: dict[str, str] = {}
+        for used in {*scores, *bad}:
+            parts = [f"oceny {', '.join(map(str, scores[used][-5:]))} (na 5)"] if used in scores else []
+            parts += [f"w grze okazała się zła ({bad[used]}×)"] if used in bad else []
+            said[used] = f"Odpowiedzi z tą notatką u testera: {', '.join(parts)}."
+        _known = at, said
+    return _known[1].get(note_id, "")
 
 
 def to_review() -> list[dict[str, Any]]:

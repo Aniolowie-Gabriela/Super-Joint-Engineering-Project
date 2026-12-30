@@ -29,6 +29,9 @@ log = logging.getLogger("eu4_supporter.community.verify")
 
 MODEL_ENV = "SUPPORTER_VERIFY_MODEL"
 HAIKU_MODEL = "claude-haiku-5-5"
+JUDGE_MODEL = "claude-sonnet-5-6"
+"""Ocenia fakty. Haiku zostawiał bez werdyktu nawet to, co miał przed sobą (premie z miejsc w parlamencie)."""
+JUDGE_TIMEOUT = 120.0
 OPENAI_MODEL = "gpt-6-luna"
 """Najtańszy znany model OpenAI w ``pricing.TOKEN_PRICES`` (0,10 / 0,50 USD za 1M tokenów)."""
 OPENAI_URL = "https://api.openai.com/v1/responses"
@@ -36,7 +39,7 @@ TIMEOUT = 40.0
 CONNECT_TIMEOUT = 5.0
 REASONING_EFFORT = "low"
 """Domyślny wysiłek rozumowania (wyciąganie twierdzeń). Ocenę wołamy z ``effort="medium"``: przy "low"
-gpt-6-luna w kalibracji 2026-12-10 często dawał „nie do sprawdzenia” mimo linii z ``defines.lua`` we
+gpt-6-luna w kalibracji 2026-12-10 często nie dawał werdyktu mimo linii z ``defines.lua`` we
 fragmentach; "medium" kosztuje kilkaset tokenów więcej (ok. 0,0003 USD)."""
 
 
@@ -162,7 +165,7 @@ class OpenAIJsonModel:
 
 
 class AnthropicJsonModel:
-    """Claude Haiku przez oficjalne SDK, ``output_config.format`` = ``json_schema``, niski wysiłek."""
+    """Claude przez oficjalne SDK, ``output_config.format`` = ``json_schema``, niski wysiłek."""
 
     provider = "anthropic"
 
@@ -194,7 +197,7 @@ class AnthropicJsonModel:
         usage = CallUsage(int(getattr(raw, "input_tokens", 0) or 0), int(getattr(raw, "output_tokens", 0) or 0),
                           calls=1)
         usage.usd = _price("anthropic", self.model, usage.input_tokens, usage.output_tokens)
-        if response.stop_reason in ("refusal", "max_tokens"):
+        if response.stop_reason in ("refusal", "max_tokens", "schema_enforcement_failed"):
             raise VerifyModelError(f"Anthropic: {response.stop_reason}", usage=usage)
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
         return JsonReply(_parse(text, usage), usage)
@@ -213,14 +216,18 @@ def load_openai_key() -> str | None:
     return credentials.load_key("openai")
 
 
-def build_json_model(*, transport: Any = None) -> JsonModel | None:
-    """Haiku z kluczem Anthropic, inaczej OpenAI; ``None``, gdy żaden nie ma klucza."""
+def build_json_model(*, transport: Any = None, default: str = HAIKU_MODEL, timeout: float = TIMEOUT) -> JsonModel | None:
+    """Claude (``default``) z kluczem Anthropic, inaczej OpenAI; ``None``, gdy żaden nie ma klucza."""
     wanted = os.environ.get(MODEL_ENV, "").strip()
     anthropic_key = load_anthropic_key()
     if anthropic_key and (not wanted or wanted.startswith("claude-")):
-        return AnthropicJsonModel(anthropic_key, model=wanted or HAIKU_MODEL)
+        return AnthropicJsonModel(anthropic_key, model=wanted or default, timeout=timeout)
     openai_key = load_openai_key()
     if openai_key:
         model = wanted if wanted and not wanted.startswith("claude-") else OPENAI_MODEL
         return OpenAIJsonModel(openai_key, model=model, transport=transport)
     return None
+
+
+def build_judge_model() -> JsonModel | None:
+    return build_json_model(default=JUDGE_MODEL, timeout=JUDGE_TIMEOUT)

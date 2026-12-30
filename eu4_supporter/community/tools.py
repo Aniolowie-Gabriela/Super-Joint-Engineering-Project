@@ -23,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
+from eu4_supporter import tester
 from eu4_supporter.community import credentials
 from eu4_supporter.community.researcher import NO_KEYS, CommunityResearcher, provider_order
 from eu4_supporter.community.service import MAX_QUESTION, CommunityService, build_service
@@ -53,8 +54,9 @@ COMMUNITY_SPEC = ToolSpec(
         "once and compare all candidates with it), privilege:<id>, policy:<id>, reform:<id>, mission:<id>, "
         "building:<id>, edict:<id>, decision:<id>. Ideas, rivals, alliances and wars are topics, not one thing: ask "
         "about them without about. The answer starts with the note's shelf and status label: a new answer is "
-        "\"[rada graczy · do sprawdzenia]\" and is checked against the game files in the background (a later lookup "
-        "shows \"sprawdzone w plikach\" or \"poprawione — patrz Poprawka\" with the correct values and file:line). "
+        "\"[rada graczy · do sprawdzenia]\" and its facts are checked against the game files in the background (a later "
+        "lookup shows \"fakty sprawdzone w plikach\" or \"fakty poprawione — patrz Poprawka\" with the correct values "
+        "and file:line). "
         "Until then treat its numbers as hints and take exact numbers from the game files. Set force_fresh only "
         "when the player asks for fresh information or the cached answer "
         "turned out wrong. A result marked \"BEZ ŹRÓDEŁ\" is not knowledge: do not rely on it. Every result "
@@ -147,6 +149,8 @@ class CommunityTools:
         if answer.search_entry_html and turn_id is not None:
             self._remember(turn_id, answer.search_entry_html)
         text = answer.text
+        if answer.note_id and answer.from_memory and (opinion := tester.opinion(answer.note_id)):
+            text += "\n" + opinion
         if seen is not None and answer.note_id:
             if answer.from_memory and answer.note_id in seen:
                 text = SEEN.format(title=self._title(answer.note_id))

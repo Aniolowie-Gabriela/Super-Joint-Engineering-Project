@@ -75,7 +75,9 @@ SHELVES: tuple[str, ...] = (SHELF_FACTS, SHELF_ADVICE)
 STATUS_UNCHECKED = "do sprawdzenia"
 STATUS_VERIFIED = "sprawdzone w plikach"
 STATUS_CORRECTED = "poprawione"
-STATUSES: tuple[str, ...] = (STATUS_UNCHECKED, STATUS_VERIFIED, STATUS_CORRECTED)
+STATUS_ADVICE = "porada"
+"""Nie ma w niej faktów, więc pliki gry nic o niej nie powiedzą."""
+STATUSES: tuple[str, ...] = (STATUS_UNCHECKED, STATUS_VERIFIED, STATUS_CORRECTED, STATUS_ADVICE)
 CORRECTION_HEADER = "Poprawka z plików gry:"
 COMMUNITY_TAG = "spolecznosc"
 """Tag notatek z ``community_research`` (ten sam co ``researcher.COMMUNITY_TAG``)."""
@@ -145,8 +147,8 @@ class Note:
         if self.shelf == SHELF_FACTS:
             text = "fakt z plików gry"
         elif self.shelf == SHELF_ADVICE:
-            status = {STATUS_VERIFIED: STATUS_VERIFIED, STATUS_CORRECTED: "poprawione — patrz Poprawka"}.get(
-                self.status, STATUS_UNCHECKED)
+            status = {STATUS_VERIFIED: "fakty sprawdzone w plikach", STATUS_CORRECTED: "fakty poprawione — patrz Poprawka",
+                      STATUS_ADVICE: "same porady"}.get(self.status, STATUS_UNCHECKED)
             text = f"rada graczy · {status}"
         elif self.kind == "jak_w_grze":
             text = "przepis jak w grze"
@@ -159,6 +161,10 @@ class Note:
     def for_model(self, game_version: str | None = None) -> str:
         """Etykieta, tytuł, treść i jedna linijka o źródłach. Adresy, tagi i daty to dla modelu szum."""
         text = f"{self.label(game_version)} {self.title}\n{self.body.strip()}"
+        missing = [c["claim"] for c in self.verification.get("claims") or ()
+                   if c.get("type") == "fakt" and c.get("verdict") == "nie znalezione"]
+        if missing:
+            text += "\nBez potwierdzenia w plikach gry: " + " / ".join(missing)
         web = [urlparse(s.url).netloc.removeprefix("www.") for s in self.sources if is_web_source(s.url)]
         if web:
             text += f"\nŹródła: {len(web)} ({', '.join(dict.fromkeys(web))}), patch {self.patch}."
@@ -626,6 +632,20 @@ class KnowledgeBase:
         self._retriever = None
         self._disk = self._disk_state()
         return note
+
+    @_locked
+    def remove(self, note_id: str, *, expected_body: str) -> bool:
+        """Usuwa notatkę, z której po sprawdzeniu nic nie zostało. Wbudowanej ani zmienionej w międzyczasie nie rusza."""
+        self.refresh()
+        note = self._notes.get(note_id)
+        if note is None or note.seed or note.body != expected_body:
+            return False
+        (self.user_dir / f"{note_id}.md").unlink(missing_ok=True)
+        del self._notes[note_id]
+        self._retriever = None
+        self._disk = self._disk_state()
+        log.info("Usuwam notatkę %s: był w niej tylko stan jednej kampanii", note_id)
+        return True
 
     def _free_id(self, base: str) -> str:
         note_id, n = base, 2

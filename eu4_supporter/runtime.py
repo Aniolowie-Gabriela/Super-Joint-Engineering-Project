@@ -60,7 +60,7 @@ class SupporterRuntime:
     ) -> None:
         self._ui_sink = sink
         self.memory = memory or CampaignMemory(self._emit)
-        self._talks = TalkLog(SYSTEM_PROMPT)
+        self._talks = TalkLog(SYSTEM_PROMPT, self._notes_used)
         self._bridge_factory = bridge_factory or _default_bridge
         self._model_factory = model_factory or (
             lambda key: ClaudeClient(api_key=key, api_log=ApiLog() if tester_mode() else None))
@@ -166,6 +166,10 @@ class SupporterRuntime:
             if self.agent and self.agent.proposal and not self.agent.busy:
                 self.agent.decline(self.agent.proposal.id)   # „stop” przy czekającej propozycji znaczy „nie”
         self._call(apply)
+
+    def _notes_used(self) -> set[str]:
+        notes = self.agent.knowledge if self.agent is not None else None
+        return notes.opened if notes is not None else set()
 
     def new_conversation(self) -> None:
         tester.record("new_conversation")

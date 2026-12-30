@@ -214,8 +214,7 @@ async def run_verify(service: CommunityService, ids: Sequence[str]) -> list[str]
             continue
         counts = note.verification.get("counts", {})
         lines.append(f"  {note.label(service.patch)} {note.title} "
-                     f"(zgodne {counts.get('zgodne', 0)}, sprzeczne {counts.get('sprzeczne', 0)}, "
-                     f"nie do sprawdzenia {counts.get('nie do sprawdzenia', 0)})")
+                     f"({', '.join(f'{name} {n}' for name, n in counts.items())})")
     return lines
 
 
@@ -226,11 +225,11 @@ def cmd_verify(note_id: str | None, dry_run: bool, again: bool) -> int:
         _out("Nie ma rad graczy do sprawdzenia w plikach gry.")
         return 0 if not note_id else 1
     if dry_run:
-        _out(f"Do sprawdzenia w plikach gry: {len(ids)} notatek (ok. 0,002 USD każda):")
+        _out(f"Do sprawdzenia w plikach gry: {len(ids)} notatek (zwykle 0,02–0,04 USD każda):")
         for nid in ids:
             _out(f"  {nid}")
         return 0
-    _out(f"Sprawdzam {len(ids)} notatek w plikach gry (tani model, ok. 0,002 USD każda)…")
+    _out(f"Sprawdzam {len(ids)} notatek w plikach gry (zwykle 0,02–0,04 USD każda)…")
     for line in asyncio.run(run_verify(service, ids)):
         _out(line)
     return 0

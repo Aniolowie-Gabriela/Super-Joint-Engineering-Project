@@ -35,20 +35,29 @@ Wyszukiwanie BM25 (`KnowledgeBase.search`) zostało tylko w pamięci rad: rozpoz
 | **rady graczy** | rady z Reddita, wiki EU4 i forum Paradoxu (`community_research`, notatki z adresem www) | według statusu |
 | (bez półki) | przepisy „jak_w_grze” i własne notatki Supportera | jak było |
 
-Status rady graczy (`status`) ustawia tylko sprawdzenie w plikach gry:
+Rada graczy to trzy rodzaje zdań i każdy sprawdza się inaczej:
 
-- **do sprawdzenia**: jeszcze niesprawdzona albo nic nie dało się sprawdzić; to tylko podpowiedź,
-- **sprawdzone w plikach**: co najmniej jedno twierdzenie zgodne z plikami gry, żadne sprzeczne
-  (twierdzenia, których pliki nie obejmują, nie psują statusu; ich liczba jest w zapisie sprawdzenia),
-- **poprawione**: coś było sprzeczne. Błędne linie dostają dopisek „[sprzeczne z plikami gry —
+| Rodzaj | Przykład | Jak sprawdzić |
+|---|---|---|
+| **fakt** | „Seize Land można powtórzyć po 5 latach” | w plikach gry |
+| **stan** kampanii | „Rozejm z Granadą kończy się w lutym 1448” | tylko w bieżącej grze; z notatki znika |
+| **porada** | „Poproś Orlean o małżeństwo” | liczba źródeł, wersja gry, oceny testera; w plikach wcale |
+
+Status rady graczy (`status`) mówi o faktach i ustawia go tylko sprawdzenie w plikach gry:
+
+- **do sprawdzenia**: jeszcze niesprawdzona albo choć jednego faktu nie udało się znaleźć. Model dostaje wtedy linijkę
+  „Bez potwierdzenia w plikach gry: …”,
+- **sprawdzone w plikach**: wszystkie fakty zgodne z plikami gry,
+- **poprawione**: jakiś fakt był sprzeczny. Błędne linie dostają dopisek „[sprzeczne z plikami gry —
   patrz Poprawka N]” (nic nie jest usuwane), a na końcu notatki jest sekcja
-  „Poprawka z plików gry:” z poprawną wartością i `plik:linia`.
+  „Poprawka z plików gry:” z poprawną wartością i `plik:linia`,
+- **porada**: nie ma w niej faktów, więc nie ma czego szukać w plikach.
 
-Każdy wynik dla modelu zaczyna się etykietą: `[fakt z plików gry]`, `[rada graczy · sprawdzone
-w plikach]`, `[rada graczy · poprawione — patrz Poprawka]`, `[rada graczy · do sprawdzenia]`,
-`[przepis jak w grze]`, `[własna notatka · pewność]`. Polityka w poleceniu systemowym: liczby
-i warunki zawsze z faktów z plików gry albo prosto z plików gry; rady „do sprawdzenia” to tylko
-podpowiedź kierunku.
+Każdy wynik dla modelu zaczyna się etykietą: `[fakt z plików gry]`, `[rada graczy · fakty sprawdzone
+w plikach]`, `[rada graczy · fakty poprawione — patrz Poprawka]`, `[rada graczy · same porady]`,
+`[rada graczy · do sprawdzenia]`, `[przepis jak w grze]`, `[własna notatka · pewność]`. Pod radą stoi liczba źródeł
+i patch, a w wersji dla testera także oceny odpowiedzi, które z niej korzystały (`tester.opinion`). Ocena dotyczy całej
+odpowiedzi, nie jednej notatki.
 
 Nagłówek notatki (JSON w liniach `klucz: wartość`) ma nowe pola:
 
@@ -56,9 +65,9 @@ Nagłówek notatki (JSON w liniach `klucz: wartość`) ma nowe pola:
 shelf: "rady graczy"
 status: "poprawione"
 game_version: "1.37.5"
-verification: {"date": "2026-12-10", "game_version": "1.37.5", "model": "openai/gpt-6-luna",
-               "counts": {"zgodne": 2, "sprzeczne": 2, "nie do sprawdzenia": 1}, "usd": 0.0009,
-               "claims": [{"claim": "…", "verdict": "sprzeczne", "ref": "decisions/TheCommonwealth.txt:53",
+verification: {"date": "2026-12-10", "game_version": "1.37.5", "model": "anthropic/claude-sonnet-5-6",
+               "counts": {"zgodne": 2, "sprzeczne": 2, "nie znalezione": 1, "stan": 0, "porada": 3}, "usd": 0.03,
+               "claims": [{"claim": "…", "type": "fakt", "verdict": "sprzeczne", "ref": "decisions/TheCommonwealth.txt:53",
                            "correct": "…"}]}
 ```
 
@@ -85,19 +94,21 @@ przyjmuje stałą projektu 1.37.5 (`eu4_supporter/knowledge/version.py`).
 Szczegóły dla gracza (koszt, model, polecenie `verify`): [community-setup.md, punkt 4c](community-setup.md).
 Dla zespołu:
 
-1. **Twierdzenia** (`EXTRACT_SCHEMA`): tani model dzieli radę na najwyżej 8 twierdzeń z rodzajem
-   (liczba, warunek, koszt, wymaganie, modyfikator, nazwa, strategia) i do 4 słów do szukania
-   (identyfikatory skryptów albo angielskie nazwy z gry).
+1. **Twierdzenia** (`EXTRACT_SCHEMA`): tani model dzieli radę na najwyżej 8 twierdzeń (fakt, stan, porada) i do
+   faktów podaje do 4 słów do szukania (identyfikatory skryptów albo angielskie nazwy z gry). Rada bez faktów
+   kończy się tutaj.
 2. **Fragmenty plików gry** (`GameFileSnippets`, lokalnie, tylko odczyt przez `eu4_supporter.game.files`):
    angielskie nazwy -> klucze z `localisation/*_l_english.yml` (bez `_title`/`_desc`) -> definicje
-   `klucz = {` w `decisions/`, `missions/`, `common/`, `events/`, `history/countries|diplomacy`.
-   Słowo obecne w ponad 40 plikach jest za ogólne: z niego bierzemy tylko definicje. Najwyżej
-   3 fragmenty na twierdzenie, razem do 8000 znaków (puste linie i same komentarze pominięte,
-   każda linia z numerem). Jedno przejście po ok. 30 MB plików: ok. 2 s.
+   `klucz = {` albo `key = klucz` w `decisions/`, `missions/`, `common/`, `events/`, `history/countries|diplomacy`.
+   Fragment to cały blok definicji (do 120 linii), a dla słowa użytego w środku największy blok wokół niego do 60
+   linii, z nazwami bloków, w których stoi. Słowo obecne w ponad 40 plikach jest za ogólne: z niego bierzemy tylko
+   definicje. Najwyżej 3 fragmenty na fakt, razem do 20 000 znaków. Jedno przejście po ok. 30 MB plików: ok. 2 s.
 3. **Werdykty** (`JUDGE_SCHEMA`): model ocenia tylko na podstawie fragmentów. „zgodne” i „sprzeczne”
    muszą wskazać `plik:linia` z pokazanych fragmentów, inaczej werdykt zmienia się na
-   „nie do sprawdzenia” (bez oceniania z pamięci); „sprzeczne” bez poprawnej wartości też.
-4. **Zapis** (`apply_report`): status, ewentualna poprawka, zapis sprawdzenia; fakty (zgodne
+   „nie znalezione” (bez oceniania z pamięci); „sprzeczne” bez poprawnej wartości też. Do nieznalezionych podaje
+   inne słowa: gdy prowadzą do nowych fragmentów, jest jedno drugie podejście, tylko do tych faktów.
+4. **Zapis** (`apply_report`): bez linijek o stanie kampanii (gdy nic innego nie było, notatka znika), status,
+   ewentualna poprawka, zapis sprawdzenia; fakty (zgodne
    i sprzeczne z poprawną wartością) jako notatki „fakty z plików gry” z tagami tematu rady
    oraz `z_weryfikacji` (kraj tylko przy plikach jednego kraju), źródło `gra:ścieżka`, bez duplikatów po tytule (najwyżej 5 na radę). Gdy
    treść rady zmieniła się w trakcie sprawdzania, wynik jest odrzucany.
@@ -106,10 +117,10 @@ Kiedy biegnie: po każdej nowej notatce z `community_research` **w tle** (odpowi
 od razu, jedno sprawdzenie naraz, to samo id nie dwa razy); w `harvest` i `ask` w konsoli od razu.
 Bez klucza (Anthropic ani OpenAI) albo bez plików gry notatka zostaje „do sprawdzenia”.
 
-Model: `claude-haiku-5-5` z kluczem Anthropic, inaczej OpenAI `gpt-6-luna`; `SUPPORTER_VERIFY_MODEL`
-zmienia model. Oba po 0,10 / 0,50 USD za 1M tokenów; limity: 2000 + 3000 tokenów wyjścia, więc
-najgorszy przypadek to ok. 0,003 USD, typowo 0,001 USD. Koszt w polach `verify_*` licznika
-`uzycie_wyszukiwarki.json`.
+Modele: podział robi `claude-haiku-5-5`, a fakty ocenia `claude-sonnet-5-6`. Bez klucza Anthropic oba kroki robi
+OpenAI `gpt-6-luna`; `SUPPORTER_VERIFY_MODEL` zmienia oba naraz. Koszt (szacunek z cen i limitów, bez pomiaru): rada
+bez faktów ok. 0,001 USD, z faktami zwykle 0,02–0,04 USD, najwyżej 0,08 USD (`MAX_VERIFY_USD`). Koszt w polach
+`verify_*` licznika `uzycie_wyszukiwarki.json`.
 
 ## Migracja starych notatek i pamięci
 

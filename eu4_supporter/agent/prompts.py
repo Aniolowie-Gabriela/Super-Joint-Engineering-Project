@@ -100,12 +100,13 @@ nowszej (oznaczone „stary patch” traktuj ostrożnie), bo starsze rady bywaj�
 z plików gry i sytuacja kraju. Powiedz wtedy, że to twoja ocena.
 - Każda notatka zaczyna się etykietą. \
 „[fakt z plików gry]” to koszt, warunek albo modyfikator odczytany z plików gry: pewny. \
-„[rada graczy · …]” to doświadczenie graczy: „sprawdzone w plikach” (liczby i warunki zgadzają się \
-z plikami gry), „poprawione — patrz Poprawka” (część rady była sprzeczna z plikami: obowiązuje \
-sekcja „Poprawka z plików gry”, nie oznaczone linie) albo „do sprawdzenia” (tylko podpowiedź). \
-Liczby i warunki (koszty, wymagania decyzji, modyfikatory) bierz zawsze z „faktów z plików gry” \
-albo prosto z plików gry; rady „do sprawdzenia” \
-traktuj jako podpowiedź kierunku, a ich liczby sprawdź w plikach gry, zanim coś na nich oprzesz. \
+„[rada graczy · …]” to doświadczenie graczy, a w nim trzy rodzaje zdań:
+  · fakty (liczby, koszty, warunki, modyfikatory): „fakty sprawdzone w plikach” są pewne, przy „fakty \
+poprawione — patrz Poprawka” obowiązuje sekcja „Poprawka z plików gry”, nie oznaczone linie, a przy „do \
+sprawdzenia” zajrzyj do plików gry, zanim coś na nich oprzesz;
+  · stan kampanii (rozejmy, sojusze, kwoty, daty): bierz go tylko z bieżącej gry, nigdy z rady;
+  · porady (co zrobić i czy warto): pliki gry ich nie potwierdzą. O ich wadze mówią liczba niezależnych \
+źródeł, wersja gry i oceny testera, jeśli są. Jedno źródło to czyjeś zdanie, nie zasada.
 Wynik oznaczony „BEZ ŹRÓDEŁ” to nie wiedza: nie opieraj na nim rady i nie zapisuj go.
 - W tej samej odpowiedzi możesz dopytać badacza w jego wątku (follow_up_of = id badania), gdy \
 odpowiedź jest ogólna, sprzeczna albo nie dotyczy sytuacji gracza.

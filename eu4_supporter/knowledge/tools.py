@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from eu4_supporter import tester
 from eu4_supporter.contracts import ToolOutcome, ToolSpec
 from eu4_supporter.knowledge.general import MAX_SHORT_TITLE, good_title, without_campaign
 from eu4_supporter.knowledge.store import (
@@ -31,10 +32,10 @@ KNOWLEDGE_SPECS: tuple[ToolSpec, ...] = (
             "question. Use it when a title is about what the player asks or about the choice you are weighing, before you "
             "ask community_research or search the web; open all the notes you need in one call. Do not use it to look "
             "around: a title that is not about the question means there is no note. Every note starts with a label: "
-            "\"[fakt z plików gry]\" (read from the game files: certain), \"[rada graczy · sprawdzone w plikach]\", "
-            "\"[rada graczy · poprawione — patrz Poprawka]\" (the body has a correction from the game files: trust the "
-            "correction, not the marked lines) or \"[rada graczy · do sprawdzenia]\" (a hint only: check numbers and "
-            "conditions before relying on them)."
+            "\"[fakt z plików gry]\" (read from the game files: certain), \"[rada graczy · fakty sprawdzone w plikach]\", "
+            "\"[rada graczy · fakty poprawione — patrz Poprawka]\" (the body has a correction from the game files: trust "
+            "the correction, not the marked lines), \"[rada graczy · same porady]\" (no numbers or conditions in it) or "
+            "\"[rada graczy · do sprawdzenia]\" (check numbers and conditions before relying on them)."
         ),
         input_schema={
             "type": "object",
@@ -156,7 +157,8 @@ class KnowledgeTools:
             elif note_id and (note := self.kb.use(note_id)) is not None:
                 found = True
                 self.opened.add(note_id)
-                parts.append(f"{number}. {note.for_model(self.kb.game_version)}")
+                parts.append("\n".join(filter(None, (f"{number}. {note.for_model(self.kb.game_version)}",
+                                                     tester.opinion(note_id)))))
             else:
                 parts.append(f"{number}. Nie ma takiego numeru w spisie.")
         return ToolOutcome(_text("\n\n".join(parts)), is_error=not found)
