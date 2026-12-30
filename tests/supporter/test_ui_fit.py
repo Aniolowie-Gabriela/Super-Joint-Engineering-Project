@@ -7,15 +7,17 @@ import json
 import pytest
 
 from PySide6.QtCore import QPoint
+from PySide6.QtWidgets import QPlainTextEdit
 
 from tests.supporter.overlay import answered, make, qapp, settle, started  # noqa: F401 - qapp i make to fixtury
 
 from eu4_supporter.contracts import (  # noqa: E402
-    AnswerDelta, ConversationReset, ProposalShown, Spoken, TurnFailed, TurnFinished, TurnStarted,
+    AnswerDelta, ConversationReset, ProposalShown, Reminder, Spoken, TurnFailed, TurnFinished, TurnStarted,
 )
 from eu4_supporter.ui import geometry, texts  # noqa: E402
 from eu4_supporter.ui.scroll import CONVERSATION  # noqa: E402
 from eu4_supporter.ui.settings import UiSettings  # noqa: E402
+from eu4_supporter.ui.turn import UNSENT  # noqa: E402
 
 START = geometry.SIZES[geometry.START]
 
@@ -280,3 +282,120 @@ def test_a_window_made_bigger_in_an_older_version_now_fits_the_answer(tmp_path, 
     for chosen in range(len(geometry.SIZES)):      # wybór z tej wersji wraca dokładnie taki sam
         settings.size = chosen
         assert settings.save(path) and UiSettings.load(path).size == chosen
+
+
+def as_tester(monkeypatch, folder) -> None:
+    monkeypatch.setenv("SUPPORTER_TESTER", "1")
+    monkeypatch.setenv("SUPPORTER_DATA_DIR", str(folder / "dane"))
+
+
+@pytest.mark.parametrize("client, scale, tester", [((0, 0, 1920, 1080), 1.0, False), ((0, 0, 1280, 720), 1.5, True)])
+@pytest.mark.parametrize("wheel", [40, 120, 330])
+def test_scrolling_while_the_answer_is_written_keeps_the_same_sentence_on_top(
+        make, monkeypatch, tmp_path, client, scale, tester, wheel):
+    if tester:
+        as_tester(monkeypatch, tmp_path)
+    w = make()
+    w.game_client = client
+    w._game_dpr = lambda: scale
+    for turn in (1, 2):
+        answered(w, turn, f"Pytanie {turn}", answer=words(6))
+    started(w, 3, "A teraz?")
+    w.open_scroll(CONVERSATION)
+    text = "\n\n".join(f"{i}. Punkt numer {i} mówi, co zrobić w kraju i dlaczego to się opłaca przed wojną." for i in range(1, 40))
+    w.handle_event(AnswerDelta(3, text))
+    w.scroll.cards[-1]._render_answer()
+    settle(w, 20)
+    bar, width = w.scroll.conversation.verticalScrollBar(), w.scroll.width()
+    bar.setValue(bar.value() + wheel)
+    settle(w, 20)
+    before = top_line(w)
+    w.handle_event(TurnFinished(3, text))
+    settle(w, 20)
+    assert w.scroll.width() > width
+    point = [int(line.split("Punkt numer ")[1].split()[0]) if "Punkt" in line else 1 for line in (before, top_line(w))]
+    assert abs(point[0] - point[1]) <= 1, (before, top_line(w))
+
+
+def test_voice_question_after_a_missed_reminder_still_fits_the_answer(make):
+    w = make()
+    answered(w, 1, "Pierwsze", answer=words(2))
+    w.fold()
+    w.handle_event(Reminder("Kończy się rozejm z Moskwą."))
+    started(w, 2, "Co teraz?")
+    w.open_scroll(CONVERSATION)
+    w.handle_event(TurnFinished(2, words(7)))
+    settle(w, 20)
+    assert w.scroll.width() > START[0]
+
+
+def test_window_fits_an_answer_that_the_player_reaches_by_scrolling(make):
+    w = make()
+    started(w, 1, "Pierwsze")
+    w.open_scroll(CONVERSATION)
+    w.submit("Drugie")
+    first, second = w.scroll.cards
+    w.scroll.scroll_to_card(second)
+    second.state = UNSENT                     # niewysłane pytanie nigdy nie będzie gotową odpowiedzią
+    w.handle_event(TurnFinished(1, words(7)))
+    settle(w, 20)
+    assert w.scroll.width() == START[0]
+    w.scroll.conversation.verticalScrollBar().setValue(first.y() + 1)
+    settle(w, 20)
+    assert w.scroll.shown is first and w.scroll.width() > START[0]
+
+
+def test_plus_fits_the_window_to_the_answer_being_read(make):
+    w = make()
+    w.ui_settings.size = geometry.FITTED - 1
+    w._sync_size()
+    for turn in (1, 2):
+        answered(w, turn, f"Pytanie {turn}", answer=words(9))
+    started(w, 3, "A teraz?")
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    w.scroll.conversation.verticalScrollBar().setValue(w.scroll.cards[1].y() + 200)
+    w.handle_event(TurnFinished(3, words(9)))
+    settle(w, 20)
+    before = w.scroll.width(), w.scroll.height()
+    assert w.scroll.away and w.scroll.bigger.toolTip() == texts.FIT_WINDOW
+    w.scroll.bigger.click()
+    settle(w, 20)
+    assert w.scroll.shown is w.scroll.cards[1]
+    assert w.scroll.width() >= before[0] and w.scroll.height() >= before[1]
+
+
+def test_note_to_an_earlier_answer_stays_under_the_cursor_when_the_next_one_is_ready(make, monkeypatch, tmp_path):
+    as_tester(monkeypatch, tmp_path)
+    w = make()
+    answered(w, 1, "Pierwsze", answer=words(6))
+    w.open_scroll(CONVERSATION)
+    started(w, 2, "Drugie")
+    settle(w, 20)
+    page, card = w.scroll.conversation, w.scroll.cards[0]
+    field = card.findChildren(QPlainTextEdit)[-1]
+    bar = page.verticalScrollBar()
+    bar.setValue(field.mapTo(page.inner, QPoint(0, 0)).y() - 20)
+    settle(w, 20)
+    at = field.mapTo(page.viewport(), QPoint(0, 0)).y()
+    assert 0 <= at < page.viewport().height()
+    w.scroll.away = False                     # nowa karta zaczyna się tuż pod notatką, więc sama pozycja nie wystarczy
+    monkeypatch.setattr(w.scroll, "focusWidget", lambda: field)
+    w.handle_event(TurnFinished(2, words(9)))
+    settle(w, 20)
+    assert 0 <= field.mapTo(page.viewport(), QPoint(0, 0)).y() < page.viewport().height()
+    bar.setValue(w.scroll.cards[1].y())       # po notatce tester zjeżdża do nowej odpowiedzi
+    settle(w, 20)
+    assert not w.scroll.away and w.scroll.width() > geometry.SIZES[geometry.START + 1][0]
+
+
+@pytest.mark.parametrize("client, scale", [((0, 0, 1920, 1080), 1.0), ((0, 0, 1280, 720), 1.5)])
+def test_fitted_window_leaves_the_date_and_the_pause_button_uncovered(make, client, scale):
+    w = make()
+    w.game_client = client
+    w._game_dpr = lambda: scale
+    w.ui_settings.bar_position = (1.0, 1.0)   # pasek przeciągnięty w prawy dolny róg
+    answered(w, 1, "Co teraz?", answer=words(30))
+    w.open_scroll(CONVERSATION)
+    settle(w, 20)
+    assert w.scroll.width() > START[0] and w.scroll.y() == round(geometry.TOP_MARGIN / scale)

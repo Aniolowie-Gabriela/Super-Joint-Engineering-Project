@@ -11,7 +11,7 @@ from shiboken6 import isValid
 from eu4_supporter.config import tester_mode
 from eu4_supporter.quick_actions import QuickAction
 from eu4_supporter.ui import texts, theme
-from eu4_supporter.ui.turn import TurnCard
+from eu4_supporter.ui.turn import UNSENT, TurnCard
 from eu4_supporter.ui.views import SettingsView
 from eu4_supporter.ui.widgets import (
     discard,
@@ -37,6 +37,7 @@ class ScrollPage(QScrollArea):
         self.setWidget(inner)
         self.setMinimumHeight(24)   # inaczej minimumSizeHint (~62 px) rozpycha okno w dół
         self._first: QWidget | None = None   # co trzymamy na górze strony, dopóki gracz sam nie przewinie
+        self._below = 0                      # ile pikseli pod jego początkiem
         self._holding = False
         bar = self.verticalScrollBar()
         bar.valueChanged.connect(self._scrolled)
@@ -48,9 +49,9 @@ class ScrollPage(QScrollArea):
             return lay.totalHeightForWidth(width)
         return self.inner.sizeHint().height()
 
-    def show_from(self, widget: QWidget) -> None:
+    def show_from(self, widget: QWidget, below: int = 0) -> None:
         """Pokazuje stronę od ``widget``: długą odpowiedź czyta się od początku, także gdy dopiero powstaje."""
-        self._first = widget
+        self._first, self._below = widget, below
         self._hold()
         QTimer.singleShot(0, self, self._hold)   # świeżo dodany widżet nie ma jeszcze swojego miejsca
 
@@ -61,7 +62,7 @@ class ScrollPage(QScrollArea):
             self._first = None
             return
         self._holding = True
-        self.verticalScrollBar().setValue(self._first.mapTo(self.inner, QPoint(0, 0)).y())
+        self.verticalScrollBar().setValue(self._first.mapTo(self.inner, QPoint(0, self._below)).y())
         self._holding = False
 
     def _scrolled(self) -> None:
@@ -239,14 +240,44 @@ class ScrollWindow(OverlayWindow):
         self.turns_lay.insertWidget(at, holder)
         if follow:
             self.scroll_to_card(holder)
-            self.shown = before or holder   # okno dopasowuje się do odpowiedzi, a nie do linijki nad nią
         self.request_fit()
         return holder
 
     def scroll_to_card(self, card: QWidget) -> None:
+        """Pokazuje rozmowę od ``card``. Od linijki (przypomnienie, nowa rozmowa) okno i tak dopasowuje się do
+        odpowiedzi stojącej zaraz pod nią."""
         self.shown, self.away = card, False
+        if not isinstance(card, TurnCard):
+            below = self.turns_lay.itemAt(self.turns_lay.indexOf(card) + 1)
+            if below is not None and isinstance(below.widget(), TurnCard):
+                self.shown = below.widget()
         self.conversation.show_from(card)
         self.request_fit()
+
+    def reading(self) -> TurnCard | None:
+        """Najnowsza gotowa odpowiedź, której początek jest najwyżej w połowie widoku."""
+        view = self.conversation.viewport()
+        return next((card for card in reversed(self.cards)
+                     if card.ready() and card.mapTo(view, QPoint(0, 0)).y() <= view.height() // 2), None)
+
+    def keep_place(self, card: TurnCard, width: int) -> None:
+        """Zaraz zmieni się szerokość i tekst zawinie się od nowa: kto sam przewinął, zostaje przy tym samym zdaniu."""
+        page, body = self.conversation, card.body
+        if page._first is not None:
+            return
+        read = -body.mapTo(page.viewport(), QPoint(0, 0)).y()
+        if not body.isHidden() and read > 0:   # od treści, bo blok „pracuję” nad nią właśnie znika z karty
+            now, then = body.height_at(body.width()), body.height_at(body.width() + width - self.width())
+            page.show_from(body, round(read * then / max(1, now)))
+        else:
+            page.show_from(card)
+
+    def wait_for_note(self) -> None:
+        """Tester przewinął i pisze notatkę przy wcześniejszej odpowiedzi: okno poczeka, aż wróci do nowej."""
+        field, view = self.focusWidget(), self.conversation.viewport()
+        if field is not None and self.conversation._first is None and any(
+                card is not self.shown and card.isAncestorOf(field) for card in self.cards):
+            self.away = self.away or 0 <= field.mapTo(view, QPoint(0, 0)).y() < view.height()
 
     def follow(self, card: TurnCard) -> None:
         """Od teraz liczy się ``card``; gracza, który czyta coś wyżej, to nie przesuwa."""
@@ -258,6 +289,12 @@ class ScrollWindow(OverlayWindow):
     def _on_scrolled(self) -> None:
         """Inna szerokość zawija wszystkie tury od nowa, więc okno nie rośnie, gdy gracz czyta wcześniejszą."""
         card, view, bar = self.shown, self.conversation.viewport(), self.conversation.verticalScrollBar()
+        read = self.reading()
+        if read is not None and read is not card and (
+                not isinstance(card, TurnCard) or not isValid(card) or card.state == UNSENT
+                or card.ready() and card in self.cards and self.cards.index(read) > self.cards.index(card)):
+            self.scroll_to_card(read)   # gracz dojechał do odpowiedzi, do której okno się jeszcze nie dopasowało
+            return
         if not isinstance(card, TurnCard) or not isValid(card) or card.ready() and not self.away:
             return   # raz dopasowanego okna przewijanie nie zmniejsza
         top = card.mapTo(view, QPoint(0, 0)).y()

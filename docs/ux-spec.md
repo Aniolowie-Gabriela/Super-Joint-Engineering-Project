@@ -60,7 +60,8 @@ prawego dolnego rogu pasa. (Raw miał 320 px; „Zapytaj Supportera” i „wybi
   odpowiedź się przewija. Dopóki odpowiedź powstaje, okno ma 340×360 (u testera 420×480) i stoi w miejscu; potem
   powiększa się raz. Następne pytanie wraca do małego okna. Wcześniejsze tury nie powiększają okna, są wyżej do przewinięcia.
   Gdy gracz przewinął do wcześniejszej tury i ją czyta, okno czeka, aż wróci do nowej. Podpowiedź pod polem i dłuższe
-  pytanie w polu nie zmieniają szerokości.
+  pytanie w polu nie zmieniają szerokości. Kto przewinął nową odpowiedź jeszcze w trakcie pisania, po powiększeniu widzi
+  to samo miejsce. Także przy przeciągniętym pasku okno nie zakrywa górnego paska gry (data, pauza).
 - **„−” i „+”** w nagłówku rozmowy: „−” przechodzi na stałą, mniejszą wielkość (500×620, 420×480, 340×360, 300×280),
   zawsze niższą niż to, co widać. „+” idzie z powrotem, a za 500×620 jest znów okno dopasowane (podpowiedź „Dopasuj okno do odpowiedzi”). Wybór pamięta `ui.json`.
   Kto w starszej wersji sam powiększył okno, dostaje dopasowane; kto je zmniejszył, zostaje przy swoim.

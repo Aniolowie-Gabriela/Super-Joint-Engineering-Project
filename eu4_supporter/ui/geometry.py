@@ -122,8 +122,9 @@ def _size(size: int, all_room: bool) -> tuple[int, int]:
 
 
 def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, size: int = START,
-            all_room: bool = False) -> Layout:
-    """Układ wokół paska, który gracz sam przestawił."""
+            all_room: bool = False, top_margin: int = 0) -> Layout:
+    """Układ wokół paska, który gracz sam przestawił. ``top_margin``: górny pasek gry (data, pauza), którego
+    rozmowa nie zakrywa."""
     left, top, right, bottom = area
     wide, tall = _size(size, all_room)
     width = max(MIN_WIDTH, min(wide, right - left))
@@ -138,7 +139,7 @@ def dragged(area: tuple[int, int, int, int], position: Position, on_game: bool, 
     fix_y = line.y - SCROLL_GAP - FIX_H if above else bar.bottom + SCROLL_GAP
     key_y = bar.bottom - KEY_H if above else line.y
     return Layout(width, x, top, bar, Rect(pill_x, y, PILL_W, BAR_H), line, line.y - SCROLL_GAP, above,
-                  room_above if above else room_below,
+                  room_above - top_margin if above else room_below,
                   Rect(x, fix_y, width, FIX_H), Rect(x, key_y, width, KEY_H), on_game, tall)
 
 

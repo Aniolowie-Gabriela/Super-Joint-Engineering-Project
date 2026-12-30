@@ -480,6 +480,7 @@ class MainWindow(QObject):
         card = self._bind_card(e.turn_id, None)
         if card is None:
             return
+        self.scroll.wait_for_note()   # zanim odpowiedź zmieni układ rozmowy
         card.finish(e.answer_markdown, e.sources, e.actions)
         self._turn_ended(card)
         if self.proposal is None and not self._conversation_open:
@@ -1633,6 +1634,9 @@ class MainWindow(QObject):
         line, rows = self.ribbon.line_visible, self.ribbon.rows_height
         r = layout.ribbon(line, rows)
         self.ribbon.set_fold_first(layout.pill.x > layout.x)
+        answer = self.scroll.answer_shown() if self.scroll_open else None
+        if answer is not None and self.scroll.width() != layout.width:
+            self.scroll.keep_place(answer, layout.width)
         for w, width in ((self.ribbon, r.w), (self.scroll, layout.width), (self.fix, layout.width),
                          (self.key, layout.width)):
             if w.width() != width:
@@ -1683,13 +1687,17 @@ class MainWindow(QObject):
         for screen in QGuiApplication.screens():
             if settings.bar_screen and screen.name() == settings.bar_screen:   # odłączony monitor: jak bez niego
                 area = _corners(screen.availableGeometry())
-        return geometry.dragged(area, settings.bar_position, client is not None, size, all_room)
+        return geometry.dragged(area, settings.bar_position, client is not None, size, all_room,
+                                round(geometry.TOP_MARGIN / self._game_dpr()) if area == client else 0)
 
     def _resize(self, step: int) -> None:
         if step < 0 and self.ui_settings.size == geometry.FITTED:
             self.ui_settings.size = geometry.smaller_than(self.scroll.width(), self.scroll.height())
         else:
             self.ui_settings.size = max(0, min(self.ui_settings.size + step, geometry.FITTED))
+            read = self.scroll.reading()
+            if self.ui_settings.size == geometry.FITTED and self.scroll.away and read is not None:
+                self.scroll.scroll_to_card(read)   # „Dopasuj okno do odpowiedzi”: do tej, którą gracz czyta
         self._sync_size()
         self._save_ui_settings()
         self._place()
